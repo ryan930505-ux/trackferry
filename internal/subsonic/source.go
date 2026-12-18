@@ -32,8 +32,10 @@ var (
 	_ online.SlowSource = (*Source)(nil)
 )
 
-// SearchBudget 为异地或实时聚合型 Subsonic 服务提供更充裕的搜索预算。
-func (s *Source) SearchBudget() time.Duration { return 4200 * time.Millisecond }
+// SearchBudget 为异地或实时聚合型 Subsonic 服务提供更充裕的搜索预算。洛雪这类服务要把
+// 请求转发给上游几个音乐平台、等它们都回话才开始返回，实测冷搜索 5–13 秒，缓过一轮后不到
+// 一秒；预算给到 15 秒，否则每次冷搜都被判成“没答上来”。
+func (s *Source) SearchBudget() time.Duration { return 15 * time.Second }
 
 // Name implements online.Source.
 func (s *Source) Name() string { return s.name }
