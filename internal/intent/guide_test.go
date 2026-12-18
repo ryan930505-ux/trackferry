@@ -3,7 +3,8 @@ package intent
 import "testing"
 
 func TestGuideTellsTheTruth(t *testing.T) {
-	for _, l := range [][]Example{yes, no} {
+	g := TheGuide()
+	for _, l := range [][]Example{g.Yes, g.No} {
 		for _, e := range l {
 			if got := Parse(e.Say); got.Kind != e.Kind {
 				t.Errorf("%s is %q, the guide says %q", e.Say, got.Kind, e.Kind)

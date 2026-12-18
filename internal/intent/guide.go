@@ -47,6 +47,9 @@ type Example struct {
 	Say  string `json:"say"`
 	Then string `json:"then"`
 	Kind string `json:"kind"`
+	// Tag marks what this fork added to what GitHub's 1.20 answers, so the page can give those
+	// ways their own tabs and the older ones stay as they were.
+	Tag string `json:"tag,omitempty"`
 }
 
 // Guide is everything the recogniser knows, for people.
@@ -61,60 +64,80 @@ type Guide struct {
 }
 
 var yes = []Example{
-	{"播放周杰伦的晴天", "放周杰伦的《晴天》", KindSong},
-	{"我想听周杰伦唱的稻香", "放周杰伦的《稻香》", KindSong},
-	{"来一首后来", "放《后来》", KindSong},
-	{"小爱同学，放一首七里香吧", "称呼和语气词会去掉", KindSong},
-	{"播放晴天这首歌", "放《晴天》", KindSong},
-	{"点一首夜曲", "放《夜曲》", KindSong},
-	{"播放晴天现场版", "说了版本，就找这个版本", KindSong},
-	{"我要听陈奕迅的歌", "连着放曲库里陈奕迅的歌", KindArtist},
-	{"放等什么君的", "接着上一首：换成等什么君唱的", KindVersion},
-	{"换成周杰伦的版本", "接着上一首：换成周杰伦唱的", KindVersion},
-	{"不是这个，放邓紫棋的", "接着上一首：换成邓紫棋唱的", KindVersion},
-	{"换个版本", "接着上一首：换一位歌手唱的", KindVersion},
-	{"收藏这首歌", "放歌时说：加入收藏，歌接着放；线上的歌也能收", KindFavorite},
-	{"把这首歌加入收藏", "同上", KindFavorite},
-	{"取消收藏", "放歌时说：从收藏里拿掉", KindFavorite},
-	{"把这首歌加入测试歌单", "放歌时说：加进叫“测试”的歌单；网易云的歌单只能看不能改", KindFavorite},
-	{"从测试歌单里删掉这首歌", "放歌时说：从歌单里拿掉，歌曲文件不动", KindFavorite},
-	{"播放我的收藏", "连着放收藏，放完一首接下一首", KindList},
-	{"随机播放我喜欢的歌", "同上", KindList},
-	{"播放测试歌单", "连着放叫“测试”的歌单；同名时先找自己的，再找同步来的网易云歌单", KindList},
-	{"我想听我的歌单测试", "同上", KindList},
-	{"播放网易云的跑步歌单", "只在同步来的网易云歌单里找", KindList},
-	{"放我网易云喜欢的歌", "连着放同步来的网易云“我喜欢的音乐”", KindList},
-	{"放热歌榜", "按榜单顺序放；没说哪家，用找歌顺序里排第一、有这个榜的那家", KindList},
-	{"播放酷狗飙升榜", "网易云、酷我、酷狗、QQ 音乐的榜单都行；QQ 的歌按歌名到别家找", KindList},
-	{"放热歌榜里我有的", "只放这张榜里曲库有的歌，不联网", KindList},
-	{"播放范特西专辑", "连着放曲库里的这张专辑", KindList},
-	{"播放周杰伦的专辑范特西", "同上，说了歌手更准", KindList},
-	{"播放这张专辑", "放歌时说：接着放这首歌所在的专辑", KindList},
-	{"放点音乐", "从曲库里随机一首", KindRandom},
-	{"随便放一首歌", "从曲库里随机一首", KindRandom},
+	{"播放周杰伦的晴天", "放周杰伦的《晴天》", KindSong, ""},
+	{"我想听周杰伦唱的稻香", "放周杰伦的《稻香》", KindSong, ""},
+	{"来一首后来", "放《后来》", KindSong, ""},
+	{"小爱同学，放一首七里香吧", "称呼和语气词会去掉", KindSong, ""},
+	{"播放晴天这首歌", "放《晴天》", KindSong, ""},
+	{"点一首夜曲", "放《夜曲》", KindSong, ""},
+	{"播放晴天现场版", "说了版本，就找这个版本", KindSong, ""},
+	{"我要听陈奕迅的歌", "连着放曲库里陈奕迅的歌", KindArtist, ""},
+	{"放等什么君的", "接着上一首：换成等什么君唱的", KindVersion, ""},
+	{"换成周杰伦的版本", "接着上一首：换成周杰伦唱的", KindVersion, ""},
+	{"不是这个，放邓紫棋的", "接着上一首：换成邓紫棋唱的", KindVersion, ""},
+	{"换个版本", "接着上一首：换一位歌手唱的", KindVersion, ""},
+	{"收藏这首歌", "放歌时说：加入收藏，歌接着放；线上的歌也能收", KindFavorite, ""},
+	{"把这首歌加入收藏", "同上", KindFavorite, ""},
+	{"取消收藏", "放歌时说：从收藏里拿掉", KindFavorite, ""},
+	{"把这首歌加入测试歌单", "放歌时说：加进叫“测试”的歌单；网易云的歌单只能看不能改", KindFavorite, ""},
+	{"从测试歌单里删掉这首歌", "放歌时说：从歌单里拿掉，歌曲文件不动", KindFavorite, ""},
+	{"播放我的收藏", "连着放收藏，放完一首接下一首", KindList, ""},
+	{"随机播放我喜欢的歌", "同上", KindList, ""},
+	{"播放测试歌单", "连着放叫“测试”的歌单；同名时先找自己的，再找同步来的网易云歌单", KindList, ""},
+	{"我想听我的歌单测试", "同上", KindList, ""},
+	{"播放网易云的跑步歌单", "只在同步来的网易云歌单里找", KindList, ""},
+	{"放我网易云喜欢的歌", "连着放同步来的网易云“我喜欢的音乐”", KindList, ""},
+	{"放热歌榜", "按榜单顺序放；没说哪家，用找歌顺序里排第一、有这个榜的那家", KindList, ""},
+	{"播放酷狗飙升榜", "网易云、酷我、酷狗、QQ 音乐的榜单都行；QQ 的歌按歌名到别家找", KindList, ""},
+	{"放热歌榜里我有的", "只放这张榜里曲库有的歌，不联网", KindList, ""},
+	{"播放范特西专辑", "连着放曲库里的这张专辑", KindList, ""},
+	{"播放周杰伦的专辑范特西", "同上，说了歌手更准", KindList, ""},
+	{"播放这张专辑", "放歌时说：接着放这首歌所在的专辑", KindList, ""},
+	{"放点音乐", "从曲库里随机一首", KindRandom, ""},
+	{"随便放一首歌", "从曲库里随机一首", KindRandom, ""},
 }
 
 var no = []Example{
-	{"晴天", "没有点歌的开头", KindNone},
-	{"周杰伦的晴天", "没有点歌的开头", KindNone},
-	{"晴天怎么唱", "这是在问问题", KindNone},
-	{"这首歌叫什么", "这是在问问题", KindNone},
-	{"播放新闻", "新闻归小爱", KindNone},
-	{"播放郭德纲的相声", "相声归小爱", KindNone},
-	{"我想听故事", "故事归小爱", KindNone},
-	{"放一下雨声", "白噪音归小爱", KindNone},
-	{"今天天气怎么样", "闲聊归小爱", KindNone},
-	{"打开客厅的灯", "家电归小爱", KindNone},
+	{"晴天", "没有点歌的开头", KindNone, ""},
+	{"周杰伦的晴天", "没有点歌的开头", KindNone, ""},
+	{"晴天怎么唱", "这是在问问题", KindNone, ""},
+	{"这首歌叫什么", "这是在问问题", KindNone, ""},
+	{"播放新闻", "新闻归小爱", KindNone, ""},
+	{"播放郭德纲的相声", "相声归小爱", KindNone, ""},
+	{"我想听故事", "故事归小爱", KindNone, ""},
+	{"放一下雨声", "白噪音归小爱", KindNone, ""},
+	{"今天天气怎么样", "闲聊归小爱", KindNone, ""},
+	{"打开客厅的灯", "家电归小爱", KindNone, ""},
 }
 
 // TheGuide lists what is understood.
 func TheGuide() Guide {
 	g := Guide{Verbs: verbs, Polite: []string{"小爱同学", "请", "帮我", "麻烦"}, Tails: []string{"吧", "呗", "好吗", "好不好", "可以吗", "啊", "呀"},
-		NotMusic: nonMusic, Controls: map[string][]string{}, Yes: yes, No: no}
+		NotMusic: nonMusic, Controls: map[string][]string{}, Yes: append(append([]Example{}, yes...), forkYes...), No: append(append([]Example{}, no...), forkNo...)}
 	for _, p := range []string{"暂停", "暂停播放", "继续", "继续播放", "下一首", "换一首", "切歌", "上一首", "停止", "停止播放", "别放了"} {
 		g.Controls[controls[p]] = append(g.Controls[controls[p]], p)
 	}
 	return g
+}
+
+// forkYes are the ways this fork added on top of GitHub's own: 洛雪 asked first, a title heard
+// through an accent, an album named by the model, a singer played whole, and nothing played when
+// there is nothing to play. Tagged so the page shows them as their own tabs.
+var forkYes = []Example{
+	{"播放赵本山的慌啥子嘛", "先问洛雪：设置里选了先问洛雪，它那儿有就放完整版，曲库排第二", KindSong, "online"},
+	{"播放荒傻子吗", "转录把字听错了也认，放《慌啥子嘛》", KindSong, "online"},
+	{"播放赵本山的慌傻子吗", "大模型先把听错的字改回来，再拿去搜", KindSong, "online"},
+	{"我要听赵本山的荒沙子", "曲库和线上都没有就不出声，也不交给小爱去放别的", KindSong, "online"},
+	{"播放林俊杰的歌", "曲库有就随机接；曲库没有就去线上找他 20 首，一首接一首，不只放一首", KindArtist, "whole"},
+	{"播放赵本山的专辑", "大模型说出是哪张；说不出就挑曲目最多的那张，整张连着放", KindArtist, "whole"},
+	{"我要听林俊杰最后一张专辑", "大模型认出是哪张专辑，整张连着放", KindList, "whole"},
+	{"播放这张专辑", "放歌时说：接着放这首歌所在的专辑", KindList, "whole"},
+}
+
+// forkNo are the words the fork answers itself, besides 点歌.
+var forkNo = []Example{
+	{"小爱同学，超级小爱模式", "口令：进 AI 问答；模型设置过就直接启动", KindNone, "ai"},
+	{"退出 AI 模式", "口令：回到小爱，歌接着放", KindNone, "ai"},
 }
 
 // Silences reports that the listener wants quiet, in words that are not a playback control.
