@@ -71,11 +71,12 @@ const NTH_WEEKDAYS = [
 ];
 
 const NTH_OPTIONS = [
-  { value: 1, label: '第一个' },
-  { value: 2, label: '第二个' },
-  { value: 3, label: '第三个' },
-  { value: 4, label: '第四个' },
-  { value: 5, label: '第五个' },
+  { value: 1, label: '第 1 个' },
+  { value: 2, label: '第 2 个' },
+  { value: 3, label: '第 3 个' },
+  { value: 4, label: '第 4 个' },
+  { value: 5, label: '第 5 个' },
+  { value: 0, label: '最后一个' },
 ];
 
 const LUNAR_MONTH_NAMES = ['正月', '二月', '三月', '四月', '五月', '六月', '七月', '八月', '九月', '十月', '冬月', '腊月'];
@@ -616,16 +617,14 @@ function AlarmEditor({
     });
   };
 
-  const monthMode: 'day' | 'nth' | 'last_nth' =
-    form.repeat_kind === 'monthly_nth' ? (form.nth === 0 ? 'last_nth' : 'nth') : 'day';
+  const monthMode: 'day' | 'nth' = form.repeat_kind === 'monthly_nth' ? 'nth' : 'day';
 
-  const setMonthMode = (mode: 'day' | 'nth' | 'last_nth') => {
+  const setMonthMode = (mode: 'day' | 'nth') => {
     if (mode === 'day') {
       setForm((f) => ({ ...f, repeat_kind: 'monthly_day' }));
-    } else if (mode === 'nth') {
-      setForm((f) => ({ ...f, repeat_kind: 'monthly_nth', nth: f.nth === 0 ? 1 : f.nth }));
     } else {
-      setForm((f) => ({ ...f, repeat_kind: 'monthly_nth', nth: 0 }));
+      // nth=0 表示“最后一个”，是合法选项，切换时保留，不要当成空值重置成 1。
+      setForm((f) => ({ ...f, repeat_kind: 'monthly_nth', nth: f.nth }));
     }
   };
 
@@ -867,14 +866,7 @@ function AlarmEditor({
                   className={`alarm-chip ${monthMode === 'nth' ? 'on' : ''}`}
                   onClick={() => setMonthMode('nth')}
                 >
-                  第 N 个星期/类型
-                </button>
-                <button
-                  type="button"
-                  className={`alarm-chip ${monthMode === 'last_nth' ? 'on' : ''}`}
-                  onClick={() => setMonthMode('last_nth')}
-                >
-                  最后一个星期/类型
+                  按星期 / 类型
                 </button>
               </div>
               {monthMode === 'day' && (
@@ -900,16 +892,14 @@ function AlarmEditor({
                   </button>
                 </>
               )}
-              {monthMode !== 'day' && (
+              {monthMode === 'nth' && (
                 <div className="alarm-grid-2">
-                  {monthMode === 'nth' && (
-                    <Pick
-                      label="第几个"
-                      value={form.nth || 1}
-                      choices={NTH_OPTIONS}
-                      onPick={(v) => setForm((f) => ({ ...f, nth: v }))}
-                    />
-                  )}
+                  <Pick
+                    label="第几个星期"
+                    value={form.nth ?? 1}
+                    choices={NTH_OPTIONS}
+                    onPick={(v) => setForm((f) => ({ ...f, nth: v }))}
+                  />
                   <Pick
                     label="周几或日期类型"
                     value={form.nth_weekday}
