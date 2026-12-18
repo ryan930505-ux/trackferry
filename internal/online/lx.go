@@ -486,9 +486,14 @@ func lxNote(id, suffix string) string {
 }
 
 // Resolve implements Source. The address points back at the server, which talks to its own
-// sources when the speaker fetches it.
+// sources when the speaker fetches it. The first rate follows the chosen quality (standard
+// starts at the small rate); Trust then walks the fallback ladder when that bytes are not audio.
 func (l *Lx) Resolve(ctx context.Context, c Candidate) (string, error) {
-	return l.ResolveAt(ctx, c, "")
+	rate := ""
+	if rates := lxRates(QualityOf(ctx)); len(rates) > 0 {
+		rate = rates[0]
+	}
+	return l.ResolveAt(ctx, c, rate)
 }
 
 // ResolveAt is Resolve for a given most bit rate; an empty one asks for the platform's own
@@ -502,10 +507,6 @@ func (l *Lx) ResolveAt(ctx context.Context, c Candidate, maxBitRate string) (str
 	}
 	return strings.TrimSuffix(l.BaseURL, "/rest") + "/rest/stream?" + v.Encode(), nil
 }
-
-// Unprobed says this source's addresses are not to be read: each platform hands out its own
-// encoding, and the speaker fetching the stream is the only judge of it.
-func (*Lx) Unprobed() bool { return true }
 
 // Check asks the server who we are, so a wrong password is told apart from a wrong address.
 func (l *Lx) Check(ctx context.Context) error {
