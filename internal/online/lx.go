@@ -547,6 +547,16 @@ func LxHosts(base string) []string {
 	return []string{u.Hostname()}
 }
 
+// LxHostPort is the normalized host:port (defaulting the scheme port) of a server base URL,
+// which is what AllowServer and the SSRF guard key on.
+func LxHostPort(base string) string {
+	u, err := url.Parse(base)
+	if err != nil || u.Hostname() == "" {
+		return ""
+	}
+	return HostPort(u)
+}
+
 // Cover fetches a song's picture from the server, which keeps one for every online song.
 func (l *Lx) Cover(ctx context.Context, id, size string) (*http.Response, error) {
 	v := l.auth(url.Values{"id": {id}, "size": {size}})

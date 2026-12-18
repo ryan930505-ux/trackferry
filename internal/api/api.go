@@ -100,6 +100,7 @@ type Options struct {
 	MediaServers []MediaServer     // Navidrome, Jellyfin, Emby: servers that can provide the library
 	Feiniu       *feiniu.Manager   // nil: no 飞牛音乐 in this server
 	Netease      *online.Netease   // nil: no 网易云 login
+	LxFile       string            // 洛雪自建音源连接信息文件（private/lx.json）；空则不持久化
 	Hooks        *hooks.Service    // nil: no event push
 	Comments     *comments.Service // 网易云 hot comments; nil: none
 	Live         *live.Hub         // nil: no live view
@@ -554,6 +555,9 @@ func (s *Server) Handler() http.Handler {
 			admin("POST /api/sources/netease/sms", s.neteaseSendSMS)
 			admin("POST /api/sources/netease/login", s.neteasePhoneLogin)
 		}
+		admin("GET /api/lx", s.lxStatus)
+		admin("PUT /api/lx", s.lxSave)
+		admin("PUT /api/sources/lx-first", s.lxFirstUpdate)
 	}
 	admin("GET /api/storage", s.storage)
 	admin("DELETE /api/storage/{kind}", s.storageClear)

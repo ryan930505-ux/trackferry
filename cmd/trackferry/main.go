@@ -559,6 +559,15 @@ func serve() error {
 	}
 	go netease.Run(ctx)
 	sources := online.New(log, client, &online.Kuwo{Client: client}, &online.Kugou{Client: client}, &online.Migu{Client: client}, netease)
+	// 洛雪自建音源：连接信息存在 private/lx.json，启动时放行其私网地址并挂到音源列表。
+	lxFile := filepath.Join(private, "lx.json")
+	if lf, ok := online.LoadLx(lxFile); ok {
+		if hp := online.LxHostPort(lf.URL); hp != "" {
+			online.AllowServer(hp)
+		}
+		sources.Put(&online.Lx{BaseURL: lf.URL, User: lf.User, Password: lf.Password, Client: client})
+		log.Info("洛雪　已载入保存的服务器", "地址", lf.URL)
+	}
 	// Online songs once shown stay playable by their key: across restarts, and long after the search.
 	sources.Remember = func(songs map[string]online.Saved) {
 		rows := make(map[string]string, len(songs))
@@ -884,7 +893,7 @@ func serve() error {
 	options := api.Options{
 		Config: cfg, DeployURL: deployURL, Store: st, Token: token, SetupCodePath: setupCodePath, Packaged: os.Getenv("TRACKFERRY_PACKAGED") != "", AI: voiceAI,
 		Build: api.Build{Version: version, Commit: commit}, Boot: boot,
-		Xiaomi: xm, Observer: obs, Engine: engine, Stream: streams, Library: lib, NetCovers: covers, Fill: filler, Cache: kept, Spaces: spaces, Space: budget, TranscodeData: mp3Data, TranscodeCache: mp3Cache, SongsAt: songsAt, CacheDisk: cacheDisk, PackageCache: pkgCache, Router: router, Lists: shelf, Subsonic: servers, Acquire: acq, MediaServers: []api.MediaServer{navidrome, jellyfin, emby}, Feiniu: fn, Netease: netease, Hooks: pushes, Comments: &comments.Service{Client: client}, Live: hub, Home: atHome, Played: played, Dispatcher: dispatcher, Web: webui.Handler(), Log: log, LogRing: logRing, Alarms: alarmSvc, Update: checker, Funding: fund, SetupLog: showCode,
+		Xiaomi: xm, Observer: obs, Engine: engine, Stream: streams, Library: lib, NetCovers: covers, Fill: filler, Cache: kept, Spaces: spaces, Space: budget, TranscodeData: mp3Data, TranscodeCache: mp3Cache, SongsAt: songsAt, CacheDisk: cacheDisk, PackageCache: pkgCache, Router: router, Lists: shelf, Subsonic: servers, Acquire: acq, MediaServers: []api.MediaServer{navidrome, jellyfin, emby}, Feiniu: fn, Netease: netease, LxFile: lxFile, Hooks: pushes, Comments: &comments.Service{Client: client}, Live: hub, Home: atHome, Played: played, Dispatcher: dispatcher, Web: webui.Handler(), Log: log, LogRing: logRing, Alarms: alarmSvc, Update: checker, Funding: fund, SetupLog: showCode,
 	}
 	if tvEndpoint != nil {
 		defer tvEndpoint.Close()
