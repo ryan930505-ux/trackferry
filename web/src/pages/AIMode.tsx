@@ -11,7 +11,7 @@ import './ai-mode.css';
 type Chat = { kind: string; url: string; model: string; key?: string; has_key?: boolean };
 type Voice = Chat & { voice: string; style: string };
 type Target = { id: string; continuous: boolean };
-type Config = { enabled: boolean; phrase: string; identity: string; prompt: string; wait_cue: boolean; music_skill: boolean; chat: Chat; speech: Voice; fallback: string; devices: Target[] };
+type Config = { enabled: boolean; phrase: string; identity: string; prompt: string; wait_cue: boolean; music_skill: boolean; idle_exit: boolean; chat: Chat; speech: Voice; fallback: string; devices: Target[] };
 type MusicPreview = { text: string; tool?: string; destination?: string; candidates?: { title: string; artist: string; album?: string; source: string }[] };
 type Report = { config: Config; stream_ready: boolean };
 type Preset = { id: string; title: string; kind: string; url: string; model?: string; voice?: string; note?: string };
@@ -72,6 +72,12 @@ function MiMoPlan({ url, select }: { url: string; select: (url: string) => void 
   return <div className="ai-plan" aria-label="MiMo 计费入口">{mimoPlans.map(([label, address]) => <button key={address} type="button" className="btn btn-small" aria-pressed={url === address} onClick={() => select(address)}>{label}</button>)}<a className="link" href={mimoGuide} target="_blank" rel="noreferrer">小米官方语音指南 ↗</a></div>;
 }
 function displayName(d: Device) { return d.alias || d.name || d.hardware; }
+// chatReady: 回答模型已经能用了（有模型名，且密钥已存或本机服务不需要密钥）。
+function chatReady(c: Chat) {
+  if (!c.model?.trim()) return false;
+  if (c.has_key || c.key?.trim()) return true;
+  return /^https?:\/\/(127\.0\.0\.1|localhost)[:/]/.test(c.url ?? '') || c.kind === 'ollama';
+}
 const sample = '晚上好。想听一张唱片，还是聊一聊今天听到的新歌？';
 
 export function AIMode({ devices, open, initially, onOpen }: { devices: Device[]; open: boolean; initially: string; onOpen: (open: boolean) => void }) {
@@ -106,6 +112,14 @@ export function AIMode({ devices, open, initially, onOpen }: { devices: Device[]
       setReport(v); setDraft(v.config); setLoadError('');
       setChatID(v.config.chat.kind === 'mimo-chat' ? 'mimo' : models.find((p) => p.url === v.config.chat.url && p.id !== 'custom')?.id ?? 'custom');
       setVoiceID(voices.find((p) => p.kind === v.config.speech.kind && p.url === v.config.speech.url)?.id ?? voices.find((p) => p.kind !== 'speech' && p.kind === v.config.speech.kind)?.id ?? 'custom');
+      // 回答模型早就填好了，就不必再手动勾一次「启用 AI 问答」：进来就启动。
+      if (!v.config.enabled && chatReady(v.config.chat)) {
+        aiJSON<Report>('PUT', '', { ...v.config, enabled: true }).then((x) => {
+          if (abort.signal.aborted) return;
+          setReport(x); setDraft(x.config);
+          setFeedback({ text: '回答模型已经设置过，AI 问答已直接启动。' });
+        }).catch(() => {});
+      }
     }).catch((err: Error) => { if (!abort.signal.aborted) setLoadError(err.message); });
     return () => abort.abort();
   }, [reload]);
@@ -244,6 +258,7 @@ export function AIMode({ devices, open, initially, onOpen }: { devices: Device[]
           {tab === 'music' && <>
             <PanelTitle title="找歌与点歌" note="说一句歌词或描述。模型猜是哪首，TrackFerry 核对曲库和可播版本。" />
             <label className="ai-toggle"><input type="checkbox" checked={draft.music_skill} onChange={(e) => setDraft({ ...draft, music_skill: e.target.checked })} /><span><strong>允许 AI 模式找歌与点歌</strong><small>默认在和你对话的音箱播放，也可以说出另一台音箱、电视或投放设备的名字。</small></span></label>
+            <label className="ai-toggle"><input type="checkbox" checked={!draft.idle_exit} onChange={(e) => setDraft({ ...draft, idle_exit: !e.target.checked })} /><span><strong>进入后保持 AI 模式</strong><small>勾上：说了进入口令就一直待在 AI 模式，直到说“退出 AI 模式”，中间不用再喊口令。取消勾选：一阵没问就自动退出。</small></span></label>
             <div className="ai-check">
               <label className="ai-field"><span>试一段线索</span><textarea rows={2} value={musicText} maxLength={400} onChange={(e) => { setMusicText(e.target.value); setMusicResult(undefined); }} /></label>
               <div className="ai-preview">

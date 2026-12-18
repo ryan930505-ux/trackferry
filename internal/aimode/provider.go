@@ -229,6 +229,10 @@ func askModel(ctx context.Context, p Provider, prompt string, messages []Message
 	if music {
 		payload["tools"] = musicTools(p.Kind)
 	}
+	if music && strings.Contains(strings.ToLower(p.URL), "volces.com") {
+		// 方舟的 seed 模型默认先"想一想"，判一句话要 15～25 秒，点歌等不起；关掉思考 1 秒出头。
+		payload["thinking"] = map[string]string{"type": "disabled"}
+	}
 	resp, err := call(ctx, p, http.MethodPost, path, payload)
 	if err != nil {
 		return modelAnswer{}, err

@@ -69,6 +69,8 @@ func TestAIExitAndIdleTimeoutGiveSpokenFeedback(t *testing.T) {
 			s.newTurnLocked(active, "study", "")
 			s.mu.Unlock()
 			if timeout {
+				// The idle exit is opt-in: without it AI mode stays until the 退出口令.
+				s.cfg.IdleExit = true
 				s.listen(active, "study", time.Now(), 15*time.Millisecond, true, "等待首问", "")
 			} else {
 				if s.End("study", active.sessionID-1) || !s.End("study", active.sessionID) {

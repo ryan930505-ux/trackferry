@@ -132,11 +132,20 @@ func (s *Service) Save(c Config) error {
 func (s *Service) Chat(p Provider) Provider {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if p.Kind == "" && p.URL == "" && p.Model == "" {
+		// An empty provider means the configured one: the takeover path has no request body
+		// to read it from. Asking with nothing at all is how "请先选择语言模型" used to win
+		// every song, with the model picked in the page all along.
+		p = s.cfg.Chat
+	}
 	return p.withKey(s.cfg.Chat)
 }
 func (s *Service) Voice(v Voice) Voice {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if v.Provider.Kind == "" && v.Provider.URL == "" && v.Provider.Model == "" {
+		v.Provider = s.cfg.Speech.Provider // same: nothing said means what is configured
+	}
 	v.Provider = v.Provider.withKey(s.cfg.Speech.Provider)
 	return v
 }
@@ -205,8 +214,13 @@ func (s *Service) Accept(ctx context.Context, id string, r xiaomi.Record) bool {
 	key := phrase(r.Query)
 	t := s.sessions[id]
 	if t != nil && !t.working && time.Now().After(t.until) {
-		s.endSpeakingLocked(id, t, "等待问题超时", "没听到新的问题，已退出 AI 模式。", false)
-		t = nil
+		if c.IdleExit {
+			s.endSpeakingLocked(id, t, "等待问题超时", "没听到新的问题，已退出 AI 模式。", false)
+			t = nil
+		} else {
+			t.until = time.Now().Add(stayWindow)
+			s.logLocked(id, "保持", "仍在 AI 模式，等新的问题；说“退出 AI 模式”才结束")
+		}
 	}
 	if isExit(key) && t != nil && r.Time >= t.since {
 		s.endSpeakingLocked(id, t, "收到退出口令", "已退出 AI 模式。", true)
@@ -473,6 +487,10 @@ func (s *Service) interruptReply(ctx context.Context, id string, step func(strin
 	return sent && err == nil
 }
 
+// stayWindow is how long AI mode listens once it is meant to stay: long enough that only a
+// 退出口令 takes the speaker out of it.
+const stayWindow = 10 * 365 * 24 * time.Hour
+
 func (s *Service) keepMusic(t *turn, id, note string) {
 	s.listen(t, id, time.Now(), 45*time.Second, false, "等待追问", note)
 }
@@ -484,6 +502,10 @@ func (s *Service) listen(t *turn, id string, since time.Time, window time.Durati
 		return
 	}
 	t.working, t.armed = false, acceptUnprefixed
+	if !s.cfg.IdleExit {
+		// "进入 AI 问答后就保持 AI 模式"：不再因为一阵没说话就退出，只有退出口令才结束。
+		acceptUnprefixed, window = true, stayWindow
+	}
 	t.since, t.until = since.UnixMilli(), time.Now().Add(window)
 	s.logLocked(id, stage, note)
 	until := t.until

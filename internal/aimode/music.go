@@ -161,7 +161,7 @@ func clearSong(text string) (musicRequest, bool) {
 	if mentions(text, "原唱", "原版") {
 		version = "原唱"
 	}
-	return musicRequest{Intent: "play", Candidates: []songGuess{{in.Title, strings.TrimSpace(artist), version}}}, true
+	return musicRequest{Intent: "play", Candidates: []songGuess{{Title: in.Title, Artist: strings.TrimSpace(artist), Version: version}}}, true
 }
 
 func (s *Service) PreviewMusic(ctx context.Context, p Provider, source, question string) (MusicPreview, error) {
@@ -311,6 +311,9 @@ func (s *Service) musicTurn(ctx context.Context, p Provider, prompt string, hist
 	}
 	guess := q.Candidates[0]
 	named := guess.Artist != "" && mentions(latest, guess.Title) && mentions(latest, guess.Artist)
+	if guess.Album != "" && guess.Artist != "" && mentions(latest, guess.Artist) {
+		named = true // an album asked for by name is as much a naming as a song is
+	}
 	delegated := q.Intent == "recommend" && mentions(latest, "随便", "随机", "来一首", "来点")
 	direct := classifyPlay(latest, state.outputHint) && (q.Intent == "play" || q.Intent == "next" || q.Intent == "recommend") && (named || delegated)
 	return s.searchMusic(ctx, source, q, state, direct, step), nil
@@ -352,13 +355,29 @@ func (s *Service) searchMusic(ctx context.Context, source string, q musicRequest
 	if !state.online && len(state.rejected) == 0 {
 		state.offerOnline = true
 		g := q.Candidates[0]
-		text = "可能是" + songName(g.Title, g.Artist) + "，曲库里暂时找不到能放的版本。要我查在线音源吗？"
+		switch {
+		case g.Title == "" && g.Album != "":
+			text = "《" + g.Album + "》这张专辑曲库里没有，要我查在线音源吗？"
+		default:
+			text = "可能是" + songName(g.Title, g.Artist) + "，曲库里暂时找不到能放的版本。要我查在线音源吗？"
+		}
 	} else if result.onlineUnavailable {
 		text = "目前没有启用的在线音源。可以换一个线索，我再从曲库找。"
 	} else if result.onlineFailed {
 		text = "在线也没确认有能完整播放的版本。你想换一个版本找吗？"
 	} else if state.online {
 		text = "曲库和在线音源都没找到匹配的可播版本。你还记得别的线索吗？"
+	}
+	if result.albumVague != "" {
+		// A phrase like "最后一张专辑" names no album, and only the model's own knowledge can say
+		// which one is meant; it did not, so the listener is asked for the name rather than told
+		// the song is nowhere.
+		who := q.Candidates[0].Artist
+		if who == "" {
+			text = "我不确定你指的是哪张专辑。说一下专辑名，或者里面一首歌的歌名，我去找。"
+		} else {
+			text = who + "的“" + result.albumVague + "”我不确定是哪一张。直接说专辑名，比如里面一首歌的歌名也行，我照着找。"
+		}
 	}
 	return musicTurn{MusicPreview: MusicPreview{Tool: lookupName, Text: SpokenAnswer(text)}}
 }
@@ -527,4 +546,90 @@ func (s *Service) spokenTarget(ctx context.Context, text, suggested string) stri
 		}
 	}
 	return ""
+}
+
+// Clue is one song or album a phrase may mean, as the model reads it.
+type Clue struct {
+	Title  string
+	Artist string
+	Album  string
+}
+
+// Clues asks the model what a phrase the rules could not place may mean. It never plays or
+// searches anything: the caller looks the answers up as it would any recognised request.
+// albumish reports whether the words point at an album instead of a song: 「最后一张」「最新专辑」.
+func albumish(heard string) bool {
+	if strings.Contains(heard, "专辑") || strings.Contains(heard, "唱片") {
+		return true
+	}
+	for _, w := range []string{"最后一张", "最新一张", "上一张", "第一张", "首张", "新专辑", "那张"} {
+		if strings.Contains(heard, w) {
+			return true
+		}
+	}
+	return false
+}
+
+// requestMusicNudge asks the model again with the album said out loud, for the times it answers
+// nothing at all the first time.
+func requestMusicNudge(ctx context.Context, s *Service, heard, nudge string) modelAnswer {
+	got, err := requestMusic(ctx, s.Chat(Provider{}), Instructions("TrackFerry 音乐助手", ""), []Message{
+		{Role: "user", Content: heard},
+		{Role: "user", Content: nudge},
+	}, true)
+	if err != nil {
+		return modelAnswer{}
+	}
+	return got
+}
+
+func (s *Service) Clues(ctx context.Context, heard string) ([]Clue, error) {
+	if s.music == nil {
+		return nil, errors.New("AI 找歌没有打开")
+	}
+	if strings.TrimSpace(heard) == "" {
+		return nil, nil
+	}
+	answer, err := requestMusic(ctx, s.Chat(Provider{}), Instructions("TrackFerry 音乐助手", ""), []Message{{Role: "user", Content: heard}}, true)
+	if err != nil {
+		return nil, err
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	var clues []Clue
+	for _, call := range answer.calls {
+		q, err := parseMusicCall(call)
+		if err != nil {
+			continue
+		}
+		for _, g := range q.Candidates {
+			clues = append(clues, Clue{Title: g.Title, Artist: g.Artist, Album: g.Album})
+		}
+	}
+	if len(clues) == 0 && albumish(heard) {
+		// 「最后一张」「最新那张」不是在说歌名：模型一时想不起哪张，把话说明白再问一次。
+		again := requestMusicNudge(ctx, s, heard, "听者要的是一整张专辑，不是在说歌名。「"+heard+"」里的最后一张/最新一张要先换成具体专辑名填进 album，artist 填歌手；不确定就给两三张候选，不要留空。")
+		for _, call := range again.calls {
+			q, err := parseMusicCall(call)
+			if err != nil {
+				continue
+			}
+			for _, g := range q.Candidates {
+				clues = append(clues, Clue{Title: g.Title, Artist: g.Artist, Album: g.Album})
+			}
+		}
+		if len(clues) > 0 {
+			answer.text = ""
+		}
+	}
+	if len(clues) == 0 {
+		// The model answered, but with nothing to look up: the page says that too.
+		said := strings.TrimSpace(answer.text)
+		if said == "" {
+			return nil, errors.New("模型没有给出候选")
+		}
+		return nil, fmt.Errorf("模型只说了「%s」", truncate(said, 40))
+	}
+	return clues, nil
 }

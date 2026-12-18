@@ -970,6 +970,15 @@ func serve() error {
 			Store: st, Router: router, Dispatcher: dispatcher, Remote: options.Remote,
 			Cast: options.Cast, Streams: streams, TV: options.TV != nil,
 		})
+		// 规则无法归类的说法交给模型猜一次，再用猜出的歌名/歌手/专辑重跑同一条路由。
+		router.Clues = func(ctx context.Context, heard string) ([]routing.Clue, error) {
+			clues, err := voiceAI.Clues(ctx, heard)
+			out := make([]routing.Clue, 0, len(clues))
+			for _, c := range clues {
+				out = append(out, routing.Clue{Title: c.Title, Artist: c.Artist, Album: c.Album})
+			}
+			return out, err
+		}
 	}
 	go obs.Run(ctx)
 	srv := api.New(options)

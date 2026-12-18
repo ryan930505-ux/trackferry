@@ -111,6 +111,16 @@ func TestSecretOnlyRetainedForSameDestination(t *testing.T) {
 	if got := s.Chat(cfg.Chat).Key; got != "" {
 		t.Fatal("saved key escaped to another provider")
 	}
+	// 接管点歌没有请求体，读的是配置里那一份；空 Provider 必须落回配置。
+	cfg.Chat = Provider{Kind: "chat", URL: "https://ark.invalid/api/v3", Model: "doubao-test"}
+	cfg.Chat.Key = "k"
+	if err := s.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	empty := s.Chat(Provider{})
+	if empty.Model != "doubao-test" || empty.Kind != "chat" || empty.URL != "https://ark.invalid/api/v3" {
+		t.Fatalf("empty provider did not fall back to the configured one: %+v", empty)
+	}
 	f, err := os.Stat(p)
 	if err != nil || f.Mode().Perm() != 0600 {
 		t.Fatalf("credentials permissions: %v %v", f, err)

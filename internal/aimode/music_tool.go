@@ -13,15 +13,16 @@ import (
 const lookupName = "lookup_tracks"
 const lookupDescription = "根据用户的线索推断实际歌名和歌手，交给 TrackFerry 查询曲库和可播性。此工具只查歌，不会播放。"
 const musicInstructions = `
-TrackFerry.skill：听者要找歌、放歌、推荐、排下一首，或在补充找歌线索时，调用 lookup_tracks。直接根据记得的歌词、发音错误、场景、歌手或 MV 主动推断最多三首歌；参数给真实的候选歌名和歌手。不要把歌词或描述原样当成歌名。用户明确说了特定版本才在 version 里填该要求，例如 原唱 或 现场。没有可信猜测可以给空候选，并在 question 写一句能缩小范围的问题。听者说把已找到的歌改到另一个设备时，沿用上轮曲目。destination 只能摘录本轮说出的设备名，例如 客厅电视；没提则留空。搜索、播放、推荐的判断只是一种意图建议。应用会根据用户原话和实际曲库结果决定后续行为。普通知识问答直接回答。不要宣称已经找到、排队或播放，只有应用能报告结果。`
+TrackFerry.skill：听者要找歌、放歌、推荐、排下一首，或在补充找歌线索时，调用 lookup_tracks。直接根据记得的歌词、发音错误、场景、歌手或 MV 主动推断最多三首歌；参数给真实存在的歌名和歌手——小爱转文字常因口音、同音字把歌名听错，听到“慌傻子嘛”就要填“慌啥子嘛”，听到“青花瓷”被转成“清华瓷”就填“青花瓷”，不要照抄听错的字。听者按专辑找时，在 album 填专辑名、artist 填歌手，title 可以留空；也仍可把你知道的该专辑里的歌单独作为候选给出。album 必须是具体的专辑名：听者说“最后一张专辑”“最新专辑”“上一张”“新专辑”这类相对说法时，先用你自己的知识换成具体的专辑名（例如周杰伦最新一张专辑是《最伟大的作品》），把具体名字填进去，不确定可以把想到的两三张分别作为候选；绝对不要把“最后一张专辑”这种话原样填进 album。不要把歌词或描述原样当成歌名。用户明确说了特定版本才在 version 里填该要求，例如 原唱 或 现场。没有可信猜测可以给空候选，并在 question 写一句能缩小范围的问题。听者说把已找到的歌改到另一个设备时，沿用上轮曲目。destination 只能摘录本轮说出的设备名，例如 客厅电视；没提则留空。搜索、播放、推荐的判断只是一种意图建议。应用会根据用户原话和实际曲库结果决定后续行为。普通知识问答直接回答。不要宣称已经找到、排队或播放，只有应用能报告结果。`
 
 func musicTools(protocol string) any {
 	stringField := func(description string) map[string]any {
 		return map[string]any{"type": "string", "description": description}
 	}
 	candidate := map[string]any{"type": "object", "properties": map[string]any{
-		"title": stringField("可能的实际歌名"), "artist": stringField("可能的歌手；不知道可以不写"), "version": stringField("用户明确要的版本；没有可以不写"),
-	}, "required": []string{"title"}}
+		"title": stringField("可能的实际歌名；用户按专辑找时留空"), "artist": stringField("可能的歌手；不知道可以不写"),
+		"album": stringField("用户按专辑找、或者线索是专辑名时，填专辑名"), "version": stringField("用户明确要的版本；没有可以不写"),
+	}, "required": []string{}}
 	params := map[string]any{"type": "object", "properties": map[string]any{
 		"intent":      map[string]any{"type": "string", "enum": []string{"find", "play", "next", "recommend"}},
 		"candidates":  map[string]any{"type": "array", "items": candidate, "maxItems": 3},
@@ -45,6 +46,7 @@ func musicTools(protocol string) any {
 type songGuess struct {
 	Title   string `json:"title"`
 	Artist  string `json:"artist,omitempty"`
+	Album   string `json:"album,omitempty"`
 	Version string `json:"version,omitempty"`
 }
 
@@ -84,7 +86,8 @@ func parseMusicCall(call musicCall) (musicRequest, error) {
 	for i := range q.Candidates {
 		g := &q.Candidates[i]
 		g.Title, g.Artist, g.Version = strings.TrimSpace(g.Title), strings.TrimSpace(g.Artist), strings.TrimSpace(g.Version)
-		if g.Title == "" || len(g.Title) > 300 || len(g.Artist) > 240 || len(g.Version) > 120 {
+		g.Album = strings.TrimSpace(g.Album)
+		if g.Title == "" && g.Album == "" || len(g.Title) > 300 || len(g.Artist) > 240 || len(g.Version) > 120 || len(g.Album) > 200 {
 			return q, errors.New("模型返回了无效的歌曲身份")
 		}
 	}
@@ -92,7 +95,7 @@ func parseMusicCall(call musicCall) (musicRequest, error) {
 }
 
 const textTool = `
-当前模型使用文本工具格式。遇到音乐任务时只返回一个 JSON 对象，格式为 {"name":"lookup_tracks","arguments":{"intent":"find","candidates":[{"title":"实际歌名","artist":"歌手","version":""}],"destination":"","question":""}}。意图可为 find、play、next、recommend；允许 candidates 为空数组。其它问答返回口语正文。`
+当前模型使用文本工具格式。遇到音乐任务时只返回一个 JSON 对象，格式为 {"name":"lookup_tracks","arguments":{"intent":"find","candidates":[{"title":"实际歌名","artist":"歌手","album":"按专辑找时填具体专辑名","version":""}],"destination":"","question":""}}。意图可为 find、play、next、recommend；允许 candidates 为空数组。其它问答返回口语正文。`
 
 func requestMusic(ctx context.Context, p Provider, prompt string, messages []Message, expectTool bool) (modelAnswer, error) {
 	prompt += musicInstructions

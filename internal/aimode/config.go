@@ -30,12 +30,14 @@ type DevicePrefs struct {
 }
 
 type Config struct {
-	Enabled  bool          `json:"enabled"`
-	Phrase   string        `json:"phrase"`
-	Identity string        `json:"identity"`
-	Prompt   string        `json:"prompt"`
-	WaitCue  bool          `json:"wait_cue"`
-	Music    bool          `json:"music_skill"`
+	Enabled  bool   `json:"enabled"`
+	Phrase   string `json:"phrase"`
+	Identity string `json:"identity"`
+	Prompt   string `json:"prompt"`
+	WaitCue  bool   `json:"wait_cue"`
+	Music    bool   `json:"music_skill"`
+	// IdleExit ends AI mode when no new question arrives; off keeps it until 退出口令.
+	IdleExit bool          `json:"idle_exit"`
 	Chat     Provider      `json:"chat"`
 	Speech   Voice         `json:"speech"`
 	Fallback string        `json:"fallback"`

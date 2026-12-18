@@ -118,11 +118,11 @@ func TestMusicCatalogValidatesArtistVersionAndFormatDuplicates(t *testing.T) {
 		guess    songGuess
 		expected int
 	}{
-		{songGuess{"遇见", "孙燕姿", "原唱"}, 1},
-		{songGuess{"遇见", "孙燕姿", "现场"}, 1},
-		{songGuess{"遇见", "孙燕姿", ""}, 2},
-		{songGuess{"遇见", "错的歌手", ""}, 0},
-		{songGuess{"并没有的歌", "孙燕姿", ""}, 0},
+		{songGuess{Title: "遇见", Artist: "孙燕姿", Version: "原唱"}, 1},
+		{songGuess{Title: "遇见", Artist: "孙燕姿", Version: "现场"}, 1},
+		{songGuess{Title: "遇见", Artist: "孙燕姿"}, 2},
+		{songGuess{Title: "遇见", Artist: "错的歌手"}, 0},
+		{songGuess{Title: "并没有的歌", Artist: "孙燕姿"}, 0},
 	} {
 		got := m.lookup(t.Context(), []songGuess{tc.guess}, false)
 		if len(got.tracks) != tc.expected {
@@ -179,7 +179,7 @@ func (m *musicFixture) submit(_ context.Context, a musicAction) error  { m.appli
 func musicFixtureProvider(t *testing.T, destination string) Provider {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		params, _ := json.Marshal(musicRequest{Intent: "find", Candidates: []songGuess{{"遇见", "孙燕姿", ""}}, Destination: destination})
+		params, _ := json.Marshal(musicRequest{Intent: "find", Candidates: []songGuess{{Title: "遇见", Artist: "孙燕姿"}}, Destination: destination})
 		encoded, _ := json.Marshal(string(params))
 		fmt.Fprintf(w, `{"choices":[{"message":{"tool_calls":[{"function":{"name":"lookup_tracks","arguments":%s}}]}}]}`, encoded)
 	}))
