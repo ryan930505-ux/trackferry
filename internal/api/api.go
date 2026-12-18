@@ -557,6 +557,7 @@ func (s *Server) Handler() http.Handler {
 		}
 		admin("GET /api/lx", s.lxStatus)
 		admin("PUT /api/lx", s.lxSave)
+		admin("GET /api/sources/lx-first", s.lxFirstGet)
 		admin("PUT /api/sources/lx-first", s.lxFirstUpdate)
 	}
 	admin("GET /api/storage", s.storage)

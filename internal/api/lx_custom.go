@@ -127,6 +127,12 @@ func (s *Server) lxHealth() []online.Health {
 	return s.Router.Online.Health()
 }
 
+// lxFirstGet reports whether online sources are asked before the local library.
+func (s *Server) lxFirstGet(w http.ResponseWriter, _ *http.Request) {
+	on := s.Router != nil && s.Router.LxFirst()
+	writeJSON(w, http.StatusOK, map[string]any{"lx_first": on})
+}
+
 // lxFirstUpdate chooses whether online sources are asked before the local library.
 func (s *Server) lxFirstUpdate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
