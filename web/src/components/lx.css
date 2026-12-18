@@ -1,0 +1,13 @@
+/* 洛雪自建音源配置表单（旧定制 B 组），随 Lx.tsx 按需加载。 */
+.lx-form {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: end;
+  margin-top: 14px;
+}
+.lx-form .field input { min-height: 40px; font-size: 15px; }
+.lx-form .kept-sure { display: flex; gap: 8px; align-items: center; padding-bottom: 2px; }
+@media (max-width: 720px) {
+  .lx-form { grid-template-columns: minmax(0, 1fr); }
+}

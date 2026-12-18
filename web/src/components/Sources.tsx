@@ -4,6 +4,7 @@ import { clock } from '../copy';
 import { size } from './Storage';
 import { openSetting, Setting, WavesIcon, type Light } from './Setting';
 import { Netease } from './Netease';
+import { Lx } from './Lx';
 import { SourceIcon } from './SourceIcon';
 import { ms, stopLabel } from '../route';
 
@@ -16,6 +17,8 @@ export function Sources({ onLight }: { onLight: (l: Light) => void }) {
   const [fill, setFill] = useState<FillStatus | null>(null);
   const load = useCallback(() => api.library().then((r) => { setSources(r.sources ?? []); setQuality(r.quality ?? null); setFill(r.fill ?? null); }).catch((e) => setError((e as ApiError).message)), []);
   useEffect(() => { load(); }, [load]);
+  const [lxFirst, setLxFirst] = useState<boolean | null>(null);
+  useEffect(() => { api.lxFirst().then((r) => setLxFirst(r.lx_first)).catch(() => {}); }, []);
   const set = async (s: SourceHealth, on: boolean) => {
     try {
       setSources((await api.setSource(s.source, on)).sources);
@@ -47,6 +50,20 @@ export function Sources({ onLight }: { onLight: (l: Light) => void }) {
           );
         })}
       </ul>
+      <Lx onSources={setSources} />
+      {lxFirst !== null && (
+        <div className="kept">
+          <div><b>先用在线音源，曲库排第二</b><small>{lxFirst
+            ? '点歌先问洛雪等在线源，没有再查曲库；同一首两边都有时放在线版'
+            : '先查曲库，曲库没有才去在线源；本地有的歌放本地，更快'}</small></div>
+          <label className="switch"><input type="checkbox" role="switch" checked={lxFirst} aria-label="先用在线音源，曲库排第二" onChange={async (e) => {
+            const on = e.target.checked;
+            setLxFirst(on);
+            try { setLxFirst((await api.setLxFirst(on)).lx_first); setError(null); }
+            catch (err) { setError((err as ApiError).message); }
+          }} /><span /></label>
+        </div>
+      )}
       {quality && (
         <div className="kept">
           <div><b>在线音质</b><small>{quality === 'high' ? '要最高' : '省流量'}。和本机播放器、音箱的音质放在一起，在“音质”里改</small></div>

@@ -54,7 +54,9 @@ export interface CommentsPage { on: boolean; matched?: 'id' | 'original' | 'cove
 export interface CommentsPrefs { on: boolean; covers: boolean }
 /** A music server people added, as one of the online platforms. */
 export type ServerSource = `subsonic-${string}`;
-export type OnlineSource = 'kuwo' | 'kugou' | 'migu' | 'netease' | ServerSource;
+export type OnlineSource = 'lx' | 'kuwo' | 'kugou' | 'migu' | 'netease' | ServerSource;
+
+export interface LxSetting { url: string; user: string; has_password: boolean; ready: boolean }
 
 /** An album or an artist found online: opened, it is the list "album:netease:ID" / "artist:netease:ID". */
 export interface OnlineShelf { kind: 'album' | 'artist'; id: string; source: string; origin?: string; name: string; artist?: string; cover?: string; songs?: number; albums?: number; released_ms?: number }
@@ -397,7 +399,7 @@ export interface Command {
 /** Online audio: about 128 kbps, or 320 kbps where the platform has it. */
 export type Quality = 'standard' | 'high';
 
-export type LayerName = 'library' | 'kuwo' | 'kugou' | 'migu' | 'netease' | 'xiaomi' | ServerSource;
+export type LayerName = 'library' | 'lx' | 'kuwo' | 'kugou' | 'migu' | 'netease' | 'xiaomi' | ServerSource;
 export type LayerState = 'hit' | 'miss' | 'ambiguous' | 'restricted' | 'error' | 'timeout' | 'disabled' | 'open' | 'skipped' | 'asking';
 
 export interface Candidate {
@@ -1153,7 +1155,11 @@ export const api = {
   neteasePhoneLogin: (body: { phone: string; countrycode?: string; code?: string; password?: string }) =>
     request<NeteaseAccount>('POST', '/api/sources/netease/login', body),
   setQuality: (quality: Quality) => request<{ quality: Quality }>('PUT', '/api/sources/quality', { quality }),
+  lxFirst: () => request<{ lx_first: boolean }>('GET', '/api/sources/lx-first'),
   setLxFirst: (on: boolean) => request<{ lx_first: boolean }>('PUT', '/api/sources/lx-first', { on }),
+  lx: () => request<{ lx: LxSetting }>('GET', '/api/lx'),
+  saveLx: (url: string, user: string, password: string) =>
+    request<{ lx: LxSetting; sources: SourceHealth[] }>('PUT', '/api/lx', { url, user, password }),
   setCastMP3: (mp3: boolean) => request<{ cast_mp3: boolean }>('PUT', '/api/library/cast', { mp3 }),
   sources: () => request<{ sources: SourceHealth[] }>('GET', '/api/sources'),
   setSource: (name: string, enabled: boolean) => { sources.turn++; return request<{ sources: SourceHealth[] }>('PATCH', `/api/sources/${name}`, { enabled }).finally(() => { sources.turn++; }); },

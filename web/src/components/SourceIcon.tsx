@@ -6,6 +6,7 @@ import kuwo from '../assets/sources/kuwo.jpg';
 import kugou from '../assets/sources/kugou.jpg';
 import migu from '../assets/sources/migu.jpg';
 import netease from '../assets/sources/netease.jpg';
+import lx from '../assets/sources/lx.svg';
 import qq from '../assets/sources/qq.jpg';
 import qishui from '../assets/sources/qishui.jpg';
 import bili from '../assets/sources/bili.jpg';
@@ -30,6 +31,7 @@ const src: Record<string, string> = {
   kugou,
   migu,
   netease,
+  lx,
   qq,
   qishui,
   bili,
