@@ -123,8 +123,11 @@ for a in $arches; do
     for f in manifest app.tgz cmd/main config/privilege wizard/install ICON.PNG ICON_256.PNG; do
         grep -qx "$f" <<< "$list" || fail "$(basename "$fpk") 里缺 $f"
     done
-    tar -xzOf "$fpk" manifest | grep -Eq "^platform[[:space:]]*=[[:space:]]*$a\$" || fail "$(basename "$fpk") 的 platform 不是 $a"
-    tar -xzOf "$fpk" app.tgz | tar -tzf - | grep -qx "server/trackferry-$goarch" || fail "$(basename "$fpk") 里没有 trackferry-$goarch"
+    # 先把归档内容读进变量再匹配：pipefail 下 grep -q 命中即退出会让 tar 收到 SIGPIPE（141），把好包误判成自检失败。
+    manifest_txt="$(tar -xzOf "$fpk" manifest)"
+    app_list="$(tar -xzOf "$fpk" app.tgz | tar -tzf -)"
+    grep -Eq "^platform[[:space:]]*=[[:space:]]*$a\$" <<<"$manifest_txt" || fail "$(basename "$fpk") 的 platform 不是 $a"
+    grep -qx "server/trackferry-$goarch" <<<"$app_list" || fail "$(basename "$fpk") 里没有 trackferry-$goarch"
     if [ $sign = 1 ]; then
         for f in META-INF/checksums.json META-INF/developer.crt META-INF/signature.json; do
             grep -qx "$f" <<< "$list" || fail "$(basename "$fpk") 没签上：缺 $f"
