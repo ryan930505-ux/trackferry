@@ -53,14 +53,21 @@ const SOLAR_MONTHS = Array.from({ length: 12 }, (_, i) => ({ value: i + 1, label
 const MONTH_DAYS = Array.from({ length: 31 }, (_, i) => i + 1);
 const SOLAR_DAYS = Array.from({ length: 31 }, (_, i) => ({ value: i + 1, label: String(i + 1) }));
 
+// 0..6 与后端 time.Weekday 对齐（单个周几）；10 起是“一类日子”的集合编码，
+// 对应后端 internal/alarm/nth_set_custom.go 的 NthSet* 常量。
 const NTH_WEEKDAYS = [
-  { value: 0, label: '日' },
-  { value: 1, label: '一' },
-  { value: 2, label: '二' },
-  { value: 3, label: '三' },
-  { value: 4, label: '四' },
-  { value: 5, label: '五' },
-  { value: 6, label: '六' },
+  { value: 0, label: '周日' },
+  { value: 1, label: '周一' },
+  { value: 2, label: '周二' },
+  { value: 3, label: '周三' },
+  { value: 4, label: '周四' },
+  { value: 5, label: '周五' },
+  { value: 6, label: '周六' },
+  { value: 10, label: '周末（周六、周日）' },
+  { value: 11, label: '工作日（周一至周五）' },
+  { value: 13, label: '法定工作日（含调休补班）' },
+  { value: 14, label: '休息日（周末+法定放假）' },
+  { value: 12, label: '整周（每天）' },
 ];
 
 const NTH_OPTIONS = [
@@ -148,8 +155,12 @@ function repeatSummary(a: Alarm) {
   if (a.repeat_kind === 'monthly_nth') {
     const wd = NTH_WEEKDAYS.find((w) => w.value === a.nth_weekday)?.label ?? '';
     const head = intervalPrefix(interval, '月') || '每月 ';
-    if (a.nth === 0) return `${head}最后一个周${wd}`;
-    return `${head}第 ${['一', '二', '三', '四', '五'][a.nth - 1] ?? a.nth} 个周${wd}`;
+    // “整周（每天）”集合的第 N 个就是当月第 N 天，直接按日期说更自然。
+    if (a.nth_weekday === 12) {
+      return a.nth === 0 ? `${head}最后一天` : `${head}第 ${a.nth} 天`;
+    }
+    if (a.nth === 0) return `${head}最后一个${wd}`;
+    return `${head}第 ${['一', '二', '三', '四', '五'][a.nth - 1] ?? a.nth} 个${wd}`;
   }
   if (a.repeat_kind === 'solar_year') {
     return `${intervalPrefix(interval, '年') || '每年 '}公历 ${a.lunar_month} 月 ${a.lunar_day} 日`;
@@ -856,14 +867,14 @@ function AlarmEditor({
                   className={`alarm-chip ${monthMode === 'nth' ? 'on' : ''}`}
                   onClick={() => setMonthMode('nth')}
                 >
-                  第 N 个周几
+                  第 N 个星期/类型
                 </button>
                 <button
                   type="button"
                   className={`alarm-chip ${monthMode === 'last_nth' ? 'on' : ''}`}
                   onClick={() => setMonthMode('last_nth')}
                 >
-                  最后一个周几
+                  最后一个星期/类型
                 </button>
               </div>
               {monthMode === 'day' && (
@@ -900,7 +911,7 @@ function AlarmEditor({
                     />
                   )}
                   <Pick
-                    label="周几"
+                    label="周几或日期类型"
                     value={form.nth_weekday}
                     choices={NTH_WEEKDAYS}
                     onPick={(v) => setForm((f) => ({ ...f, nth_weekday: v }))}
@@ -949,11 +960,12 @@ function AlarmEditor({
               <span>间隔</span>
               <input
                 type="number"
+                inputMode="numeric"
                 min={1}
-                max={365}
+                max={99}
                 className="alarm-interval-input"
                 value={form.interval || 1}
-                onChange={(e) => setForm((f) => ({ ...f, interval: Math.max(1, Math.min(365, Number(e.target.value) || 1)) }))}
+                onChange={(e) => setForm((f) => ({ ...f, interval: Math.max(1, Math.min(99, Number(e.target.value) || 1)) }))}
               />
               <small>{intervalUnitOf(form.repeat_kind)}一次（1 表示不间隔，每{intervalUnitOf(form.repeat_kind)}都响）</small>
             </div>

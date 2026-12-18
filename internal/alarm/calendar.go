@@ -392,15 +392,31 @@ func (c *Calendar) Matches(day time.Time, r Rule) (ok bool, note string, known b
 	case RepeatMonthlyLast:
 		base = int(day.Day()) == daysInMonth(day)
 	case RepeatMonthlyNth:
-		target := time.Weekday(r.NthWeekday)
-		if day.Weekday() != target {
-			break
-		}
-		n := nthWeekdayOf(day, target)
-		if r.Nth == 0 {
-			base = n == countWeekdayInMonth(day, target)
+		if IsNthSetCode(r.NthWeekday) {
+			// 目标是一类日子（周末/工作日/法定工作日/休息日/整周）：按当月集合日排序取第 N 个。
+			member, ordinal, total, setNote, knownYear := c.nthSetPosition(day, r.NthWeekday)
+			note, known = setNote, knownYear
+			if !knownYear {
+				note = fmt.Sprintf("%d 年的放假安排还没拿到，暂按普通周末判断", day.Year())
+			}
+			if member {
+				if r.Nth == 0 {
+					base = ordinal == total // 最后一个集合日
+				} else {
+					base = ordinal == r.Nth
+				}
+			}
 		} else {
-			base = n == r.Nth
+			target := time.Weekday(r.NthWeekday)
+			if day.Weekday() != target {
+				break
+			}
+			n := nthWeekdayOf(day, target)
+			if r.Nth == 0 {
+				base = n == countWeekdayInMonth(day, target)
+			} else {
+				base = n == r.Nth
+			}
 		}
 	case RepeatSolarYear:
 		// 公历每年：月份、日号存进 LunarMonth / LunarDay 复用同一组字段。

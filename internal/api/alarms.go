@@ -177,7 +177,7 @@ func normalizeAlarm(in *store.Alarm) (code, msg string) {
 		if in.Nth < 0 || in.Nth > 5 {
 			return "bad_nth", "第几个周几要在 1 到 5 之间，0 表示最后一个"
 		}
-		if in.NthWeekday < 0 || in.NthWeekday > 6 {
+		if (in.NthWeekday < 0 || in.NthWeekday > 6) && !alarm.IsNthSetCode(in.NthWeekday) {
 			return "bad_nth_weekday", "周几不合法"
 		}
 	} else {
@@ -204,8 +204,8 @@ func normalizeAlarm(in *store.Alarm) (code, msg string) {
 	if in.Interval < 1 {
 		in.Interval = 1
 	}
-	if in.Interval > 365 {
-		in.Interval = 365
+	if in.Interval > 99 {
+		in.Interval = 99
 	}
 	if in.RepeatKind == alarm.RepeatOnce {
 		in.Interval = 1
