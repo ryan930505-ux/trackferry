@@ -499,6 +499,15 @@ func (s *Server) playingUpdate(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &p) {
 		return
 	}
+	switch p.Follow {
+	case "", takeover.FollowOnline, takeover.FollowLibrary, takeover.FollowFavorites:
+	default:
+		writeError(w, http.StatusBadRequest, "bad_follow", "续播来源只能是在线推荐、音乐曲库或音乐收藏")
+		return
+	}
+	if p.Follow == takeover.FollowLibrary || p.Follow == takeover.FollowFavorites {
+		p.Pool = p.Follow
+	}
 	if p.Pool != "library" && p.Pool != "favorites" {
 		writeError(w, http.StatusBadRequest, "bad_pool", "只能从整个曲库或我的收藏里挑")
 		return

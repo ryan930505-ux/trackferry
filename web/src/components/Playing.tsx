@@ -30,8 +30,12 @@ export function Playing() {
             choices={[{ value: 'stop' as const, label: '播完停止' }, { value: 'random' as const, label: '继续随机放音乐' }]} />
         </div>
         {p.single && <div className="kept">
-          <div><b>随机音乐来源</b><small>音乐收藏里没有可抽的歌曲时，从音乐曲库补上。</small></div>
-          <Pick label="随机音乐来源" value={p.pool} onPick={(pool) => set({ pool })} choices={[{ value: 'library' as const, label: '音乐曲库' }, { value: 'favorites' as const, label: '音乐收藏' }]} />
+          <div><b>单曲之后接着放</b><small>在线推荐按当前这首歌的歌手和风格自动找相似的歌；在线暂时找不到时，再从音乐曲库或收藏随机补上。</small></div>
+          <Pick label="单曲之后接着放" value={p.follow ?? 'online'} onPick={(follow) => set({ follow })} choices={[
+            { value: 'online' as const, label: '在线相似推荐' },
+            { value: 'library' as const, label: '音乐曲库随机' },
+            { value: 'favorites' as const, label: '音乐收藏随机' },
+          ]} />
         </div>}
         <div className="kept"><div><b>按列表播放</b><small>歌单、专辑、歌手和收藏按自己的队列继续，到尾按当前播放模式停止或循环。</small></div></div>
         <div className="kept">

@@ -41,7 +41,7 @@ export interface VoiceFormatPrefs {
   mp3_speakers: { device_id: string; name: string }[];
 }
 
-export interface Playing { single: boolean; pool: 'library' | 'favorites'; hours: number }
+export interface Playing { single: boolean; pool: 'library' | 'favorites'; follow?: 'online' | 'library' | 'favorites'; hours: number }
 export type Hush = 'normal' | 'strong' | 'wait' | 'off';
 /** How speakers are listened to: how often Xiaomi is asked what they heard. */
 export interface Listening { listen: boolean; interval_ms: number; idle: boolean; idle_ms: number; quiet_min: number; sleep: boolean; sleep_from: string; sleep_to: string; together: boolean; clock?: NasClock }

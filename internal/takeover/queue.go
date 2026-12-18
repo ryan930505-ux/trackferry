@@ -611,6 +611,7 @@ const DefaultHours = 3
 type Prefs struct {
 	Single bool   `json:"single"` // random songs follow a single song, the picks, "play some music"
 	Pool   string `json:"pool"`   // library | favorites
+	Follow string `json:"follow,omitempty"`
 	Hours  int    `json:"hours"`
 }
 
@@ -621,6 +622,7 @@ func LoadPrefs(ctx context.Context, st *store.Store) Prefs {
 	if get(SettingPool) == "favorites" {
 		p.Pool = "favorites"
 	}
+	p.Follow = normalizeFollow(get(SettingFollow))
 	if n, err := strconv.Atoi(get(SettingHours)); err == nil {
 		p.Hours = n
 	}
@@ -634,6 +636,7 @@ func SavePrefs(ctx context.Context, st *store.Store, p Prefs) error {
 		single = "off"
 	}
 	return errors.Join(st.SetSetting(ctx, SettingSingle, single), st.SetSetting(ctx, SettingPool, p.Pool),
+		st.SetSetting(ctx, SettingFollow, normalizeFollow(p.Follow)),
 		st.SetSetting(ctx, SettingHours, strconv.Itoa(p.Hours)))
 }
 
@@ -674,7 +677,9 @@ func (d *Dispatcher) After(dev, hardware string, track int64, rt *routing.Route,
 		return nil
 	}
 	q := &queue{dev: dev, hardware: hardware, ids: []int64{track}, web: web, solo: true, drift: true, first: rt}
-	if d.Random != nil {
+	// 在线推荐在第一首开播后后台补队；未启用时保持原来的同步本地随机。
+	seed, online := d.onlineArmed(rt)
+	if !online && d.Random != nil {
 		for _, id := range d.Random(listrules.Follow) {
 			if id != track {
 				q.ids = append(q.ids, id)
@@ -684,7 +689,11 @@ func (d *Dispatcher) After(dev, hardware string, track int64, rt *routing.Route,
 			q.list, q.solo = "接着随机放", false
 		}
 	}
-	return d.follow(q)
+	end := d.follow(q)
+	if online {
+		d.startOnlineFollow(q, seed)
+	}
+	return end
 }
 
 // PlayList plays a list on a speaker until something else is asked for.

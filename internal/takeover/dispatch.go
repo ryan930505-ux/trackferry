@@ -69,6 +69,9 @@ type Dispatcher struct {
 	Open           func(*routing.Route, online.Player) stream.Opener // online audio, in a form the player takes
 	// Online gets an online song ready by its key; optional.
 	Online func(ctx context.Context, key string) (*routing.Route, error)
+	// OnlineFollow finds online songs to follow a single one (custom); optional.
+	// Returned Items use Online as the stable candidate key; audio is resolved at play time.
+	OnlineFollow func(ctx context.Context, seed FollowSeed, n int) []Item
 	// Started hears of every song that starts on a speaker, with the list it plays from; optional.
 	Started       func(deviceID string, rt *routing.Route, list string)
 	PlaybackEvent func(deviceID string, rt *routing.Route, list string, event PlaybackEvent)

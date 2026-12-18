@@ -432,6 +432,9 @@ var portableSettings = map[string]func(string) bool{
 	SettingSongs:               onOff,
 	takeover.SettingSingle:     onOff,
 	takeover.SettingPool:       func(v string) bool { return v == "library" || v == "favorites" },
+	takeover.SettingFollow: func(v string) bool {
+		return v == takeover.FollowOnline || v == takeover.FollowLibrary || v == takeover.FollowFavorites
+	},
 	takeover.SettingHours:      func(v string) bool { n, err := strconv.Atoi(v); return err == nil && n >= 0 && n <= 24 },
 	"acquire.auto_favorite":    onOff,
 	"acquire.auto_playlist":    onOff,

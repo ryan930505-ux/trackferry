@@ -810,6 +810,15 @@ func serve() error {
 	}
 	dispatcher.Random = func(n int) []int64 { return takeover.Following(ctx, st, lib, n) }
 	dispatcher.Draw = func(n int) []int64 { return takeover.Draw(ctx, st, lib, n) }
+	// 单曲之后优先按歌手/风格在线推荐连播；取不到时 takeover 内部回退上面的本地随机。
+	dispatcher.OnlineFollow = func(ctx context.Context, seed takeover.FollowSeed, n int) []takeover.Item {
+		cs := sources.FollowCandidates(ctx, online.FollowQuery{Title: seed.Title, Artist: seed.Artist, List: seed.List}, n)
+		items := make([]takeover.Item, 0, len(cs))
+		for _, c := range cs {
+			items = append(items, takeover.Item{Online: c.Key, Title: c.Title, Artist: c.Artist})
+		}
+		return items
+	}
 	played := func(dev, title, artist string, track int64) {
 		dispatcher.Drop(dev) // a song sent by hand ends a list
 		dispatcher.Remember(dev, title, artist, track, "")
