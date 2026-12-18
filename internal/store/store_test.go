@@ -43,8 +43,9 @@ func TestOpenMigratesAndPersistsAcrossReopen(t *testing.T) {
 	if got.ID != first.ID || !got.StartedAt.Equal(first.StartedAt) || got.Commit != "abc" {
 		t.Fatalf("first boot = %+v, want %+v", got, first)
 	}
+	// 27 = 上游 0026 + 定制闹钟规则 0027_alarm_custom_rules.sql。
 	v, err := s.SchemaVersion(ctx)
-	if err != nil || v != 26 {
+	if err != nil || v != 27 {
 		t.Fatalf("schema version = %d, %v", v, err)
 	}
 }

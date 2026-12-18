@@ -117,6 +117,10 @@ func (s *Store) migrate(ctx context.Context) error {
 	)`); err != nil {
 		return fmt.Errorf("create schema_migrations: %w", err)
 	}
+	// 定制层：处理旧定制包迁移编号撞车并幂等补齐闹钟扩展列，必须在常规迁移前。
+	if err := s.repairLegacyCustomAlarms(ctx); err != nil {
+		return fmt.Errorf("repair custom alarm migrations: %w", err)
+	}
 	migs, err := loadMigrations()
 	if err != nil {
 		return err
