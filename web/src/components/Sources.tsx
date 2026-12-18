@@ -27,6 +27,21 @@ export function Sources({ onLight }: { onLight: (l: Light) => void }) {
       setError((e as ApiError).message);
     }
   };
+  // 音源按列出的顺序被询问，排在前面的优先；移动后立即保存，失败时拉回服务端顺序。
+  const move = async (from: number, to: number) => {
+    if (to < 0 || to >= sources.length || from === to) return;
+    const next = [...sources];
+    const [moved] = next.splice(from, 1);
+    next.splice(to, 0, moved);
+    setSources(next);
+    try {
+      setSources((await api.setSourceOrder(next.map((x) => x.source))).sources);
+      setError(null);
+    } catch (e) {
+      setError((e as ApiError).message);
+      load();
+    }
+  };
   const [cache, setCache] = useState<CacheStatus | null>(null);
   useEffect(() => { api.cache().then(setCache).catch(() => {}); }, []); // not there: nothing to show
   const on = sources.filter((s) => s.enabled).length;
@@ -40,7 +55,11 @@ export function Sources({ onLight }: { onLight: (l: Light) => void }) {
           const all = s.ok + s.failed;
           return (
             <li key={s.source} className={s.enabled ? '' : 'off'}>
-              <span className="source-no num">{i + 1}</span>
+              <span className="source-no num" title={i > 0 ? '和上一个换位置' : undefined}>
+                {i > 0
+                  ? <button type="button" className="source-up" onClick={() => move(i, i - 1)} aria-label={`${stopLabel[s.source]}提前一位`}>↑</button>
+                  : <span className="source-first" aria-hidden="true">{i + 1}</span>}
+              </span>
               <SourceIcon name={s.source} />
               <span className="source-state"><b>{stopLabel[s.source]}</b>{s.source === 'netease' && s.enabled && !down(s) && !s.last_error ? <Netease /> : <small>{!s.enabled ? '已关闭' : down(s) ? <span className="bad">连续失败，{clock(s.open_until_ms!).slice(0, 5)} 后再试</span> : s.last_at_ms ? `上次 ${clock(s.last_at_ms).slice(0, 5)}` : '启动后还没用过'}{s.last_error && s.enabled ? `，${s.last_error}` : ''}</small>}</span>
               <span className="source-time num">{s.enabled && s.last_at_ms ? ms(s.last_ms) : ''}</span>

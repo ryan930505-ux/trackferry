@@ -152,6 +152,7 @@ func (r *Router) LoadSettings(ctx context.Context, st *store.Store) {
 	if v, err := st.Setting(ctx, lxFirstSetting); err == nil && v != "" {
 		r.lxFirst.Store(v != "off")
 	}
+	r.loadSourceOrder(ctx, st)
 }
 
 // lxFirstSetting holds whether the online sources are asked before the library.
