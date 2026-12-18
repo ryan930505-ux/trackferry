@@ -57,13 +57,29 @@ func (s *Server) alarmsList(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	out := make([]alarmView, 0, len(list))
 	for _, a := range list {
-		next, warn := s.Alarms.Calendar.PreviewNext(now, a.Hour, a.Minute, a.RepeatKind, a.WeekdaysMask, 3)
+		next, warn := s.Alarms.Calendar.PreviewNext(now, a.Hour, a.Minute, alarm.RuleFromAlarm(a), 3)
+		names := make([]string, 0, len(a.DeviceIDs))
+		for _, id := range a.DeviceIDs {
+			if n, ok := devName[id]; ok {
+				names = append(names, n)
+			}
+		}
+		canEdit := p.IsAdmin()
+		if !canEdit {
+			canEdit = len(a.DeviceIDs) > 0
+			for _, id := range a.DeviceIDs {
+				if !grantSet[id] {
+					canEdit = false
+					break
+				}
+			}
+		}
 		v := alarmView{
 			Alarm:         a,
-			DeviceName:    devName[a.DeviceID],
+			DeviceName:    strings.Join(names, "、"),
 			Next:          next,
 			CalWarn:       warn,
-			CanEdit:       p.IsAdmin() || grantSet[a.DeviceID],
+			CanEdit:       canEdit,
 			CreatedByName: userName[a.CreatedBy],
 		}
 		if st, ok := active[a.ID]; ok {
@@ -115,19 +131,87 @@ func normalizeAlarm(in *store.Alarm) (code, msg string) {
 	if len([]rune(in.Name)) > 32 {
 		return "bad_name", "闹钟名称不能超过 32 个字"
 	}
-	if in.DeviceID == "" {
+	in.NormalizeDevices()
+	if len(in.DeviceIDs) == 0 {
 		return "bad_device", "请选择目标音箱"
 	}
 	if in.Hour < 0 || in.Hour > 23 || in.Minute < 0 || in.Minute > 59 {
 		return "bad_time", "闹钟时间不合法"
 	}
 	switch in.RepeatKind {
-	case alarm.RepeatOnce, alarm.RepeatWeekdays, alarm.RepeatCNWorkday, alarm.RepeatCNRestday, alarm.RepeatCNHoliday:
+	case alarm.RepeatOnce, alarm.RepeatDaily, alarm.RepeatWeekly, alarm.RepeatWeekdays,
+		alarm.RepeatWorkweek, alarm.RepeatMonthlyDay, alarm.RepeatMonthlyLast, alarm.RepeatMonthlyNth,
+		alarm.RepeatSolarYear, alarm.RepeatLunarYear, alarm.RepeatLunarMonth,
+		alarm.RepeatCNWorkday, alarm.RepeatCNRestday, alarm.RepeatCNHoliday:
 	default:
 		return "bad_repeat", "不支持的重复规则"
 	}
-	if in.RepeatKind == alarm.RepeatWeekdays && (in.WeekdaysMask <= 0 || in.WeekdaysMask > 0b1111111) {
-		return "bad_weekdays", "请至少选择一天"
+	if in.RepeatKind == alarm.RepeatWeekly || in.RepeatKind == alarm.RepeatWeekdays {
+		if in.WeekdaysMask <= 0 || in.WeekdaysMask > 0b1111111 {
+			return "bad_weekdays", "请至少选择一天"
+		}
+	}
+	if in.RepeatKind == alarm.RepeatMonthlyDay {
+		if len(in.MonthDays) == 0 && !in.MonthLast {
+			return "bad_month_day", "请至少选择每月的一天，或勾选最后一天"
+		}
+		seen := map[int]bool{}
+		clean := []int{}
+		for _, d := range in.MonthDays {
+			if d < 1 || d > 31 {
+				return "bad_month_day", "每月几号要在 1 到 31 之间"
+			}
+			if !seen[d] {
+				seen[d] = true
+				clean = append(clean, d)
+			}
+		}
+		in.MonthDays = clean
+		in.MonthDay = 0
+	} else {
+		in.MonthDay = 0
+		in.MonthDays = nil
+		in.MonthLast = false
+	}
+	if in.RepeatKind == alarm.RepeatMonthlyNth {
+		if in.Nth < 0 || in.Nth > 5 {
+			return "bad_nth", "第几个周几要在 1 到 5 之间，0 表示最后一个"
+		}
+		if in.NthWeekday < 0 || in.NthWeekday > 6 {
+			return "bad_nth_weekday", "周几不合法"
+		}
+	} else {
+		in.Nth, in.NthWeekday = 0, 0
+	}
+	switch in.RepeatKind {
+	case alarm.RepeatSolarYear:
+		if in.LunarMonth < 1 || in.LunarMonth > 12 {
+			return "bad_year_month", "月份要在 1 到 12 之间"
+		}
+		if in.LunarDay < 1 || in.LunarDay > 31 {
+			return "bad_year_day", "日号要在 1 到 31 之间"
+		}
+	case alarm.RepeatLunarYear, alarm.RepeatLunarMonth:
+		if in.LunarMonth < 1 || in.LunarMonth > 12 {
+			return "bad_lunar_month", "农历月要在 1 到 12 之间"
+		}
+		if in.LunarDay < 1 || in.LunarDay > 30 {
+			return "bad_lunar_day", "农历日要在 1 到 30 之间"
+		}
+	default:
+		in.LunarMonth, in.LunarDay, in.LunarLeap = 0, 0, false
+	}
+	if in.Interval < 1 {
+		in.Interval = 1
+	}
+	if in.Interval > 365 {
+		in.Interval = 365
+	}
+	if in.RepeatKind == alarm.RepeatOnce {
+		in.Interval = 1
+	}
+	if in.MaxRuns < 0 || in.MaxRuns > 999 {
+		return "bad_max_runs", "重复次数要在 0 到 999 之间"
 	}
 	switch in.SourceKind {
 	case "track", "online", "list", "favorites", "chart":
@@ -190,18 +274,20 @@ func (s *Server) alarmCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := principalOrFamily(r.Context())
-	allowed, err := s.canManageAlarm(r.Context(), p, in.DeviceID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
-		return
-	}
-	if !allowed {
-		writeError(w, http.StatusForbidden, "forbidden", "这台音箱没有授权给你管理闹钟")
-		return
-	}
-	if _, err := s.Store.Device(r.Context(), in.DeviceID); err != nil {
-		writeError(w, http.StatusNotFound, "no_device", "目标音箱不存在")
-		return
+	for _, devID := range in.DeviceIDs {
+		allowed, err := s.canManageAlarm(r.Context(), p, devID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", err.Error())
+			return
+		}
+		if !allowed {
+			writeError(w, http.StatusForbidden, "forbidden", "这台音箱没有授权给你管理闹钟")
+			return
+		}
+		if _, err := s.Store.Device(r.Context(), devID); err != nil {
+			writeError(w, http.StatusNotFound, "no_device", "目标音箱不存在")
+			return
+		}
 	}
 	if p.UserID > 0 {
 		in.CreatedBy = p.UserID
@@ -235,23 +321,39 @@ func (s *Server) alarmUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := principalOrFamily(r.Context())
-	okOld, err := s.canManageAlarm(r.Context(), p, existing.DeviceID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
-		return
+	seenIDs := map[string]struct{}{}
+	manageIDs := make([]string, 0, len(existing.DeviceIDs)+len(in.DeviceIDs))
+	addID := func(ids ...string) {
+		for _, devID := range ids {
+			if devID == "" {
+				continue
+			}
+			if _, ok := seenIDs[devID]; ok {
+				continue
+			}
+			seenIDs[devID] = struct{}{}
+			manageIDs = append(manageIDs, devID)
+		}
 	}
-	okNew, err := s.canManageAlarm(r.Context(), p, in.DeviceID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
-		return
+	existing.NormalizeDevices()
+	addID(existing.DeviceIDs...)
+	addID(in.DeviceIDs...)
+	for _, devID := range manageIDs {
+		allowed, err := s.canManageAlarm(r.Context(), p, devID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", err.Error())
+			return
+		}
+		if !allowed {
+			writeError(w, http.StatusForbidden, "forbidden", "这台音箱没有授权给你管理闹钟")
+			return
+		}
 	}
-	if !okOld || !okNew {
-		writeError(w, http.StatusForbidden, "forbidden", "这台音箱没有授权给你管理闹钟")
-		return
-	}
-	if _, err := s.Store.Device(r.Context(), in.DeviceID); err != nil {
-		writeError(w, http.StatusNotFound, "no_device", "目标音箱不存在")
-		return
+	for _, devID := range in.DeviceIDs {
+		if _, err := s.Store.Device(r.Context(), devID); err != nil {
+			writeError(w, http.StatusNotFound, "no_device", "目标音箱不存在")
+			return
+		}
 	}
 	in.ID = id
 	updated, err := s.Store.UpdateAlarm(r.Context(), in, time.Now())
@@ -306,11 +408,30 @@ func (s *Server) alarmPreview(w http.ResponseWriter, r *http.Request) {
 		Minute       int    `json:"minute"`
 		RepeatKind   string `json:"repeat_kind"`
 		WeekdaysMask int    `json:"weekdays_mask"`
+		MonthDay     int    `json:"month_day"`
+		MonthDays    []int  `json:"month_days"`
+		MonthLast    bool   `json:"month_last"`
+		Nth          int    `json:"nth"`
+		NthWeekday   int    `json:"nth_weekday"`
+		LunarMonth   int    `json:"lunar_month"`
+		LunarDay     int    `json:"lunar_day"`
+		LunarLeap    bool   `json:"lunar_leap"`
+		Interval     int    `json:"interval"`
+		SkipHoliday  bool   `json:"skip_holiday"`
+		SkipWeekend  bool   `json:"skip_weekend"`
 	}
 	if !readJSON(w, r, &req) {
 		return
 	}
-	items, warn := s.Alarms.Calendar.PreviewNext(time.Now(), req.Hour, req.Minute, req.RepeatKind, req.WeekdaysMask, 3)
+	rule := alarm.Rule{
+		Kind: req.RepeatKind, WeekdaysMask: req.WeekdaysMask, MonthDay: req.MonthDay,
+		MonthDays: req.MonthDays, MonthLast: req.MonthLast,
+		Nth: req.Nth, NthWeekday: req.NthWeekday, LunarMonth: req.LunarMonth,
+		LunarDay: req.LunarDay, LunarLeap: req.LunarLeap,
+		Interval:    req.Interval,
+		SkipHoliday: req.SkipHoliday, SkipWeekend: req.SkipWeekend,
+	}
+	items, warn := s.Alarms.Calendar.PreviewNext(time.Now(), req.Hour, req.Minute, rule, 3)
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "warning": warn})
 }
 

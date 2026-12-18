@@ -3,6 +3,7 @@ module trackferry
 go 1.27.3
 
 require (
+	github.com/6tail/lunar-go v1.4.8
 	github.com/braheezy/shine-mp3 v0.2.0
 	github.com/grandcat/zeroconf v1.0.0
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e

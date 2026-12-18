@@ -37,7 +37,8 @@ func ParseSourceRef(raw string) SourceRef {
 type ActiveState struct {
 	AlarmID      int64     `json:"alarm_id"`
 	DeviceID     string    `json:"device_id"`
-	Status       string    `json:"status"` // ringing | snoozed
+	DeviceIDs    []string  `json:"device_ids"` // 选中的全部目标音箱
+	Status       string    `json:"status"`     // ringing | snoozed
 	StartedAt    time.Time `json:"started_at"`
 	SnoozeUntil  time.Time `json:"snooze_until,omitempty"`
 	Round        int       `json:"round"`
@@ -66,14 +67,21 @@ type Service struct {
 	byDev  map[string]int64
 }
 
-type ringRun struct {
-	state      ActiveState
-	alarm      store.Alarm
-	cancel     context.CancelFunc
-	snooze     *time.Timer
+// ringDevice 记录单台目标音箱的响铃状态与响铃前音量，便于停止/贪睡时逐台处理。
+type ringDevice struct {
+	deviceID   string
 	prevVolume int
 	hasPrevVol bool
-	stopped    bool
+	restore    bool // 结束后是否需要把音量恢复到响铃前
+}
+
+type ringRun struct {
+	state   ActiveState
+	alarm   store.Alarm
+	cancel  context.CancelFunc
+	snooze  *time.Timer
+	devices []ringDevice
+	stopped bool
 }
 
 // NewService 创建音乐闹钟服务。
@@ -132,7 +140,12 @@ func (s *Service) tick(ctx context.Context, now time.Time) {
 		if !a.Enabled || a.Hour != now.Hour() || a.Minute != now.Minute() {
 			continue
 		}
-		ok, _, known := s.Calendar.Matches(now, a.RepeatKind, a.WeekdaysMask)
+		// 响满设定次数后自动停，不再接着响。
+		if a.MaxRuns > 0 && a.Runs >= a.MaxRuns {
+			_ = s.Store.DisableAlarm(ctx, a.ID)
+			continue
+		}
+		ok, _, known := s.Calendar.Matches(now, RuleFromAlarm(a))
 		if !known && s.Log != nil {
 			s.Log.Warn("闹钟　法定日历缺少当年数据，按普通周末兜底", "闹钟", a.Name, "年份", now.Year(), "响铃", ok)
 		}
@@ -175,22 +188,26 @@ func (s *Service) Stop(ctx context.Context, id int64) bool {
 		run.snooze.Stop()
 	}
 	cancel := run.cancel
-	devID := run.state.DeviceID
-	prevVol, hasPrev, restore := run.prevVolume, run.hasPrevVol, run.alarm.RestoreVolume
+	devs := append([]ringDevice(nil), run.devices...)
+	restore := run.alarm.RestoreVolume
 	delete(s.active, id)
-	if s.byDev[devID] == id {
-		delete(s.byDev, devID)
+	for _, rd := range devs {
+		if s.byDev[rd.deviceID] == id {
+			delete(s.byDev, rd.deviceID)
+		}
 	}
 	s.mu.Unlock()
 
 	if cancel != nil {
 		cancel()
 	}
-	if s.StopDevice != nil {
-		s.StopDevice(ctx, devID)
-	}
-	if restore && hasPrev && s.SetVolume != nil {
-		_ = s.SetVolume(ctx, devID, prevVol)
+	for _, rd := range devs {
+		if s.StopDevice != nil {
+			s.StopDevice(ctx, rd.deviceID)
+		}
+		if restore && rd.hasPrevVol && s.SetVolume != nil {
+			_ = s.SetVolume(ctx, rd.deviceID, rd.prevVolume)
+		}
 	}
 	if !run.state.Test && s.Store != nil {
 		_ = s.Store.RecordAlarmRun(ctx, id, s.now(), "stopped", "", false)
@@ -217,7 +234,11 @@ func (s *Service) Snooze(ctx context.Context, id int64, delay time.Duration) err
 		run.snooze.Stop()
 	}
 	cancel := run.cancel
-	devID := run.state.DeviceID
+	devs := append([]ringDevice(nil), run.devices...)
+	var devID string
+	if len(devs) > 0 {
+		devID = devs[0].deviceID
+	}
 	a := run.alarm
 	isTest := run.state.Test
 	until := s.now().Add(delay)
@@ -225,14 +246,14 @@ func (s *Service) Snooze(ctx context.Context, id int64, delay time.Duration) err
 		state: ActiveState{
 			AlarmID:     id,
 			DeviceID:    devID,
+			DeviceIDs:   append([]string(nil), run.state.DeviceIDs...),
 			Status:      "snoozed",
 			StartedAt:   run.state.StartedAt,
 			SnoozeUntil: until,
 			Test:        isTest,
 		},
-		alarm:      a,
-		prevVolume: run.prevVolume,
-		hasPrevVol: run.hasPrevVol,
+		alarm:   a,
+		devices: devs,
 	}
 	nextRun.snooze = time.AfterFunc(delay, func() {
 		// 延后期间闹钟可能被改过、关掉或删掉：再响前按最新的设置来
@@ -243,8 +264,10 @@ func (s *Service) Snooze(ctx context.Context, id int64, delay time.Duration) err
 				s.mu.Lock()
 				if s.active[id] == nextRun {
 					delete(s.active, id)
-					if s.byDev[devID] == id {
-						delete(s.byDev, devID)
+					for _, rd := range devs {
+						if s.byDev[rd.deviceID] == id {
+							delete(s.byDev, rd.deviceID)
+						}
 					}
 				}
 				s.mu.Unlock()
@@ -258,14 +281,18 @@ func (s *Service) Snooze(ctx context.Context, id int64, delay time.Duration) err
 		s.trigger(context.Background(), cur, isTest)
 	})
 	s.active[id] = nextRun
-	s.byDev[devID] = id
+	for _, rd := range devs {
+		s.byDev[rd.deviceID] = id
+	}
 	s.mu.Unlock()
 
 	if cancel != nil {
 		cancel()
 	}
-	if s.StopDevice != nil {
-		s.StopDevice(ctx, devID)
+	for _, rd := range devs {
+		if s.StopDevice != nil {
+			s.StopDevice(ctx, rd.deviceID)
+		}
 	}
 	if s.Log != nil {
 		s.Log.Info("闹钟　已延后", "闹钟", a.Name, "下次响铃", until.Format("15:04"))
@@ -316,44 +343,59 @@ func (s *Service) Active() map[int64]ActiveState {
 	return out
 }
 
-func prevVolOf(r *ringRun) int { return r.prevVolume }
-
 func (s *Service) trigger(parentCtx context.Context, a store.Alarm, isTest bool) {
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
-	d, err := s.Store.Device(ctx, a.DeviceID)
-	if err != nil {
+	a.NormalizeDevices()
+	if len(a.DeviceIDs) == 0 {
 		if !isTest {
-			_ = s.Store.RecordAlarmRun(ctx, a.ID, s.now(), "failed", "找不到目标音箱", a.RepeatKind == RepeatOnce)
-		}
-		if s.Log != nil {
-			s.Log.Warn("闹钟　找不到目标音箱", "闹钟", a.Name, "原因", err)
+			_ = s.Store.RecordAlarmRun(ctx, a.ID, s.now(), "failed", "未选择目标音箱", a.RepeatKind == RepeatOnce)
 		}
 		return
 	}
 
-	if !isTest && a.ConflictMode == "skip" && s.IsPlaying != nil && s.IsPlaying(d.DeviceID) {
-		_ = s.Store.RecordAlarmRun(ctx, a.ID, s.now(), "skipped", "音箱正在播放，已按设置跳过", a.RepeatKind == RepeatOnce)
-		if s.Log != nil {
-			s.Log.Info("闹钟　音箱正在播放，跳过本次响铃", "闹钟", a.Name, "音箱", d.Name)
+	// 逐台取设备：找不到的跳过，一台都不可用才记失败。
+	targets := make([]store.Device, 0, len(a.DeviceIDs))
+	for _, id := range a.DeviceIDs {
+		d, err := s.Store.Device(ctx, id)
+		if err != nil {
+			if s.Log != nil {
+				s.Log.Warn("闹钟　找不到目标音箱", "闹钟", a.Name, "音箱", id, "原因", err)
+			}
+			continue
+		}
+		// 冲突跳过：在播的那台不打断，其余空闲音箱照常响。
+		if !isTest && a.ConflictMode == "skip" && s.IsPlaying != nil && s.IsPlaying(d.DeviceID) {
+			if s.Log != nil {
+				s.Log.Info("闹钟　音箱正在播放，跳过该台", "闹钟", a.Name, "音箱", d.Name)
+			}
+			continue
+		}
+		targets = append(targets, d)
+	}
+	if len(targets) == 0 {
+		if !isTest {
+			_ = s.Store.RecordAlarmRun(ctx, a.ID, s.now(), "failed", "找不到可用的目标音箱", a.RepeatKind == RepeatOnce)
 		}
 		return
 	}
 
-	// 若该音箱已有旧闹钟在响，先停掉
+	// 若某台已有旧闹钟在响，先停掉。
 	s.mu.Lock()
-	if oldID, ok := s.byDev[d.DeviceID]; ok && oldID != a.ID {
-		s.mu.Unlock()
-		s.Stop(ctx, oldID)
-	} else {
-		s.mu.Unlock()
+	for _, d := range targets {
+		if oldID, ok := s.byDev[d.DeviceID]; ok && oldID != a.ID {
+			s.mu.Unlock()
+			s.Stop(ctx, oldID)
+			s.mu.Lock()
+		}
 	}
+	s.mu.Unlock()
 
 	run := &ringRun{
 		state: ActiveState{
 			AlarmID:   a.ID,
-			DeviceID:  d.DeviceID,
+			DeviceID:  targets[0].DeviceID,
 			Status:    "ringing",
 			StartedAt: s.now(),
 			Round:     1,
@@ -362,13 +404,18 @@ func (s *Service) trigger(parentCtx context.Context, a store.Alarm, isTest bool)
 		alarm:  a,
 		cancel: cancel,
 	}
-
-	// 读取原音量以便响铃后恢复
-	if a.Volume > 0 && s.GetVolume != nil {
-		if v, err := s.GetVolume(ctx, d.DeviceID); err == nil && v >= 0 {
-			run.prevVolume, run.hasPrevVol = v, true
+	devIDs := make([]string, 0, len(targets))
+	for _, d := range targets {
+		rd := ringDevice{deviceID: d.DeviceID, restore: true}
+		if a.Volume > 0 && s.GetVolume != nil {
+			if v, err := s.GetVolume(ctx, d.DeviceID); err == nil && v >= 0 {
+				rd.prevVolume, rd.hasPrevVol = v, true
+			}
 		}
+		run.devices = append(run.devices, rd)
+		devIDs = append(devIDs, d.DeviceID)
 	}
+	run.state.DeviceIDs = devIDs
 
 	s.mu.Lock()
 	var oldCancel context.CancelFunc
@@ -381,28 +428,54 @@ func (s *Service) trigger(parentCtx context.Context, a store.Alarm, isTest bool)
 		oldCancel = old.cancel
 	}
 	s.active[a.ID] = run
-	s.byDev[d.DeviceID] = a.ID
+	for _, rd := range run.devices {
+		s.byDev[rd.deviceID] = a.ID
+	}
 	s.mu.Unlock()
 	if oldCancel != nil {
 		oldCancel()
 	}
 
-	shouldRestore := true
-	defer func() {
-		s.mu.Lock()
-		if cur, ok := s.active[a.ID]; ok && cur == run {
-			delete(s.active, a.ID)
-			if s.byDev[d.DeviceID] == a.ID {
-				delete(s.byDev, d.DeviceID)
+	var wg sync.WaitGroup
+	for i := range targets {
+		wg.Add(1)
+		go func(d store.Device, first bool) {
+			defer wg.Done()
+			s.ringOne(ctx, a, d, run, isTest, first)
+		}(targets[i], i == 0)
+	}
+	wg.Wait()
+
+	// 清理并逐台恢复响铃前音量。
+	s.mu.Lock()
+	if cur, ok := s.active[a.ID]; ok && cur == run {
+		delete(s.active, a.ID)
+		for _, rd := range run.devices {
+			if s.byDev[rd.deviceID] == a.ID {
+				delete(s.byDev, rd.deviceID)
 			}
 		}
-		wasStopped := run.stopped
-		s.mu.Unlock()
-		// 仅在闹钟自然播完或被明确停止时恢复原音量；若被用户新点歌接管则不覆盖用户当前音量。
-		if a.RestoreVolume && run.hasPrevVol && (shouldRestore || wasStopped) && s.SetVolume != nil {
-			_ = s.SetVolume(context.Background(), d.DeviceID, prevVolOf(run))
+	}
+	wasStopped := run.stopped
+	s.mu.Unlock()
+	if a.RestoreVolume && s.SetVolume != nil {
+		for _, rd := range run.devices {
+			if rd.hasPrevVol && (rd.restore || wasStopped) {
+				_ = s.SetVolume(context.Background(), rd.deviceID, rd.prevVolume)
+			}
 		}
-	}()
+	}
+}
+
+// ringOne 在单台音箱上完成音量设置与整轮响铃循环；first 为第一台，负责记录首轮成功与响铃计数。
+func (s *Service) ringOne(ctx context.Context, a store.Alarm, d store.Device, run *ringRun, isTest bool, first bool) {
+	var rd *ringDevice
+	for i := range run.devices {
+		if run.devices[i].deviceID == d.DeviceID {
+			rd = &run.devices[i]
+			break
+		}
+	}
 
 	if a.Volume > 0 && s.SetVolume != nil {
 		if err := s.SetVolume(ctx, d.DeviceID, a.Volume); err == nil {
@@ -473,9 +546,15 @@ func (s *Service) trigger(parentCtx context.Context, a store.Alarm, isTest bool)
 		s.mu.Lock()
 		run.state.CurrentLabel = label
 		s.mu.Unlock()
-		if round == 1 {
+		if round == 1 && first {
 			if !isTest {
 				_ = s.Store.RecordAlarmRun(ctx, a.ID, s.now(), "ok", "", a.RepeatKind == RepeatOnce)
+				// 重复闹钟累加响铃次数，响满设定次数就自动停。
+				if a.MaxRuns > 0 && a.RepeatKind != RepeatOnce {
+					if runs, err := s.Store.IncrementAlarmRun(ctx, a.ID); err == nil && runs >= a.MaxRuns {
+						_ = s.Store.DisableAlarm(ctx, a.ID)
+					}
+				}
 			}
 			if s.Log != nil {
 				s.Log.Info("闹钟　开始响铃", "闹钟", a.Name, "音箱", d.Name, "曲目", label, "试听", isTest)
@@ -488,7 +567,9 @@ func (s *Service) trigger(parentCtx context.Context, a store.Alarm, isTest bool)
 			return
 		case end := <-done:
 			if end != takeover.EndPlayed {
-				shouldRestore = false // 被新指令取代或外部中断，不强行改回旧音量
+				if rd != nil {
+					rd.restore = false // 被新指令取代或外部中断，不强行改回旧音量
+				}
 				return
 			}
 		}

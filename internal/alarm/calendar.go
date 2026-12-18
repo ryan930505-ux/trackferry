@@ -16,15 +16,28 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/6tail/lunar-go/calendar"
+
+	"trackferry/internal/store"
 )
 
 // 重复规则常量。
 const (
-	RepeatOnce      = "once"
-	RepeatWeekdays  = "weekdays"
-	RepeatCNWorkday = "cn_workday" // 中国法定工作日（含周末调休补班）
-	RepeatCNRestday = "cn_restday" // 中国法定休息日（含周末与放假）
-	RepeatCNHoliday = "cn_holiday" // 仅法定节假日
+	RepeatOnce        = "once"
+	RepeatDaily       = "daily"        // 每天
+	RepeatWeekly      = "weekly"       // 每周（选中的周几）
+	RepeatWeekdays    = "weekdays"     // 旧版自定义星期，按周几掩码处理
+	RepeatWorkweek    = "workweek"     // 每周工作日（周一至周五）
+	RepeatMonthlyDay  = "monthly_day"  // 每月指定日
+	RepeatMonthlyLast = "monthly_last" // 每月最后一天
+	RepeatMonthlyNth  = "monthly_nth"  // 每月第 N 个周几
+	RepeatSolarYear   = "solar_year"   // 每年公历某月某日
+	RepeatLunarYear   = "lunar_year"   // 每年农历某月某日
+	RepeatLunarMonth  = "lunar_month"  // 每月农历某日（老数据兼容）
+	RepeatCNWorkday   = "cn_workday"   // 中国法定工作日（含周末调休补班）
+	RepeatCNRestday   = "cn_restday"   // 中国法定休息日（含周末与放假）
+	RepeatCNHoliday   = "cn_holiday"   // 仅法定节假日
 )
 
 type holidayDay struct {
@@ -282,61 +295,211 @@ func (c *Calendar) Status() CalendarStatus {
 	return CalendarStatus{Years: ys, CheckedAt: c.checked, Error: c.lastErr}
 }
 
-// Matches 判断某个日期是否命中指定的重复规则，并返回简要说明（如 "调休补班"、"春节"）。
-func (c *Calendar) Matches(day time.Time, repeatKind string, weekdaysMask int) (ok bool, note string, known bool) {
-	switch repeatKind {
-	case RepeatOnce:
-		return true, "单次", true
-	case RepeatWeekdays:
-		if weekdaysMask == 0 {
-			return false, "", true
+// Rule 汇总一条闹钟的重复规则参数，避免 Matches/PreviewNext 传一长串参数。
+type Rule struct {
+	Kind         string
+	WeekdaysMask int
+	MonthDay     int
+	MonthDays    []int
+	MonthLast    bool
+	Nth          int
+	NthWeekday   int
+	LunarMonth   int
+	LunarDay     int
+	LunarLeap    bool
+	Interval     int
+	SkipHoliday  bool
+	SkipWeekend  bool
+}
+
+// RuleFromAlarm 把存储的闹钟字段拼成匹配规则。
+func RuleFromAlarm(a store.Alarm) Rule {
+	return Rule{
+		Kind:         a.RepeatKind,
+		WeekdaysMask: a.WeekdaysMask,
+		MonthDay:     a.MonthDay,
+		MonthDays:    a.MonthDays,
+		MonthLast:    a.MonthLast,
+		Nth:          a.Nth,
+		NthWeekday:   a.NthWeekday,
+		LunarMonth:   a.LunarMonth,
+		LunarDay:     a.LunarDay,
+		LunarLeap:    a.LunarLeap,
+		Interval:     a.Interval,
+		SkipHoliday:  a.SkipHoliday,
+		SkipWeekend:  a.SkipWeekend,
+	}
+}
+
+// lunarOf 把公历日期换成农历：返回农历月（正数）、农历日、是否闰月。
+func lunarOf(day time.Time) (month, dayNum int, leap bool) {
+	l := calendar.NewSolarFromDate(day).GetLunar()
+	m := l.GetMonth()
+	leap = m < 0
+	if m < 0 {
+		m = -m
+	}
+	return m, l.GetDay(), leap
+}
+
+// nthWeekdayOf 计算某天是当月第几个目标周几（1 起）；周几不符返回 0。
+func nthWeekdayOf(day time.Time, target time.Weekday) int {
+	if day.Weekday() != target {
+		return 0
+	}
+	count := 0
+	for d := 1; d <= day.Day(); d++ {
+		if time.Date(day.Year(), day.Month(), d, 0, 0, 0, 0, day.Location()).Weekday() == target {
+			count++
 		}
+	}
+	return count
+}
+
+// countWeekdayInMonth 统计目标周几在当月出现的次数（用于“最后一个周几”）。
+func countWeekdayInMonth(day time.Time, target time.Weekday) int {
+	count := 0
+	for d := 1; d <= daysInMonth(day); d++ {
+		if time.Date(day.Year(), day.Month(), d, 0, 0, 0, 0, day.Location()).Weekday() == target {
+			count++
+		}
+	}
+	return count
+}
+
+// Matches 判断某个日期是否命中指定的重复规则，并返回简要说明（如 "调休补班"、"春节"）。
+func (c *Calendar) Matches(day time.Time, r Rule) (ok bool, note string, known bool) {
+	weekend := day.Weekday() == time.Saturday || day.Weekday() == time.Sunday
+	base, note, known := false, "", true
+	switch r.Kind {
+	case RepeatOnce:
+		base, note, known = true, "单次", true
+	case RepeatDaily, RepeatWeekdays:
+		base, note, known = true, "", true
+	case RepeatWeekly:
 		bit := 1 << uint(day.Weekday())
-		return (weekdaysMask & bit) != 0, "", true
+		base = (r.WeekdaysMask & bit) != 0
+	case RepeatWorkweek:
+		base = day.Weekday() >= time.Monday && day.Weekday() <= time.Friday
+	case RepeatMonthlyDay:
+		dayNum := int(day.Day())
+		if slices.Contains(r.MonthDays, dayNum) {
+			base = true
+		}
+		if r.MonthLast && dayNum == daysInMonth(day) {
+			base = true
+		}
+	case RepeatMonthlyLast:
+		base = int(day.Day()) == daysInMonth(day)
+	case RepeatMonthlyNth:
+		target := time.Weekday(r.NthWeekday)
+		if day.Weekday() != target {
+			break
+		}
+		n := nthWeekdayOf(day, target)
+		if r.Nth == 0 {
+			base = n == countWeekdayInMonth(day, target)
+		} else {
+			base = n == r.Nth
+		}
+	case RepeatSolarYear:
+		// 公历每年：月份、日号存进 LunarMonth / LunarDay 复用同一组字段。
+		base = day.Month() == time.Month(r.LunarMonth) && day.Day() == r.LunarDay
+	case RepeatLunarYear, RepeatLunarMonth:
+		lm, ld, leap := lunarOf(day)
+		base = lm == r.LunarMonth && ld == r.LunarDay && leap == r.LunarLeap
 	case RepeatCNWorkday, RepeatCNRestday, RepeatCNHoliday:
 		c.mu.RLock()
 		ym, has := c.years[day.Year()]
 		c.mu.RUnlock()
-		isWeekend := day.Weekday() == time.Saturday || day.Weekday() == time.Sunday
 		if !has {
 			// 没有当年的放假安排时按普通周一到周五 / 周末兜底，known=false 让调用方提示补数据；
 			// 仅法定节假日无从判断，不响。
 			note := fmt.Sprintf("%d 年的放假安排还没拿到，暂按普通周末判断", day.Year())
-			switch repeatKind {
+			switch r.Kind {
 			case RepeatCNWorkday:
-				return !isWeekend, note, false
+				return !weekend, note, false
 			case RepeatCNRestday:
-				return isWeekend, note, false
+				return weekend, note, false
 			}
 			return false, fmt.Sprintf("%d 年的放假安排还没拿到", day.Year()), false
 		}
 		key := day.Format("2006-01-02")
 		hd, special := ym[key]
-		switch repeatKind {
+		switch r.Kind {
 		case RepeatCNHoliday:
+			base = special && hd.IsOff
 			if special && hd.IsOff {
-				return true, hd.Name, true
+				note = hd.Name
 			}
-			return false, "", true
 		case RepeatCNRestday:
-			if special {
-				if hd.IsOff {
-					return true, hd.Name, true
-				}
-				return false, "", true // 调休补班不算休息日
+			switch {
+			case special && hd.IsOff:
+				base, note = true, hd.Name
+			case special:
+				base = false // 调休补班不算休息日
+			default:
+				base = weekend
 			}
-			return isWeekend, "", true
 		case RepeatCNWorkday:
-			if special {
-				if !hd.IsOff {
-					return true, hd.Name, true // 周末调休补班
-				}
-				return false, "", true // 法定放假
+			switch {
+			case special && !hd.IsOff:
+				base, note = true, hd.Name // 周末调休补班
+			case special:
+				base = false // 法定放假
+			default:
+				base = !weekend
 			}
-			return !isWeekend, "", true
 		}
 	}
-	return false, "", true
+	if base && r.Interval > 1 {
+		base = intervalMatch(day, r.Kind, r.Interval)
+	}
+	if !base {
+		return false, note, known
+	}
+	if r.SkipWeekend && weekend {
+		return false, "双休日跳过", known
+	}
+	if r.SkipHoliday {
+		c.mu.RLock()
+		ym, has := c.years[day.Year()]
+		c.mu.RUnlock()
+		if has {
+			if hd, special := ym[day.Format("2006-01-02")]; special && hd.IsOff {
+				return false, hd.Name, known
+			}
+		}
+	}
+	return true, note, known
+}
+
+// daysInMonth 返回 day 所在月份的天数。
+func daysInMonth(t time.Time) int {
+	return time.Date(t.Year(), t.Month()+1, 0, 0, 0, 0, 0, t.Location()).Day()
+}
+
+// intervalMatch 按规则的自然周期判断步长：每 N 天 / 周 / 月 / 年命中第 0、N、2N… 个周期。
+func intervalMatch(day time.Time, kind string, interval int) bool {
+	if interval <= 1 {
+		return true
+	}
+	switch kind {
+	case RepeatDaily, RepeatWeekdays:
+		epoch := time.Date(2000, 1, 1, 0, 0, 0, 0, day.Location())
+		days := int(day.Sub(epoch).Hours() / 24)
+		return days%interval == 0
+	case RepeatWeekly, RepeatWorkweek:
+		epoch := time.Date(2000, 1, 1, 0, 0, 0, 0, day.Location())
+		weeks := int(day.Sub(epoch).Hours() / 24 / 7)
+		return weeks%interval == 0
+	case RepeatMonthlyDay, RepeatMonthlyLast, RepeatMonthlyNth, RepeatLunarMonth:
+		months := day.Year()*12 + int(day.Month()) - 1
+		return months%interval == 0
+	case RepeatSolarYear, RepeatLunarYear:
+		return day.Year()%interval == 0
+	}
+	return true
 }
 
 // PreviewItem 是一次未来的预计响铃日期预览。
@@ -350,11 +513,11 @@ type PreviewItem struct {
 var cnWeekdays = []string{"周日", "周一", "周二", "周三", "周四", "周五", "周六"}
 
 // PreviewNext 计算从 now 之后的接下来 count 次预计响铃日期（默认最多向后查找 400 天）。
-func (c *Calendar) PreviewNext(now time.Time, hour, minute int, repeatKind string, weekdaysMask, count int) ([]PreviewItem, string) {
+func (c *Calendar) PreviewNext(now time.Time, hour, minute int, r Rule, count int) ([]PreviewItem, string) {
 	if count <= 0 {
 		count = 3
 	}
-	if repeatKind == RepeatOnce {
+	if r.Kind == RepeatOnce {
 		count = 1
 	}
 	out := make([]PreviewItem, 0, count)
@@ -366,7 +529,7 @@ func (c *Calendar) PreviewNext(now time.Time, hour, minute int, repeatKind strin
 	var warn string
 	for i := 0; i < 400 && len(out) < count; i++ {
 		d := start.AddDate(0, 0, i)
-		ok, note, known := c.Matches(d, repeatKind, weekdaysMask)
+		ok, note, known := c.Matches(d, r)
 		if !known && warn == "" {
 			warn = note
 		}
