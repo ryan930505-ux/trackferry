@@ -814,6 +814,8 @@ export interface AcquireSettings {
   auto_scan: boolean;
   /** 存到哪个位置（AcquirePlace.id）；空着时用第一个默认可用的 */
   place: string;
+  /** 定制：用户单独指定的音乐库文件夹绝对路径；place === 'custom' 时使用 */
+  custom_dir?: string;
   /** 下载目录下的子文件夹；空为直接放在下载目录 */
   subdir: string;
   layout: AcquireLayout;
@@ -1135,6 +1137,10 @@ export const api = {
   deleteServer: (id: string) => request<MusicServers>('DELETE', `/api/sources/subsonic/${encodeURIComponent(id)}`),
   acquire: (signal?: AbortSignal) => request<AcquireOverview>('GET', '/api/acquire', undefined, signal),
   saveAcquireSettings: (settings: AcquireSettings) => request<AcquireOverview>('PUT', '/api/acquire/settings', settings),
+  setAcquireCustomDir: (dir: string, use = true) =>
+    request<AcquireOverview>('PUT', '/api/acquire/custom-dir', { dir, use }),
+  clearAcquireCustomDir: () =>
+    request<AcquireOverview>('DELETE', '/api/acquire/custom-dir'),
   enqueueAcquire: (songs: AcquireSongReq[], opts: { favorite?: boolean; favorites?: string[]; playlists?: string[] } = {}) =>
     request<{ tasks: AcquireTask[]; overview: AcquireOverview }>('POST', '/api/acquire/tasks', { songs, ...opts }),
   enqueueMissing: (limit = 50) =>

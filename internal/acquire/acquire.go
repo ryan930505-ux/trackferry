@@ -81,7 +81,9 @@ type Settings struct {
 	AutoPlaylist bool `json:"auto_playlist"`
 	AutoScan     bool `json:"auto_scan"`
 	// Place 是下载存放位置的编号（见 Place.ID）；空着时按 Service.Places 的顺序挑第一个默认可用的。
-	Place           string `json:"place"`
+	Place string `json:"place"`
+	// CustomDir 是定制项：用户单独指定的音乐库转存目录，仅在 Place=="custom" 时使用。
+	CustomDir       string `json:"custom_dir,omitempty"`
 	Subdir          string `json:"subdir"`
 	Layout          string `json:"layout"`
 	PreferQuality   string `json:"prefer_quality"`
@@ -368,6 +370,10 @@ func (s *Service) Settings(ctx context.Context) Settings {
 	if v, _ := s.Store.Setting(ctx, settingPlace); v != "" {
 		cfg.Place = v
 	}
+	// CUSTOM：指定音乐库文件夹。
+	if d := s.CustomDir(ctx); d != "" {
+		cfg.CustomDir = d
+	}
 	if v, _ := s.Store.Setting(ctx, settingLayout); v != "" {
 		cfg.Layout = validLayout(v)
 	}
@@ -384,7 +390,17 @@ func (s *Service) Settings(ctx context.Context) Settings {
 func (s *Service) SaveSettings(ctx context.Context, in Settings) (Settings, error) {
 	in.Layout = validLayout(in.Layout)
 	in.Subdir = cleanSubdir(in.Subdir)
-	if in.Place != "" && s.place(in.Place) == nil {
+	// CUSTOM：规范化指定音乐库目录；选了 custom 却没有有效目录时把位置交还给默认。
+	if d, derr := NormalizeCustomDir(in.CustomDir); derr != nil {
+		return Settings{}, derr
+	} else {
+		in.CustomDir = d
+	}
+	if in.Place == CustomPlaceID {
+		if in.CustomDir == "" {
+			in.Place = ""
+		}
+	} else if in.Place != "" && s.place(in.Place) == nil {
 		in.Place = ""
 	}
 	if in.PreferQuality != QualityHigh {
@@ -408,6 +424,7 @@ func (s *Service) SaveSettings(ctx context.Context, in Settings) (Settings, erro
 		{settingAutoScan, boolVal(in.AutoScan)},
 		{settingSubdir, in.Subdir},
 		{settingPlace, in.Place},
+		{SettingCustomDir, in.CustomDir},
 		{settingLayout, in.Layout},
 		{settingPreferQuality, in.PreferQuality},
 		{settingDuplicatePolicy, in.DuplicatePolicy},
@@ -480,6 +497,10 @@ func (s *Service) chosen(cfg Settings, see prober) *Place {
 	}
 	if p := s.place(cfg.Place); p != nil {
 		return p
+	}
+	// CUSTOM：指定音乐库文件夹不在静态 Places 里，按持久化目录动态构造。
+	if cfg.Place == CustomPlaceID && cfg.CustomDir != "" {
+		return customPlace(cfg.CustomDir)
 	}
 	for i := range s.Places {
 		p := &s.Places[i]
@@ -656,6 +677,32 @@ func (s *Service) DirStatusWithContext(ctx context.Context) DirInfo {
 		}
 		info.Places = append(info.Places, pi)
 	}
+	// CUSTOM：自定义音乐库目录即使暂时进不去（未授权/未挂载）也列出来，
+	// 这样页面能显示当前配置和“去授权”提示，而不是像未挂载的内置位置那样被隐藏。
+	if cfg.CustomDir != "" {
+		dup := false
+		for _, p := range s.Places {
+			if sameDir(p.Root, cfg.CustomDir) {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			cp := customPlace(cfg.CustomDir)
+			_, m, w := see(cp.Root, cp.Make)
+			pi := PlaceInfo{Place: *cp, Mounted: m, Writable: w}
+			if m {
+				root := cp.Root
+				if _, err := os.Stat(root); err != nil { // 还没建：看上一级的空间
+					root = filepath.Dir(root)
+				}
+				if freeB, _, serr := cache.Space(root); serr == nil {
+					pi.FreeB = freeB
+				}
+			}
+			info.Places = append(info.Places, pi)
+		}
+	}
 	if place != nil {
 		info.Place = place.ID
 	}
@@ -668,7 +715,12 @@ func (s *Service) DirStatusWithContext(ctx context.Context) DirInfo {
 		return info
 	}
 	if !mounted {
-		info.Error = fmt.Sprintf("%s 没有挂载，换一个位置，或在 compose.yaml 里把它挂上", targetDir)
+		// CUSTOM：飞牛包里多半是还没在「授权目录」放行，给出对应的操作指引。
+		if place != nil && place.ID == CustomPlaceID {
+			info.Error = fmt.Sprintf("还进不去 %s：在飞牛「应用设置 → 授权目录」添加该文件夹并给读写，必要时重启应用；Docker 请确认目录已挂载进容器。", targetDir)
+		} else {
+			info.Error = fmt.Sprintf("%s 没有挂载，换一个位置，或在 compose.yaml 里把它挂上", targetDir)
+		}
 		return info
 	}
 	if !info.Writable {

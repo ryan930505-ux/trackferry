@@ -54,3 +54,18 @@
 .acq-place > small { font-size: 12px; line-height: 1.5; color: var(--ink3); }
 .acq-place-free { color: var(--ink2) !important; }
 .acq-hint-quiet { margin: 8px 0 0; font-size: 12px; color: var(--ink3); }
+
+/* 指定音乐库文件夹（定制） */
+.acq-custom { margin-top: 10px; }
+.acq-custom-bar { display: flex; flex-wrap: wrap; gap: 8px; }
+.acq-custom-edit { display: grid; gap: 8px; }
+.acq-custom-edit input {
+  flex: 1 1 280px; min-width: 0; min-height: 38px; padding: 0 12px;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--well);
+  color: var(--ink); font-size: 13.5px;
+}
+.acq-custom-edit input:focus { outline: 2px solid var(--stone); border-color: transparent; }
+.acq-custom-edit input::placeholder { color: var(--ink3); }
+.acq-custom-btns { display: flex; flex-wrap: wrap; gap: 8px; }
+.acq-custom-msg { margin: 0; }
+.acq-custom-edit .field-error { margin: 0; font-size: 12.5px; }

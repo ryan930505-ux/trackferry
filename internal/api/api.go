@@ -531,6 +531,8 @@ func (s *Server) Handler() http.Handler {
 		}
 		admin("GET /api/acquire", s.acquireOverview)
 		admin("PUT /api/acquire/settings", s.acquireSettingsSave)
+		admin("PUT /api/acquire/custom-dir", s.acquireCustomDirSave)
+		admin("DELETE /api/acquire/custom-dir", s.acquireCustomDirClear)
 		admin("POST /api/acquire/tasks", s.acquireEnqueue)
 		admin("POST /api/acquire/tasks/retry", s.acquireRetry)
 		admin("POST /api/acquire/scan", s.acquireScan)

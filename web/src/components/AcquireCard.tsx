@@ -47,6 +47,11 @@ export function AcquireCard({ onLight }: { onLight: (l: Light) => void }) {
   const [err, setErr] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [subdir, setSubdir] = useState<string | null>(null);
+  // 指定音乐库文件夹（定制）：内联输入框的开关、内容、忙碌与错误。
+  const [dirOpen, setDirOpen] = useState(false);
+  const [dirInput, setDirInput] = useState('');
+  const [dirBusy, setDirBusy] = useState(false);
+  const [dirErr, setDirErr] = useState<string | null>(null);
 
   const status = overview?.status;
   const light: Light = !status ? 'off' : status.ready ? 'ok' : status.mounted && !status.writable ? 'bad' : status.mounted ? 'warn' : 'off';
@@ -80,6 +85,41 @@ export function AcquireCard({ onLight }: { onLight: (l: Light) => void }) {
     const v = subdir.trim();
     setSubdir(null);
     if (v !== settings.subdir) void update({ subdir: v });
+  };
+
+  const customDir = settings.custom_dir?.trim() ?? '';
+  const openCustomDir = () => {
+    setDirInput(customDir);
+    setDirErr(null);
+    setDirOpen(true);
+  };
+  const saveCustomDir = async () => {
+    const v = dirInput.trim();
+    if (!v || dirBusy) return;
+    setDirBusy(true);
+    setDirErr(null);
+    try {
+      setOverview(await api.setAcquireCustomDir(v, true));
+      setDirOpen(false);
+      setDirInput('');
+    } catch (e) {
+      setDirErr((e as ApiError).message);
+    } finally {
+      setDirBusy(false);
+    }
+  };
+  const removeCustomDir = async () => {
+    if (dirBusy) return;
+    setDirBusy(true);
+    setDirErr(null);
+    try {
+      setOverview(await api.clearAcquireCustomDir());
+      setDirOpen(false);
+    } catch (e) {
+      setDirErr((e as ApiError).message);
+    } finally {
+      setDirBusy(false);
+    }
   };
   const scan = async () => {
     setActing('scan');
@@ -140,6 +180,49 @@ export function AcquireCard({ onLight }: { onLight: (l: Light) => void }) {
           })}
         </div>
         <p className="acq-hint-quiet">只列出已经有的目录。换位置后，之前转存的歌留在原处，曲库照样认得。</p>
+
+        <div className="acq-custom">
+          {dirOpen ? (
+            <div className="acq-custom-edit">
+              <input
+                value={dirInput}
+                disabled={dirBusy}
+                spellCheck={false}
+                autoCapitalize="off"
+                autoCorrect="off"
+                placeholder="音乐库文件夹的完整路径，例如 /vol1/1000/Music"
+                onChange={(e) => setDirInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void saveCustomDir();
+                  if (e.key === 'Escape') setDirOpen(false);
+                }}
+              />
+              <span className="acq-custom-btns">
+                <button type="button" className="btn btn-small" disabled={dirBusy || !dirInput.trim()} onClick={() => void saveCustomDir()}>
+                  {dirBusy ? '保存中…' : '保存并使用'}
+                </button>
+                <button type="button" className="btn btn-small btn-quiet" disabled={dirBusy} onClick={() => setDirOpen(false)}>取消</button>
+              </span>
+              {dirErr
+                ? <p className="field-error acq-custom-msg">{dirErr}</p>
+                : (
+                  <p className="acq-hint-quiet acq-custom-msg">
+                    填音乐库的绝对路径。飞牛还要在「应用设置 → 授权目录」把这个文件夹加为<b>读写</b>；仍提示写不进去就重启一次应用。
+                    建议下面“文件名和文件夹”选按歌手 / 专辑分文件夹，避免歌都堆在根目录。
+                  </p>
+                )}
+            </div>
+          ) : (
+            <div className="acq-custom-bar">
+              <button type="button" className="btn btn-small btn-quiet" onClick={openCustomDir}>
+                {customDir ? '更改指定的音乐库文件夹' : '＋ 指定音乐库文件夹，直接存进曲库目录'}
+              </button>
+              {customDir && (
+                <button type="button" className="btn btn-small btn-quiet" disabled={dirBusy} onClick={() => void removeCustomDir()}>移除</button>
+              )}
+            </div>
+          )}
+        </div>
       </section>
 
       <div className="acq-status">
