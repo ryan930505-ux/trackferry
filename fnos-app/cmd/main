@@ -400,6 +400,9 @@ start() {
     # 能检查有没有新版本，但安装归应用中心：设 TRACKFERRY_PACKAGED，程序就不会去下载替换自己，
     # 除非用户在设置页打开了「抢先更新」。
     export TRACKFERRY_PACKAGED=1
+    # 进程本地时区默认北京时间：不设的话容器/NAS 默认时区会让音乐闹钟、静默时段按错的小时触发。
+    # 需要其它时区时，在应用环境变量里设置 TZ 即可覆盖。
+    export TZ="${TZ:-Asia/Shanghai}"
     # 缓存目录有两个来源：cache_dir 文件（装的时候、改设置的时候写进去的），
     # 和飞牛这次启动传进来的 wizard_cache_dir。place_cache 两个都用，这里也一样 ——
     # 只认文件的话，升级安装（upgrade_callback 不写这个文件）就会漏掉。

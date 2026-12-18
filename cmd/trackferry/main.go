@@ -22,6 +22,7 @@ import (
 	"trackferry/funding"
 	"trackferry/internal/cast"
 	"trackferry/internal/comments"
+	_ "trackferry/internal/custom/tzfix" // 飞牛/裸机时区兜底，详见该包说明
 	"trackferry/internal/fill"
 	"trackferry/internal/netcover"
 	"trackferry/internal/tv"
