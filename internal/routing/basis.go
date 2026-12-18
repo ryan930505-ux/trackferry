@@ -32,6 +32,9 @@ func Heard(query string, in intent.Intent) string {
 	case intent.KindSong:
 		parts = append(parts, "点歌")
 	case intent.KindArtist:
+		if in.Artist != "" {
+			return strings.Join(append(parts, "听歌手 "+in.Artist), "，")
+		}
 		parts = append(parts, "听一位歌手")
 	case intent.KindRandom:
 		parts = append(parts, "随便听")

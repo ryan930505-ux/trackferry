@@ -18,6 +18,9 @@ const (
 	singerSongs = 20
 	// singerTries is how many songs may fail to play before the first one is given up.
 	singerTries = 3
+	// singerLeast is how many of a singer's songs the library must already hold before a request
+	// for them is answered from the library rather than from the platforms.
+	singerLeast = 5
 )
 
 // singer plays a singer the library does not have from the platforms: the first of their songs

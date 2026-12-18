@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"trackferry/internal/intent"
@@ -80,7 +81,15 @@ type Route struct {
 	// outside are the online songs of a list, under the negative ids of queue and order.
 	outside map[int64]Outside
 	ahead   []online.Candidate // online songs to play on after it
+
+	// The online answer already taken when 先用洛雪 is on, so it is not asked twice.
+	triedOnline bool
+	preFound    *online.Found
+	preOuts     []online.Outcome
 }
+
+// SetAhead makes these online songs play on after this one, in order.
+func (r *Route) SetAhead(c []online.Candidate) { r.ahead = c }
 
 // Ahead is the online songs that play on after this one, in order.
 func (r *Route) Ahead() []online.Candidate { return r.ahead }
@@ -114,6 +123,13 @@ type Router struct {
 	Openable func(rel string) bool
 	// Missing hears of the songs of a list that cannot play, as the list is played; optional.
 	Missing func(title, artist, list string)
+	// Clues asks the model what a phrase may mean, for requests the rules could not place;
+	// optional. It must not search or play anything itself. The error is what the model said
+	// instead of an answer: the page shows it, so a model nobody configured is not silent.
+	Clues func(ctx context.Context, heard string) ([]Clue, error)
+
+	// lxFirst asks the online sources before the library: the owner picked "先用洛雪，曲库排第二".
+	lxFirst atomic.Bool
 }
 
 // Preference keys.
@@ -131,6 +147,27 @@ func (r *Router) LoadSettings(ctx context.Context, st *store.Store) {
 			r.Online.SetQuality(online.Quality(v))
 		}
 	}
+	// Unset means on: 洛雪 是主人自己接的那台服务器，默认排在曲库前面。
+	r.lxFirst.Store(true)
+	if v, err := st.Setting(ctx, lxFirstSetting); err == nil && v != "" {
+		r.lxFirst.Store(v != "off")
+	}
+}
+
+// lxFirstSetting holds whether the online sources are asked before the library.
+const lxFirstSetting = "play.lx_first"
+
+// LxFirst reports whether online sources come before the library.
+func (r *Router) LxFirst() bool { return r.lxFirst.Load() }
+
+// SetLxFirst chooses whether online sources come before the library, and remembers it.
+func (r *Router) SetLxFirst(ctx context.Context, st *store.Store, on bool) error {
+	r.lxFirst.Store(on)
+	v := "on"
+	if !on {
+		v = "off"
+	}
+	return st.SetSetting(ctx, lxFirstSetting, v)
 }
 
 const qualitySetting = "online.quality"
@@ -205,8 +242,165 @@ func Readings(in intent.Intent) []online.Reading {
 	return out
 }
 
-// Decide routes a recognised command.
+// Decide routes a recognised command. A song, a singer or an album is first read by the model
+// when one is set up — it says what the words point at, which the rules alone cannot tell
+// ("荒傻子吗 · 赵本山", "周杰伦最后一张专辑") — and its reading is what gets searched; the words as
+// heard carry the request when the model has none or its guess plays nothing.
 func (r *Router) Decide(ctx context.Context, in intent.Intent, query string) *Route {
+	if ctx.Value(modelKey{}) != nil || !asksMusic(in) {
+		return r.decide(ctx, in, query)
+	}
+	if r.Clues == nil {
+		// No model at all: say so on the page, or the owner cannot tell this from a model
+		// that read the words and found nothing.
+		rt := r.decide(ctx, in, query)
+		rt.Because("大模型", "没有接上模型：AI 问答没有启动")
+		return rt
+	}
+	ctx = context.WithValue(ctx, modelKey{}, true)
+	asked := time.Now()
+	clues, modelErr := r.clues(ctx, query)
+	took := time.Since(asked).Round(100 * time.Millisecond)
+	var first *Route
+	guesses := fromClues(clues, in)
+	tried, held := 0, 0
+	for i, again := range guesses {
+		if i == modelTries {
+			break
+		}
+		if names.Norm(again.Title) == names.Norm(in.Title) && names.Norm(again.Artist) == names.Norm(in.Artist) {
+			continue // the words the rules already have
+		}
+		// 要的是「某某的歌」「某某的专辑」，模型却听成某一首歌：照它放就只放一首，接不上整段。
+		if (in.Kind == intent.KindArtist || in.Control == intent.ListAlbum) && again.Kind == intent.KindSong {
+			held++
+			continue
+		}
+		tried++
+		rt := r.decide(ctx, again, query)
+		if rt.Decision != Native {
+			rt.putModel(took, clues, i+1)
+			rt.toldModel(took, in)
+			return rt
+		}
+		if first == nil {
+			first = rt
+		}
+	}
+	rt := r.decide(ctx, in, query)
+	rt.putModel(took, clues, 0)
+	rt.toldModel(took, in)
+	switch {
+	case len(guesses) == 0:
+		// Nothing came back: the page says why, or this would look like a silent no-op.
+		if modelErr != nil {
+			why := strings.TrimPrefix(modelErr.Error(), "模型")
+			rt.Basis = append(rt.Basis, Fact{"大模型", fmt.Sprintf("问了 %s，它没答上来：%s", took, why)})
+			break
+		}
+		rt.Basis = append(rt.Basis, Fact{"大模型", fmt.Sprintf("问了 %s，它一条歌名或专辑名都没给。到“AI 问答”里确认选了回答模型", took)})
+	case rt.Decision == Native && first != nil:
+		// Neither reading plays: say what the model thought, so the page tells why.
+		rt.Basis = append(rt.Basis, Fact{"大模型", fmt.Sprintf("它的说法都没放上（第一条是 %s），改用原话再试", label(guesses[0]))})
+	case held > 0:
+		// The owner asked for a singer or an album; one song the model named is not that.
+		rt.Basis = append(rt.Basis, Fact{"大模型", fmt.Sprintf("它说的是某一首（%s），没照它放：要的是整段连着放", label(guesses[0]))})
+	case tried == 0:
+		rt.Basis = append(rt.Basis, Fact{"大模型", fmt.Sprintf("问了 %s，它说的和听出来的原话一样，没有再拿它去查", took)})
+	}
+	return rt
+}
+
+// byModel records what the model did as its own step, right under 听成: the page's first
+// question is what the model contributed.
+func (r *Route) byModel(text string) {
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	f := Fact{"大模型", text}
+	if len(r.Basis) == 0 {
+		r.Basis = append(r.Basis, f)
+		return
+	}
+	r.Basis = append(r.Basis[:1], append([]Fact{f}, r.Basis[1:]...)...)
+}
+
+// hasModel reports whether the page already says what the model did.
+func (r *Route) hasModel() bool {
+	for _, f := range r.Basis {
+		if f.Name == "大模型" {
+			return true
+		}
+	}
+	return false
+}
+
+// toldModel says what the model did when no branch has said it yet. A request the model read
+// and answered with an album must show that step: the album then is the model's, not the words'.
+func (r *Route) toldModel(took time.Duration, heard intent.Intent) {
+	if r.hasModel() {
+		return
+	}
+	name := albumOf(r.List)
+	if name == "" {
+		return
+	}
+	if names.Norm(name) == names.Norm(heard.Title) || names.Norm(name) == names.Norm(heard.Title+" "+heard.Artist) {
+		return // the words already named it
+	}
+	r.byModel(fmt.Sprintf("问了 %s，它说这是专辑《%s》", took, name))
+}
+
+// albumOf is the album a route plays, when it plays one whole.
+func albumOf(list string) string {
+	const head, tail = "专辑“", "”"
+	if !strings.HasPrefix(list, head) || !strings.HasSuffix(list, tail) {
+		return ""
+	}
+	return strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(list, head), tail))
+}
+
+// putModel writes what the model was asked and what it answered, right under 听成: the page's
+// first question is what the model did, and "大模型" alone told nobody anything.
+func (r *Route) putModel(took time.Duration, clues []Clue, used int) {
+	var parts []string
+	for i, c := range clues {
+		if i >= maxClues {
+			break
+		}
+		var one []string
+		if a := strings.TrimSpace(c.Album); a != "" {
+			one = append(one, "专辑《"+a+"》")
+		}
+		if t := strings.TrimSpace(c.Title); t != "" && names.Norm(t) != names.Norm(c.Album) {
+			one = append(one, "歌《"+t+"》")
+		}
+		if a := strings.TrimSpace(c.Artist); a != "" {
+			one = append(one, a)
+		}
+		if len(one) == 0 {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%d) %s", i+1, strings.Join(one, " · ")))
+	}
+	if len(parts) == 0 {
+		return
+	}
+	text := fmt.Sprintf("问了 %s，它听成 %s", took, strings.Join(parts, "；"))
+	if used > 0 {
+		text += fmt.Sprintf("。拿第 %d 条去查，查到了", used)
+	}
+	f := Fact{"大模型", text}
+	if len(r.Basis) == 0 {
+		r.Basis = append(r.Basis, f)
+		return
+	}
+	// 紧跟“听成”，后面才是各家音源怎么答的。
+	r.Basis = append(r.Basis[:1], append([]Fact{f}, r.Basis[1:]...)...)
+}
+
+// decide routes a recognised command.
+func (r *Router) decide(ctx context.Context, in intent.Intent, query string) *Route {
 	start := time.Now()
 	tr := live.From(ctx)
 	rt := &Route{Decision: Native, Layers: []Layer{}}
@@ -234,16 +428,54 @@ func (r *Router) Decide(ctx context.Context, in intent.Intent, query string) *Ro
 				return rt
 			}
 		}
+		// "林俊杰的专辑" is nothing the library can answer with one song: let the model name the
+		// album, then play that album whole off the platforms.
+		if in.Kind == intent.KindArtist && in.Artist != "" && strings.Contains(query, "专辑") && r.Online != nil {
+			name, artist, took, said := r.albumName(ctx, in)
+			if artist == "" {
+				artist = in.Artist
+			}
+			if said != "" {
+				rt.byModel(fmt.Sprintf("问了 %s，它说这是专辑《%s》·%s", took, said, artist))
+			}
+			if strings.TrimSpace(name) == "" {
+				if a := r.biggestAlbum(ctx, artist); a != "" {
+					name = a
+					rt.byModel(fmt.Sprintf("问了 %s，它没说出哪张专辑；改问洛雪%s有哪些专辑，挑了曲目最多的《%s》", took, artist, a))
+				} else {
+					rt.byModel(fmt.Sprintf("问了 %s，它没说出专辑名，洛雪那儿也没拿到%s的专辑列表", took, artist))
+				}
+			}
+			if r.albumOnline(ctx, rt, intent.Intent{Kind: intent.KindList, Control: intent.ListAlbum, Title: name, Artist: artist}, name) {
+				return rt
+			}
+			rt.Layers = rt.Layers[:0]
+		}
 		r.pick(rt, in)
 		tr.Layer("library", rt.Layers[0])
-		// A singer the library does not have at all: the platforms may (#37).
-		if in.Kind == intent.KindArtist && rt.Decision != Local && rt.Layers[0].State == online.StateMiss && r.Online != nil {
-			r.singer(ctx, rt, in)
+		// A singer the library has only a song or two of: the platforms have their whole run.
+		if in.Kind == intent.KindArtist && r.Online != nil {
+			switch {
+			case rt.Decision != Local:
+				r.singer(ctx, rt, in)
+			case r.LxFirst() && len(r.Library.ArtistIDs(in.Artist)) < singerLeast:
+				was, why, n := rt.Decision, rt.Reason, len(rt.Layers)
+				held := len(r.Library.ArtistIDs(in.Artist))
+				r.singer(ctx, rt, in)
+				if rt.Decision == was {
+					rt.Reason, rt.Layers = why, rt.Layers[:n]
+				} else if rt.Layers[0].State == online.StateHit {
+					rt.Layers[0].State = online.StateSkipped
+					rt.Layers[0].Detail = fmt.Sprintf("曲库只有 %d 首，不够连着放", held)
+				}
+			}
 		}
 		return rt
 	case intent.KindList:
 		if in.Control == intent.ListAlbum {
 			prev, _ := ctx.Value(prevKey{}).(Previous)
+			// 「我要听林俊杰的最后一张专辑」听成「林俊杰最后一张」：没有具体的专辑名，先让模型认。
+			in = r.nameAlbum(ctx, rt, in)
 			r.album(ctx, rt, in, prev.Track)
 			tr.Layer("library", rt.Layers[0])
 			return rt
@@ -276,6 +508,12 @@ func (r *Router) Decide(ctx context.Context, in intent.Intent, query string) *Ro
 	default:
 		rt.Reason = "不是点歌"
 		return rt
+	}
+	// 先用洛雪：主人选了"洛雪优先，曲库排第二"，就先问线上，没找到再查曲库。
+	if r.LxFirst() && r.Online != nil && !version && in.Title != "" {
+		if r.onlineFirst(ctx, rt, in, query, tr) {
+			return rt
+		}
 	}
 	tr.Layer("library", Layer{Name: "library", State: online.StateAsking, Candidates: []Candidate{}})
 	hit, rivals := r.local(ctx, rt, in, query)
@@ -327,12 +565,21 @@ func (r *Router) Decide(ctx context.Context, in intent.Intent, query string) *Ro
 	if tr != nil {
 		ctx = online.WithProgress(ctx, func(o online.Outcome) { tr.Layer(o.Source, opinion(layer(o), rivals)) })
 	}
-	found, outs := r.Online.Find(ctx, Readings(in), query)
+	var found *online.Found
+	var outs []online.Outcome
+	if rt.triedOnline {
+		// 先用洛雪时已经问过一遍：同一个问题不再问第二次，省掉一次等待。
+		found, outs = rt.preFound, rt.preOuts
+	} else {
+		found, outs = r.Online.Find(ctx, Readings(in), query)
+	}
 	restricted, exact := false, false
 	for _, o := range outs {
 		restricted = restricted || o.State == online.StateRestricted
 		exact = exact || o.State == online.StateRestricted && !o.Near
-		rt.Layers = append(rt.Layers, opinion(layer(o), rivals))
+		if !rt.triedOnline {
+			rt.Layers = append(rt.Layers, opinion(layer(o), rivals))
+		}
 	}
 	if len(rivals) > 0 {
 		if found != nil && found.Near {
@@ -350,12 +597,76 @@ func (r *Router) Decide(ctx context.Context, in intent.Intent, query string) *Ro
 		rt.asked = "" // a guess is not kept as the answer
 	}
 	if found == nil {
-		rt.Reason = reason(outs, restricted)
-		return rt
+		if again, more := r.titledAgain(ctx, in, query); again != nil {
+			found, outs = again, append(outs, more...)
+			rt.Because("再搜一次", "带上歌手的说法一家都没搜到，去掉歌手只搜“%s”就找到了", in.Title)
+			r.relayer(rt, more)
+		} else {
+			rt.Reason = reason(outs, restricted)
+			return rt
+		}
 	}
 	rt.takeOnline(found)
 	rt.online(outs)
 	return rt
+}
+
+// titledAgain asks once more with the song title alone. A phrase the platforms see as "singer +
+// title" makes their own search worse — and a misheard singer name would hide a song they have.
+func (r *Router) titledAgain(ctx context.Context, in intent.Intent, query string) (*online.Found, []online.Outcome) {
+	if r.Online == nil || strings.TrimSpace(in.Title) == "" || strings.TrimSpace(in.Artist) == "" {
+		return nil, nil
+	}
+	if names.Norm(in.Title) == names.Norm(query) {
+		return nil, nil // already only the title
+	}
+	c, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	r.Log.Info("点歌　只用歌名再搜一次", "歌名", in.Title)
+	return r.Online.Find(c, []online.Reading{{Title: in.Title}}, in.Title)
+}
+
+// relayer puts what the second search found onto the layers the first one left behind.
+func (r *Router) relayer(rt *Route, outs []online.Outcome) {
+	for i := range rt.Layers {
+		for _, o := range outs {
+			if rt.Layers[i].Name == o.Source {
+				rt.Layers[i].State, rt.Layers[i].Detail, rt.Layers[i].MS = o.State, o.Detail, rt.Layers[i].MS+o.MS
+				rt.Layers[i].Candidates = nil
+				for _, c := range o.Candidates {
+					rt.Layers[i].Candidates = append(rt.Layers[i].Candidates, Candidate{Title: c.Title, Artist: c.Artist, DurationMS: c.DurationMS})
+				}
+			}
+		}
+	}
+}
+
+// onlineFirst asks the online sources before the library, as 先用洛雪 does, and plays what it
+// found. It reports false when nothing exact came back, so the library is asked next with the
+// platforms' answers already in hand.
+func (r *Router) onlineFirst(ctx context.Context, rt *Route, in intent.Intent, query string, tr *live.Trace) bool {
+	if tr != nil {
+		ctx = online.WithProgress(ctx, func(o online.Outcome) { tr.Layer(o.Source, layer(o)) })
+	}
+	found, outs := r.Online.Find(ctx, Readings(in), query)
+	if found == nil {
+		if again, more := r.titledAgain(ctx, in, query); again != nil {
+			found, outs = again, append(outs, more...)
+			rt.Because("再搜一次", "带上歌手的说法一家都没搜到，去掉歌手只搜“%s”就找到了", in.Title)
+		}
+	}
+	rt.triedOnline, rt.preFound, rt.preOuts = true, found, outs
+	rt.Because("按设置先问线上", "设置里选了先问洛雪，曲库排在后面")
+	for _, o := range outs {
+		rt.Layers = append(rt.Layers, layer(o))
+	}
+	if found == nil || found.Near || (in.Artist != "" && !names.ArtistMatch(found.Candidate.Artist, in.Artist)) {
+		return false
+	}
+	rt.takeOnline(found)
+	rt.online(outs)
+	rt.Layers = append(rt.Layers, Layer{Name: "library", State: online.StateSkipped, Detail: "线上先找到了，曲库没查", Candidates: []Candidate{}})
+	return true
 }
 
 func (rt *Route) takeOnline(f *online.Found) {

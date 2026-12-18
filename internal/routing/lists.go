@@ -314,7 +314,21 @@ func (r *Router) album(ctx context.Context, rt *Route, in intent.Intent, song in
 	} else {
 		as := r.Library.FindAlbums(in.Title, in.Artist)
 		if len(as) == 0 {
-			rt.Reason = "曲库里没有专辑“" + strings.TrimSpace(in.Artist+" "+in.Title) + "”"
+			// Not in the library: the platforms may have it, and a phrase like "最后一张专辑"
+			// is made into a real name by the model first.
+			name, artist, took, said := r.albumName(ctx, in)
+			if said != "" {
+				rt.byModel(fmt.Sprintf("问了 %s，它说这是专辑《%s》", took, said))
+			}
+			if artist != "" && in.Artist == "" {
+				in.Artist = artist
+			}
+			if r.albumOnline(ctx, rt, in, name) {
+				return
+			}
+			if rt.Reason == "" {
+				rt.Reason = "曲库里没有专辑“" + strings.TrimSpace(in.Artist+" "+in.Title) + "”"
+			}
 			return
 		}
 		a = as[0]
