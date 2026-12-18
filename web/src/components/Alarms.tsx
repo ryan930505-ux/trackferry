@@ -154,14 +154,19 @@ function repeatSummary(a: Alarm) {
   }
   if (a.repeat_kind === 'monthly_last') return interval > 1 ? `每 ${interval} 月最后一天` : '每月最后一天';
   if (a.repeat_kind === 'monthly_nth') {
-    const wd = NTH_WEEKDAYS.find((w) => w.value === a.nth_weekday)?.label ?? '';
+    const code = a.nth_weekday;
+    const wd = NTH_WEEKDAYS.find((w) => w.value === code)?.label ?? '';
     const head = intervalPrefix(interval, '月') || '每月 ';
-    // “整周（每天）”集合的第 N 个就是当月第 N 天，直接按日期说更自然。
-    if (a.nth_weekday === 12) {
-      return a.nth === 0 ? `${head}最后一天` : `${head}第 ${a.nth} 天`;
+    const cn = ['一', '二', '三', '四', '五'];
+    // 日期集合按“第几周内的这些天”表述；单个周几仍说“第 N 个周 X”。
+    if (code >= 10) {
+      const week = a.nth === 0 ? '最后一周' : `第 ${cn[a.nth - 1] ?? a.nth} 周`;
+      if (code === 12) return `${head}${week}每天`;
+      const short = wd.replace(/（.*$/, '');
+      return `${head}${week}的${short}`;
     }
     if (a.nth === 0) return `${head}最后一个${wd}`;
-    return `${head}第 ${['一', '二', '三', '四', '五'][a.nth - 1] ?? a.nth} 个${wd}`;
+    return `${head}第 ${cn[a.nth - 1] ?? a.nth} 个${wd}`;
   }
   if (a.repeat_kind === 'solar_year') {
     return `${intervalPrefix(interval, '年') || '每年 '}公历 ${a.lunar_month} 月 ${a.lunar_day} 日`;
@@ -895,7 +900,7 @@ function AlarmEditor({
               {monthMode === 'nth' && (
                 <div className="alarm-grid-2">
                   <Pick
-                    label="第几个星期"
+                    label={form.nth_weekday >= 10 ? '第几周' : '第几个星期'}
                     value={form.nth ?? 1}
                     choices={NTH_OPTIONS}
                     onPick={(v) => setForm((f) => ({ ...f, nth: v }))}

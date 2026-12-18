@@ -71,31 +71,27 @@ func nthSetDay(day time.Time, code int, ym map[string]holidayDay) (member bool, 
 	return false, "", true
 }
 
-// nthSetPosition 报告 day 是否属于 code 集合，以及它在当月集合日中按日期排序的
-// 序号（从 1 起）和当月集合日总数。“第 N 个集合日”就是 ordinal==N；
-// Nth=0 表示最后一个，即 ordinal==total。
-func (c *Calendar) nthSetPosition(day time.Time, code int) (member bool, ordinal, total int, note string, known bool) {
-	c.mu.RLock()
-	ym := c.years[day.Year()]
-	c.mu.RUnlock()
+// mondayOf 返回某天所在自然周（周一为一周起点）的周一零点。
+func mondayOf(day time.Time) time.Time {
+	d := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, day.Location())
+	off := (int(d.Weekday()) + 6) % 7 // time.Weekday 以周日为 0，换算成周一=0 … 周日=6
+	return d.AddDate(0, 0, -off)
+}
 
-	known = true
-	last := daysInMonth(day)
-	for d := 1; d <= last; d++ {
-		cur := time.Date(day.Year(), day.Month(), d, 0, 0, 0, 0, day.Location())
-		ok, name, k := nthSetDay(cur, code, ym)
-		if !k {
-			known = false
-		}
-		if !ok {
-			continue
-		}
-		total++
-		if d == day.Day() {
-			member = true
-			ordinal = total
-			note = name
-		}
+// nthSetInWeek 判断 day 是否属于 monthly_nth 集合规则指定的“第几周”。
+//
+// 周以周一为始：第 N 周是当月第 N 个周一所在的周一到周日，Nth=0 是最后一个周一
+// 所在周。周一落在上个月的跨月周（月初几天）不算本月的第 N 周；月末跨到下月的
+// 周末同理只匹配留在本月的部分。单个周几（nth_weekday 为 0..6）不走这里，仍用
+// “第 N 个周几”计数，避免改变既有闹钟。
+func nthSetInWeek(day time.Time, nth int) bool {
+	mon := mondayOf(day)
+	if mon.Year() != day.Year() || mon.Month() != day.Month() {
+		return false
 	}
-	return member, ordinal, total, note, known
+	ordinal := nthWeekdayOf(mon, time.Monday) // mon 本身就是周一
+	if nth == 0 {
+		return ordinal == countWeekdayInMonth(mon, time.Monday)
+	}
+	return ordinal == nth
 }

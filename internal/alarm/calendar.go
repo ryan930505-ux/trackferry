@@ -393,18 +393,18 @@ func (c *Calendar) Matches(day time.Time, r Rule) (ok bool, note string, known b
 		base = int(day.Day()) == daysInMonth(day)
 	case RepeatMonthlyNth:
 		if IsNthSetCode(r.NthWeekday) {
-			// 目标是一类日子（周末/工作日/法定工作日/休息日/整周）：按当月集合日排序取第 N 个。
-			member, ordinal, total, setNote, knownYear := c.nthSetPosition(day, r.NthWeekday)
+			// 目标是一类日子（周末/工作日/法定工作日/休息日/整周）：先落在“第几周”
+			// （第 N 个周一到周日），再判断当天是否属于该类型。
+			c.mu.RLock()
+			ym := c.years[day.Year()]
+			c.mu.RUnlock()
+			member, setNote, knownYear := nthSetDay(day, r.NthWeekday, ym)
 			note, known = setNote, knownYear
 			if !knownYear {
 				note = fmt.Sprintf("%d 年的放假安排还没拿到，暂按普通周末判断", day.Year())
 			}
-			if member {
-				if r.Nth == 0 {
-					base = ordinal == total // 最后一个集合日
-				} else {
-					base = ordinal == r.Nth
-				}
+			if member && nthSetInWeek(day, r.Nth) {
+				base = true
 			}
 		} else {
 			target := time.Weekday(r.NthWeekday)
