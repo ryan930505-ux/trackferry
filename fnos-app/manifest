@@ -1,5 +1,5 @@
 appname=trackferry
-version=1.26.0
+version=1.26.1
 display_name=TrackFerry
 desc=掌管音响的神。说一句歌名，它先翻 NAS 上的曲库；曲库没有就去酷我、酷狗、咪咕、网易云找；都没有，把话还给小爱。找得到的歌可以放进小爱音箱、电视、Chromecast、DLNA 音响，也能在电脑和手机上直接听。
 source=thirdparty
@@ -16,4 +16,4 @@ service_port=18561
 checkport=false
 disable_authorization_path=false
 install_type=
-changelog=1.26.0：在家、在外两个地址自动切换，两边音质分开选；音箱自动选取得到歌的地址，没出声时换播放方式；新增立体声组合和点歌格式顺序。新增传声：按住说话，在音箱上播出来。Home Assistant 可推送音频、播报和点歌，并带一张卡片。电视连接重做，可在电视上加在外地址。默认只在 IPv4 上监听，IPv6 访问可在应用设置里打开。修复家人账号此刻页打不开等问题。
+changelog=1.26.1：跟随上游 1.26.0（内外网地址自动切换、传声、Home Assistant 推送等），并保留定制：闹钟支持间隔天/周/月/年、每月第 N 或最后一个周几、法定工作日、农历与多音箱；网易云支持手机号短信/密码登录；洛雪音源可配置、在线源优先、专辑整取与码率回退；小米音箱音量保存恢复。
