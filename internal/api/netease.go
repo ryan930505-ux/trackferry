@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"trackferry/internal/online"
@@ -57,6 +58,70 @@ func (s *Server) neteaseLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Log.Info("网易云　已退出")
 	writeJSON(w, http.StatusOK, s.Netease.Account())
+}
+
+func (s *Server) neteaseSendSMS(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Phone       string `json:"phone"`
+		CountryCode string `json:"countrycode"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	body.Phone = strings.TrimSpace(body.Phone)
+	if body.Phone == "" {
+		writeError(w, http.StatusBadRequest, "netease", "请先填手机号")
+		return
+	}
+	if body.CountryCode == "" {
+		body.CountryCode = "86"
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	if err := s.Netease.SendSMS(ctx, body.Phone, body.CountryCode); err != nil {
+		writeError(w, http.StatusBadGateway, "netease", online.Describe(err))
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) neteasePhoneLogin(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Phone       string `json:"phone"`
+		CountryCode string `json:"countrycode"`
+		Code        string `json:"code"`
+		Password    string `json:"password"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	body.Phone = strings.TrimSpace(body.Phone)
+	if body.Phone == "" {
+		writeError(w, http.StatusBadRequest, "netease", "请先填手机号")
+		return
+	}
+	if body.Code == "" && body.Password == "" {
+		writeError(w, http.StatusBadRequest, "netease", "请填验证码或密码")
+		return
+	}
+	if body.CountryCode == "" {
+		body.CountryCode = "86"
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	defer cancel()
+	var acc online.NeteaseAccount
+	var err error
+	if body.Code != "" {
+		acc, err = s.Netease.LoginSMS(ctx, body.Phone, strings.TrimSpace(body.Code), body.CountryCode)
+	} else {
+		acc, err = s.Netease.LoginPassword(ctx, body.Phone, body.Password, body.CountryCode)
+	}
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "netease", online.Describe(err))
+		return
+	}
+	s.Log.Info("网易云　已登录")
+	writeJSON(w, http.StatusOK, acc)
 }
 
 func (s *Server) neteaseSignIn(w http.ResponseWriter, r *http.Request) {

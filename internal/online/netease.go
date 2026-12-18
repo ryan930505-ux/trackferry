@@ -2,6 +2,8 @@ package online
 
 import (
 	"context"
+	"crypto/md5"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -384,6 +386,104 @@ func (n *Netease) SignIn(ctx context.Context, text string) error {
 	}
 	n.key = ""
 	return nil
+}
+
+// SendSMS 给手机发一条登录验证码。
+func (n *Netease) SendSMS(ctx context.Context, phone, countrycode string) error {
+	payload := map[string]string{
+		"cellphone": phone, "mobile": phone, "phone": phone,
+		"countrycode": countrycode, "ctcode": countrycode, "rememberLoginToken": "true",
+	}
+	_, out, err := n.neWeapiPost(ctx, "/weapi/sms/captcha/sent", payload, "")
+	if err != nil {
+		return err
+	}
+	rc, _ := out["code"].(float64)
+	switch int(rc) {
+	case 200:
+		return nil
+	case 405, -460, -462:
+		return ErrLimited
+	default:
+		return refused(fmt.Sprintf("网易云没有发出验证码（代码 %d）", int(rc)))
+	}
+}
+
+// exchange 用登录响应里的 cookie 核对身份并把会话存到本机。
+func (n *Netease) exchange(ctx context.Context, cookies []*http.Cookie) (NeteaseAccount, error) {
+	cookie := neCookieFromCookies(cookies)
+	if !strings.Contains(cookie, "MUSIC_U=") {
+		return NeteaseAccount{}, refused("网易云没有给出登录凭据，请重试")
+	}
+	a, err := n.ask(ctx, cookie)
+	if err != nil {
+		return NeteaseAccount{}, err
+	}
+	if !a.Linked {
+		return NeteaseAccount{}, refused("网易云不认这次登录，可能被风控了")
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.ses = neteaseSession{Cookie: cookie, Name: a.Name, VIP: a.VIP, LinkedMS: time.Now().UnixMilli()}
+	if err := n.save(); err != nil {
+		n.ses = neteaseSession{}
+		return NeteaseAccount{}, refused("登录凭据没能存下来")
+	}
+	n.key = ""
+	return a, nil
+}
+
+// LoginSMS 用手机 + 短信验证码登录。验证码登录和密码登录走同一个
+// login/cellphone 接口（验证码放在 captcha 字段）；/sms/captcha/verify 只是
+// 风控二次校验，不签发登录态，不能拿来换 MUSIC_U。
+func (n *Netease) LoginSMS(ctx context.Context, phone, code, countrycode string) (NeteaseAccount, error) {
+	payload := map[string]string{
+		"phone": phone, "cellphone": phone, "mobile": phone,
+		"captcha": code, "countrycode": countrycode, "ctcode": countrycode, "rememberLoginToken": "true",
+	}
+	cookies, out, err := n.neWeapiPost(ctx, "/weapi/login/cellphone", payload, "")
+	if err != nil {
+		return NeteaseAccount{}, err
+	}
+	rc, _ := out["code"].(float64)
+	switch int(rc) {
+	case 200:
+	case 405, -460, -462:
+		return NeteaseAccount{}, ErrLimited
+	case 503:
+		return NeteaseAccount{}, neRefused("验证码不对或已过期，请重新获取", out)
+	case -461, 501, 502:
+		return NeteaseAccount{}, neRefused("账号或验证码不对，请核对后重试", out)
+	default:
+		return NeteaseAccount{}, refused(fmt.Sprintf("网易云没有同意这次登录（代码 %d：%s）", int(rc), neMsg(out)))
+	}
+	return n.exchange(ctx, cookies)
+}
+
+// LoginPassword 用手机 + 密码登录。password 传明文，md5_password 传密码的 md5（十六进制小写），
+// 两者择一生效；密码登录走 web 端的 /w/login/cellphone 接口。
+func (n *Netease) LoginPassword(ctx context.Context, phone, password, countrycode string) (NeteaseAccount, error) {
+	sum := md5.Sum([]byte(password))
+	md5pw := hex.EncodeToString(sum[:])
+	payload := map[string]string{
+		"phone": phone, "cellphone": phone, "mobile": phone,
+		"countrycode": countrycode, "ctcode": countrycode, "password": password, "md5_password": md5pw, "rememberLoginToken": "true",
+	}
+	cookies, out, err := n.neWeapiPost(ctx, "/weapi/w/login/cellphone", payload, "")
+	if err != nil {
+		return NeteaseAccount{}, err
+	}
+	rc, _ := out["code"].(float64)
+	switch int(rc) {
+	case 200:
+	case 405, -460, -462:
+		return NeteaseAccount{}, ErrLimited
+	case -461, 501, 502:
+		return NeteaseAccount{}, neRefused("账号或密码不对，请核对后重试", out)
+	default:
+		return NeteaseAccount{}, refused(fmt.Sprintf("网易云没有同意这次登录（代码 %d：%s）", int(rc), neMsg(out)))
+	}
+	return n.exchange(ctx, cookies)
 }
 
 // ask tells whose session a cookie is; not linked: nobody's.

@@ -40,19 +40,105 @@ function Paste({ onDone }: { onDone: (a: NeteaseAccount) => void }) {
   );
 }
 
+const COUNTRY_CODES = ['86', '852', '853', '886'];
+
+/** 手机号 + 验证码 / 密码，程序自己换登录凭据。 */
+function Phone({ onDone }: { onDone: (a: NeteaseAccount) => void }) {
+  const [kind, setKind] = useState<'sms' | 'password'>('sms');
+  const [phone, setPhone] = useState('');
+  const [code, setCode] = useState('');
+  const [password, setPassword] = useState('');
+  const [country, setCountry] = useState('86');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [cooldown, setCooldown] = useState(0);
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const t = window.setTimeout(() => setCooldown((c) => c - 1), 1000);
+    return () => window.clearTimeout(t);
+  }, [cooldown]);
+
+  const sendSms = async () => {
+    setError(null);
+    if (!phone.trim()) { setError('请先填手机号'); return; }
+    setBusy(true);
+    try {
+      await api.neteaseSendSMS(phone.trim(), country);
+      setCooldown(60);
+    } catch (x) {
+      setError((x as ApiError).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true); setError(null);
+    try {
+      const body = kind === 'sms'
+        ? { phone: phone.trim(), countrycode: country, code: code.trim() }
+        : { phone: phone.trim(), countrycode: country, password };
+      onDone(await api.neteasePhoneLogin(body));
+    } catch (x) {
+      setError((x as ApiError).message);
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form className="ne-phone" onSubmit={submit}>
+      <div className="ne-phone-tabs">
+        <button type="button" className={kind === 'sms' ? 'on' : ''} onClick={() => setKind('sms')}>验证码登录</button>
+        <button type="button" className={kind === 'password' ? 'on' : ''} onClick={() => setKind('password')}>密码登录</button>
+      </div>
+      <label className="field">
+        <span>手机号</span>
+        <div className="ne-phone-row">
+          <select value={country} onChange={(e) => setCountry(e.target.value)} aria-label="国家或地区区号">
+            {COUNTRY_CODES.map((c) => <option key={c} value={c}>+{c}</option>)}
+          </select>
+          <input value={phone} onChange={(e) => setPhone(e.target.value)} inputMode="tel" autoComplete="tel" placeholder="手机号" required />
+        </div>
+      </label>
+      {kind === 'sms' ? (
+        <label className="field">
+          <span>验证码</span>
+          <div className="ne-phone-row">
+            <input value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" placeholder="6 位验证码" required />
+            <button type="button" className="btn btn-small" onClick={sendSms} disabled={busy || cooldown > 0}>
+              {cooldown > 0 ? `${cooldown}s` : '获取验证码'}
+            </button>
+          </div>
+        </label>
+      ) : (
+        <label className="field">
+          <span>密码</span>
+          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
+        </label>
+      )}
+      {error && <p className="field-error" role="alert">{error}</p>}
+      <button className="btn btn-primary" disabled={busy || !phone.trim()}>{busy ? '正在登录…' : '登录'}</button>
+    </form>
+  );
+}
+
+type LoginMode = 'qr' | 'phone' | 'paste';
+
 function Login({ onDone, onClose }: { onDone: (a: NeteaseAccount) => void; onClose: () => void }) {
   const box = useRef<HTMLDialogElement>(null);
   const [url, setUrl] = useState('');
   const [state, setState] = useState<NeteaseQR['state']>('waiting');
   const [error, setError] = useState<string | null>(null);
-  const [paste, setPaste] = useState(false);
+  const [mode, setMode] = useState<LoginMode>('qr');
   const [round, setRound] = useState(0);
   useEffect(() => {
     box.current?.showModal();
     return () => { api.neteaseCancel().catch(() => {}); };
   }, []);
   useEffect(() => {
-    if (paste) return;
+    if (mode !== 'qr') return;
     let off = false, t = 0;
     setUrl(''); setState('waiting'); setError(null);
     const ask = async () => {
@@ -72,20 +158,24 @@ function Login({ onDone, onClose }: { onDone: (a: NeteaseAccount) => void; onClo
     api.neteaseStart().then((r) => { if (!off) { setUrl(r.url); t = window.setTimeout(ask, 2000); } }, (e) => { if (!off) setError((e as ApiError).message); });
     return () => { off = true; clearTimeout(t); };
     // eslint-disable-next-line
-  }, [round, paste]);
+  }, [round, mode]);
   const stale = state === 'expired' || !!error;
   return createPortal(
     <dialog className="ne-login" ref={box} onClose={onClose} onClick={(e) => { if (e.target === box.current) box.current?.close(); }}>
       <div>
         <h3>登录网易云音乐</h3>
-        {paste ? <Paste onDone={onDone} /> : <>
+        {mode === 'qr' ? <>
         <div className={`ne-code ${stale ? 'stale' : ''}`}>
           {url && <Code text={url} />}
           {stale && <button type="button" className="btn btn-small" onClick={() => setRound(round + 1)}>换一张</button>}
         </div>
         <p role="status">{error ?? (state === 'expired' ? '二维码过期了' : state === 'scanned' ? '扫到了，在手机上点确认' : url ? '用网易云音乐 App 扫一扫' : '正在取二维码')}</p>
-        </>}
-        <button type="button" className="btn btn-small btn-quiet" onClick={() => setPaste(!paste)}>{paste ? '改用扫码' : '扫码登不上？粘贴凭据'}</button>
+        </> : mode === 'phone' ? <Phone onDone={onDone} /> : <Paste onDone={onDone} />}
+        <div className="ne-switch">
+          <button type="button" className={mode === 'qr' ? 'on' : ''} onClick={() => setMode('qr')}>扫码</button>
+          <button type="button" className={mode === 'phone' ? 'on' : ''} onClick={() => setMode('phone')}>手机号</button>
+          <button type="button" className={mode === 'paste' ? 'on' : ''} onClick={() => setMode('paste')}>粘贴凭据</button>
+        </div>
         <small>登录凭据只留在这台机器的 data/private</small>
         <button type="button" className="btn btn-small btn-quiet" onClick={() => box.current?.close()}>关闭</button>
       </div>
@@ -105,7 +195,7 @@ export function Netease() {
       {a.linked && !a.expired ? <span className="ne-name">{a.name || '已登录'}{a.vip ? '，会员' : ''}</span> : <span className={a.expired ? 'bad' : ''}>{a.expired ? '登录失效，只放免费的' : '没登录，只放免费的'}</span>}
       {a.linked && !a.expired
         ? sure ? <><button type="button" onClick={leave}>确认退出</button><button type="button" onClick={() => setSure(false)}>取消</button></> : <button type="button" onClick={() => setSure(true)}>退出</button>
-        : <button type="button" onClick={() => setOpen(true)}>{a.expired ? '重新登录' : '扫码登录'}</button>}
+        : <button type="button" onClick={() => setOpen(true)}>{a.expired ? '重新登录' : '登录'}</button>}
       {open && <Login onDone={(x) => { setA(x); setOpen(false); }} onClose={() => setOpen(false)} />}
     </small>
   );
