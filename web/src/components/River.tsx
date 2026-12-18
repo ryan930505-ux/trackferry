@@ -14,7 +14,7 @@ type P = [number, number];
 type FixedNode = 'ear' | 'mind' | 'gate' | 'spk';
 type Node = FixedNode | SourceName;
 
-const BUILTINS: readonly SourceName[] = ['kuwo', 'kugou', 'migu', 'netease'];
+const BUILTINS: readonly SourceName[] = ['lx', 'kuwo', 'kugou', 'migu', 'netease'];
 const DARK_PAL = { gold: '244,201,93', pale: '190,220,228', coral: '240,132,112', peach: '255,190,158', bed: 'rgba(190,220,228,.13)', dust: 'rgba(190,220,228,.3)', earOn: 'rgba(226,240,240,.82)', earOff: 'rgba(226,240,240,.3)', wake: '226,244,246' };
 const LIGHT_PAL = { gold: '60,124,134', pale: '42,118,128', coral: '200,68,46', peach: '168,97,58', bed: 'rgba(21,35,40,.21)', dust: 'rgba(21,35,40,.42)', earOn: 'rgba(21,35,40,.82)', earOff: 'rgba(21,35,40,.34)', wake: '60,124,134' };
 const riverPal = () => (getThemeState().resolved === 'light' ? LIGHT_PAL : DARK_PAL);

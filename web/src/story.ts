@@ -13,7 +13,7 @@ export interface Story {
 }
 
 const asked = (l?: Layer | null) => !!l && l.state !== 'skipped' && l.state !== 'disabled' && l.state !== 'open';
-const BUILTIN_ONLINE: readonly SourceName[] = ['kuwo', 'kugou', 'migu', 'netease'];
+const BUILTIN_ONLINE: readonly SourceName[] = ['lx', 'kuwo', 'kugou', 'migu', 'netease'];
 
 /** Steps of the song itself, after it was put on. */
 export const after = new Set(['ended', 'paused', 'continued', 'talked', 'resume', 'clip', 'stopped']);
