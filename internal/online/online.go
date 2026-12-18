@@ -589,17 +589,17 @@ func choose(cands []Candidate, readings []Reading, request string) []hit {
 					switch {
 					case tier >= names.MatchHanAlias:
 						withArtist = withArtist || title == want
-						nearArtist = nearArtist || names.NearTitle(title, want, true)
+						nearArtist = nearArtist || names.NearTitle(title, want, true) || names.LooseTitle(title, want)
 					case tier == names.MatchLatinAlias:
 						withLatin = withLatin || title == want
-						nearArtist = nearArtist || names.NearTitle(title, want, true)
+						nearArtist = nearArtist || names.NearTitle(title, want, true) || names.LooseTitle(title, want)
 					case title == want:
 						nearArtist = nearArtist || names.CreditNear(c.Artist, r.Artist)
 					}
 					continue
 				}
 				ok = ok || title == want
-				near = near || names.NearTitle(title, want, false)
+				near = near || names.NearTitle(title, want, false) || names.LooseTitle(title, want)
 				for _, a := range names.Artists(c.Artist) {
 					withArtist = withArtist || a+title == want || title+a == want
 					if rest, cut := strings.CutPrefix(want, a); cut {
