@@ -71,11 +71,22 @@ function HushPick({ device, onChange }: { device: Device; onChange: (d: Device) 
   const set = async (h: Hush) => {
     try { onChange(await api.setHush(device.device_id, h)); setError(null); } catch (e) { setError((e as ApiError).message); }
   };
+  const on = device.hush !== 'off';
+  const asked = async (yes: boolean) => {
+    await set(yes ? (device.hush === 'off' ? 'normal' : device.hush) : 'off');
+  };
   return (
     <div className="hush">
-      <span>压住小爱的回答</span>
+      <span>接管时压住小爱的播报</span>
+      <Pick
+        label={`${deviceTitle(device)}接管时是否压住小爱的播报`}
+        value={on ? 'yes' : 'no'}
+        choices={[{ value: 'yes', label: '是' }, { value: 'no', label: '否' }]}
+        onPick={(v) => asked(v === 'yes')}
+      />
+      <small>{on ? '把小爱的音量压到 0，她说的话你听不见，出歌也更快' : '小爱照常说话，音量不动，她说完了再放歌'}</small>
       <Pick label={`${deviceTitle(device)}压住小爱回答的方式`} value={device.hush} choices={hushes.filter((h) => h.value !== 'strong' || device.can_hush)} onPick={set} />
-      <small>{hushes.find((h) => h.value === device.hush)?.says}</small>
+      <small>{on ? hushes.find((h) => h.value === device.hush)?.says : '上面选了“否”，这一项先不生效；选其中一项就自动改回“是”'}</small>
       {error && <p className="field-error" role="alert">{error}</p>}
     </div>
   );

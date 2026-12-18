@@ -69,7 +69,7 @@ type Wish struct {
 const maxWishes = 50
 
 // wishFor is how long finding a wish may take.
-const wishFor = 20 * time.Second
+const wishFor = 45 * time.Second
 
 // Want plays a song after the one that is on; false: nothing of ours is on.
 func (d *Dispatcher) Want(dev string, w Wish) (bool, error) {

@@ -70,6 +70,44 @@ func (m *Manager) Hush(ctx context.Context, hardware, did string, on bool) error
 	return both()
 }
 
+// volSpec is the MIoT property that carries a model's own volume: the one the Mi Home slider
+// moves, and the one announcements obey. It is what silences a speaker that goes on talking
+// while its media volume already reaches nothing (LX06 among them).
+type volSpec struct{ s, p int }
+
+var volSpecs = map[string]volSpec{
+	"LX06": {2, 2}, "LX5A": {2, 2}, "LX04": {2, 2}, "LX05": {2, 2}, "L06A": {2, 2}, "L04M": {2, 2},
+	"OH2P": {2, 2}, "OH2": {2, 2}, "L05B": {2, 2}, "L05C": {2, 2}, "L15A": {2, 2}, "L16A": {2, 2},
+	"L17A": {2, 2}, "X08A": {2, 2}, "S12": {2, 2}, "LX01": {2, 2}, "L7A": {2, 2},
+}
+
+// CanHushVolume reports whether a speaker's own volume can be set through Mi Home.
+func CanHushVolume(hardware, did string) bool {
+	_, ok := volSpecs[strings.ToUpper(hardware)]
+	return ok && did != ""
+}
+
+// HushVolume sets a speaker's own volume through Mi Home, which is the volume it announces at;
+// player_set_volume moves the player's, and some models keep talking regardless.
+func (m *Manager) HushVolume(ctx context.Context, hardware, did string, volume int) error {
+	p, ok := volSpecs[strings.ToUpper(hardware)]
+	if !ok || did == "" {
+		return ErrCannotWake
+	}
+	volume = max(0, min(100, volume))
+	s, err := m.miotSession(ctx, "")
+	if err != nil {
+		return err
+	}
+	if err = m.client.miotSet(ctx, *s, did, p.s, p.p, volume); !errors.Is(err, ErrUnauthorized) {
+		return err
+	}
+	if s, err = m.miotSession(ctx, s.ServiceToken); err != nil {
+		return err
+	}
+	return m.client.miotSet(ctx, *s, did, p.s, p.p, volume)
+}
+
 // WarmHome gets the Mi Home token ahead of its first use.
 func (m *Manager) WarmHome(ctx context.Context) error {
 	_, err := m.miotSession(ctx, "")

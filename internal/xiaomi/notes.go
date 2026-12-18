@@ -28,7 +28,7 @@ func Notes(hardware string) []Note {
 		out = append(out, Note{"flac", "据用户反馈，这个型号放不了 FLAC 等无损格式，取了流也不出声。"})
 	}
 	if h == "OH2P" {
-		out = append(out, Note{"answer", "小爱说话时打断不了，这是固件行为，只有按实体键能停。不想听那段播报，就把“压住小爱的回答”改成“等小爱说完”，出歌会慢一点。"})
+		out = append(out, Note{"answer", "小爱说话时打断不了，这是固件行为，只有按实体键能停。接管时会先把音量压到 0 再放歌，剩下的那句播报通常只有开头一两个字能听见。"})
 	}
 	return out
 }

@@ -41,7 +41,7 @@ function ways(songs: Song[]): Way[] {
   return [
     { key: 'full', name: '歌手和歌名', parts: [{ text: '播放', role: '口令' }, { text: a.artist, role: '歌手' }, { text: '的' }, { text: a.title, role: '歌名' }], note: '最准的说法，同名歌也不会放错', pic: a },
     { key: 'title', name: '只说歌名', parts: [{ text: '我想听', role: '口令' }, { text: b.title, role: '歌名' }], note: '好几位歌手都唱过时，先放公认的原唱；想听另一版就带上歌手', pic: b },
-    { key: 'artist', name: '听一位歌手', parts: [{ text: '播放', role: '口令' }, { text: c.artist, role: '歌手' }, { text: '的歌' }], note: '曲库里这位歌手的歌，随机一首接一首。想只放一首，在「设置 → 连续播放」里关掉', pic: c },
+    { key: 'artist', name: '听一位歌手', parts: [{ text: '播放', role: '口令' }, { text: c.artist, role: '歌手' }, { text: '的歌' }], note: '曲库里有这位歌手就随机一首接一首；曲库没有就去洛雪找他 20 首连着放。只想放一首，在「设置 → 连续播放」里关掉', pic: c },
     { key: 'any', name: '随便听听', parts: [{ text: '随便放', role: '口令' }, { text: '一首歌' }], note: '从曲库里随机挑一首。想一直放下去，在「设置 → 连续播放」里打开随机接着放' },
     { key: 'list', name: '连着听', parts: [{ text: '播放', role: '口令' }, { text: '我的收藏' }], note: '连着放我的收藏；说“播放某某歌单”就播那个歌单' },
     { key: 'control', name: '播放控制', parts: [{ text: '下一首', role: '口令' }], note: '暂停、继续由小爱自己做；连播时的上一首、下一首由我们换；说“停止”，连播就结束' },
@@ -67,12 +67,15 @@ function verdict(r: Reading): { yes: boolean; text: string } {
 }
 
 const groups: { key: string; name: string; pick: (x: Example) => boolean; no?: boolean }[] = [
-  { key: 'song', name: '点一首', pick: (x) => x.kind === 'song' },
-  { key: 'more', name: '歌手、随便听', pick: (x) => x.kind === 'artist' || x.kind === 'random' },
-  { key: 'version', name: '换版本', pick: (x) => x.kind === 'version' },
-  { key: 'list', name: '收藏和歌单连播', pick: (x) => x.kind === 'list' },
-  { key: 'favorite', name: '加收藏、加歌单', pick: (x) => x.kind === 'favorite' },
-  { key: 'no', name: '不算点歌', pick: () => true, no: true },
+  { key: 'song', name: '点一首', pick: (x) => !x.tag && x.kind === 'song' },
+  { key: 'more', name: '歌手、随便听', pick: (x) => !x.tag && (x.kind === 'artist' || x.kind === 'random') },
+  { key: 'version', name: '换版本', pick: (x) => !x.tag && x.kind === 'version' },
+  { key: 'list', name: '收藏和歌单连播', pick: (x) => !x.tag && x.kind === 'list' },
+  { key: 'favorite', name: '加收藏、加歌单', pick: (x) => !x.tag && x.kind === 'favorite' },
+  { key: 'online', name: '洛雪和找不到', pick: (x) => x.tag === 'online' },
+  { key: 'whole', name: '整张、整段', pick: (x) => x.tag === 'whole' },
+  { key: 'ai', name: 'AI 问答', pick: (x) => x.tag === 'ai', no: true },
+  { key: 'no', name: '不算点歌', pick: (x) => !x.tag, no: true },
 ];
 
 /** Say something; see at once what comes of it. */
@@ -187,9 +190,10 @@ function Where() {
     <section className="where">
       <h2>去哪里找</h2>
       <ol>
-        <li><div className="where-icons"><SourceIcon name="library" /></div><b>你的曲库</b><p>先放你收藏的，再看原唱</p></li>
-        <li><div className="where-icons"><SourceIcon name="kuwo" /><SourceIcon name="kugou" /><SourceIcon name="migu" /><SourceIcon name="netease" /></div><b>线上</b><p>曲库没有才问，只放免费完整版；登录网易云后，你账号能完整听的也放</p></li>
-        <li><div className="where-icons"><SourceIcon name="xiaomi" /></div><b>小爱</b><p>都没找到，交给它</p></li>
+        <li><div className="where-icons"><SourceIcon name="lx" /></div><b>洛雪</b><p>设置里选了「先用洛雪，曲库排第二」，就先问它；同一首两边都有，放洛雪的完整版</p></li>
+        <li><div className="where-icons"><SourceIcon name="library" /></div><b>你的曲库</b><p>先放你收藏的，再看原唱；这一格和上面的洛雪换个位置，点歌就先查曲库</p></li>
+        <li><div className="where-icons"><SourceIcon name="kuwo" /><SourceIcon name="kugou" /><SourceIcon name="migu" /><SourceIcon name="netease" /></div><b>线上</b><p>洛雪和曲库都没有才问，只放免费完整版；登录网易云后，你账号能完整听的也放</p></li>
+        <li><div className="where-icons"><SourceIcon name="xiaomi" /></div><b>都不出声</b><p>两边都没有，就压住小爱的回答、什么也不放，不让她随便拿一首顶上</p></li>
       </ol>
     </section>
   );
@@ -200,6 +204,8 @@ function Taps({ navigate }: { navigate: (p: Place) => void }) {
   const list: { name: string; how: string; go: Place; to: string }[] = [
     { name: '把收藏、歌单送到音箱', how: '曲库页点收藏或歌单旁的播放键，选一台音箱。专辑和歌手页也有', go: { page: 'library' }, to: '去曲库' },
     { name: '点名字难念的歌', how: '搜索页切到「在线音源」，找到后点播放键', go: { page: 'search' }, to: '去搜索' },
+    { name: '让洛雪先说话', how: '「设置 → 找歌 → 在线音源」填好洛雪地址，打开「先用洛雪，曲库排第二」', go: { page: 'account' }, to: '去设置' },
+    { name: '先让大模型听一遍', how: '「设置」里的「AI 问答」配好回答模型；模型设置过就直接启动，点歌前它先读这句话', go: { page: 'account' }, to: '去设置' },
     { name: '一首放完接着放', how: '「连续播放」里把「单曲播完」选成继续随机放，从曲库随机接歌', go: { page: 'account' }, to: '去设置' },
     { name: '到点就停', how: '「音箱自动续播时长」管所有连播，也可以不限', go: { page: 'account' }, to: '去设置' },
     { name: '压住小爱的回答', how: '接管的音箱可选普通、加强、等小爱说完。还听得到就往后换一档', go: { page: 'speakers' }, to: '去音箱' },

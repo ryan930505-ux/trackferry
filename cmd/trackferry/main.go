@@ -430,6 +430,17 @@ func serve() error {
 		}
 		return xm.Hush(c, d.Hardware, d.MiotDID, on)
 	}
+	// 音量型静音：部分型号不能用米家“静音开关”，改为把音量压到 0 并在结束后恢复。
+	engine.Vol = func(c context.Context, id string, v int) error {
+		d, err := st.Device(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !xiaomi.CanHushVolume(d.Hardware, d.MiotDID) {
+			return xiaomi.ErrCannotWake
+		}
+		return xm.HushVolume(c, d.Hardware, d.MiotDID, v)
+	}
 	go func() { // what the first request would otherwise wait for
 		defer logx.Recover(log, "音箱")
 		devs, _ := st.Devices(ctx)

@@ -3,6 +3,7 @@ package takeover
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -718,8 +719,22 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 	if d.MP3 != nil && d.MP3(c.DeviceID) {
 		ctx = routing.PreferMP3(ctx)
 	}
+	// 小爱自己念出来的那句往往比转录准，两个差得远时以她念的为准。
+	var saidNote string
+	if take && in.Kind == intent.KindSong {
+		if said := routing.SaidSong(c.Answer); said != "" {
+			said = strings.TrimSpace(strings.TrimPrefix(said, in.Artist))
+			if said != "" && names.Norm(said) != names.Norm(in.Title) {
+				saidNote = fmt.Sprintf("她念的是《%s》，原件听成“%s”，按她念的去搜", said, in.Title)
+				in.Title = said
+			}
+		}
+	}
 	rt := d.Router.Decide(ctx, in, c.Query)
 	rt.Preview = !take
+	if saidNote != "" {
+		rt.Because("小爱说的", "%s", saidNote)
+	}
 	if rt.Decision != routing.Native {
 		if stereoRelayed {
 			rt.Because("立体声", "从「%s」转到主推音箱「%s」立体声出声", stereoFromName, d.name(c.DeviceID))

@@ -16,6 +16,7 @@ const (
 	HushNormal = ""       // volume to nothing, and stop
 	HushStrong = "strong" // also mute and pause through Mi Home
 	HushWait   = "wait"   // as strong where that is possible, and the song waits until she is done
+	HushNone   = "off"    // do nothing at all: Xiao AI is heard as usual
 )
 
 // HushChosenNormal is how the choice of HushNormal is stored: nothing stored leaves it to the model.
@@ -24,6 +25,8 @@ const HushChosenNormal = "normal"
 // HushStyle is what a stored choice means for a speaker.
 func HushStyle(stored, hardware, did string) string {
 	switch {
+	case stored == HushNone:
+		return HushNone
 	case stored == HushChosenNormal, stored != HushWait && !xiaomi.CanHush(hardware, did):
 		return HushNormal
 	case stored == "" && xiaomi.Stubborn(hardware):
@@ -58,6 +61,7 @@ type muting struct {
 	volume    int  // to come back to; -1: not known
 	inherited bool // somebody else had muted it
 	muted     bool
+	home      bool // the speaker's own volume was turned down through Mi Home
 	status    string
 	statusOK  bool
 	err       error // of setting the volume
@@ -72,10 +76,16 @@ func (e *Engine) mute(ctx context.Context, dev string) (m muting) {
 	defer d.vol.Unlock()
 	bg := context.WithoutCancel(ctx)
 	m.volume = -1
+	if e.style(dev) == HushNone {
+		// The listener asked for Xiao AI to be heard: nothing of hers is to be turned down.
+		m.statusOK, m.status = true, "按设置不压小爱播报"
+		return m
+	}
 	if v, ok, err := e.st.PendingVolume(bg, dev); err == nil && ok {
 		m.volume, m.inherited, m.muted = v, true, true
 		m.statusOK, m.status = true, fmt.Sprintf("沿用待恢复音量 %d", v)
 		e.deepen(dev, d)
+		m.home = e.hushHome(bg, dev, m.volume)
 		m.err = e.sp.SetVolume(ctx, dev, 0)
 		return m
 	}
@@ -117,6 +127,7 @@ func (e *Engine) mute(ctx context.Context, dev string) (m muting) {
 		}
 	}
 	e.deepen(dev, d)
+	m.home = e.hushHome(bg, dev, m.volume)
 	m.err = e.sp.SetVolume(ctx, dev, 0)
 	// Only a plain refusal means nothing changed. A call that got lost may have arrived.
 	if m.muted = m.err == nil || !refused(m.err); !m.muted {
@@ -150,6 +161,46 @@ func (e *Engine) mute(ctx context.Context, dev string) (m muting) {
 		m.status = fmt.Sprintf("状态 %d，音量 %d", a.p.Status, m.volume)
 	}
 	return m
+}
+
+// hushHome turns a speaker's own volume down through Mi Home before it can announce anything:
+// the player volume reaches nothing while the announcement goes on at the speaker's own, which
+// is what people hear. It returns whether the speaker is now quiet because of it.
+func (e *Engine) hushHome(ctx context.Context, dev string, volume int) bool {
+	if e.Vol == nil || volume <= 0 {
+		return false
+	}
+	c, cancel := context.WithTimeout(ctx, deepTimeout)
+	defer cancel()
+	if err := e.Vol(c, dev, 0); err != nil {
+		if !errors.Is(err, xiaomi.ErrCannotWake) {
+			e.log.Warn("接管　米家音量没压下去", "原因", describe(err))
+		}
+		return false
+	}
+	e.mu.Lock()
+	e.hushed[dev] = volume
+	e.mu.Unlock()
+	return true
+}
+
+// unhushHome gives that volume back, after our song is playing.
+func (e *Engine) unhushHome(ctx context.Context, dev string, volume int) {
+	e.mu.Lock()
+	was, ok := e.hushed[dev]
+	delete(e.hushed, dev)
+	e.mu.Unlock()
+	if !ok || e.Vol == nil {
+		return
+	}
+	if volume <= 0 {
+		volume = was
+	}
+	c, cancel := context.WithTimeout(ctx, deepTimeout)
+	defer cancel()
+	if err := e.Vol(c, dev, volume); err != nil {
+		e.log.Warn("接管　米家音量没能还回去", "原因", describe(err))
+	}
 }
 
 // deepen mutes through Mi Home as well, without waiting for it.

@@ -168,6 +168,9 @@ type Engine struct {
 
 	// Deep mutes and pauses a speaker through Mi Home, or lifts that mute; optional.
 	Deep func(ctx context.Context, deviceID string, on bool) error
+	// Vol sets a speaker's own volume through Mi Home: the volume it announces at, which a
+	// player volume change does not always reach; optional.
+	Vol func(ctx context.Context, deviceID string, volume int) error
 	// Style is how a speaker is kept quiet; optional.
 	Style func(deviceID string) string
 	// Floor is the least volume of a speaker, which 0 leads to; optional.
@@ -177,6 +180,7 @@ type Engine struct {
 
 	mu      sync.Mutex
 	devs    map[string]*device
+	hushed  map[string]int // Mi Home volume each speaker was turned down from
 	checks  []time.Duration
 	volumes map[string]known
 }
@@ -213,7 +217,7 @@ type device struct {
 
 // New returns an Engine.
 func New(sp Speaker, st *store.Store, log *slog.Logger, timing Timing) *Engine {
-	return &Engine{sp: prompt{sp}, st: st, log: log, timing: timing, now: time.Now, devs: map[string]*device{}, checks: checkAfter, volumes: map[string]known{}}
+	return &Engine{sp: prompt{sp}, st: st, log: log, timing: timing, now: time.Now, devs: map[string]*device{}, hushed: map[string]int{}, checks: checkAfter, volumes: map[string]known{}}
 }
 
 // Start begins a takeover in the background, cancelling any run in progress on the same
@@ -625,7 +629,7 @@ func (e *Engine) execute(ctx context.Context, req Request, run *store.TakeoverRu
 	} else {
 		go func() { stop1 <- e.halt(ctx, dev) }()
 		m := e.mute(ctx, dev)
-		volume, muted = m.volume, m.muted
+		volume, muted = m.volume, m.muted || m.home
 		r.step(StepStatus, m.statusOK, m.status)
 		if m.muted || m.err != nil || m.note != "" {
 			r.step(StepMute, m.err == nil && m.note == "", m.note+describe(m.err))
@@ -1156,6 +1160,7 @@ func (e *Engine) putBack(dev string, volume int) (int, error) {
 			break
 		}
 	}
+	e.unhushHome(bg, dev, volume)
 	e.check(dev, volume)
 	return volume, err
 }
