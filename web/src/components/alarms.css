@@ -119,6 +119,17 @@ dialog.sheet.alarm-sheet .sheet-body { padding: 8px 24px 24px; }
 }
 .alarm-day.on { background: var(--stone); border-color: var(--stone); color: var(--ink-on-stone); font-weight: 560; }
 
+.alarm-month-days { display: grid; gap: 10px; margin-top: 8px; }
+.alarm-month-days .month-grid { display: grid; grid-template-columns: repeat(7, 38px); gap: 6px; justify-content: start; }
+
+.alarm-subchips { margin-top: 8px; }
+.alarm-year { display: grid; gap: 10px; margin-top: 8px; }
+
+.alarm-interval { display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+.alarm-interval > span { color: var(--muted); font-size: 13px; }
+.alarm-interval small { color: var(--muted); }
+.alarm-interval-input { width: 72px; padding: 6px 8px; border-radius: 8px; border: 1px solid rgb(var(--ink-rgb) / .18); background: var(--well); font-variant-numeric: tabular-nums; }
+
 .alarm-preview {
   display: grid;
   gap: 8px;

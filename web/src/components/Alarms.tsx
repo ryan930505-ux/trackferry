@@ -24,13 +24,64 @@ import { Sheet } from './Sheet';
 import { useToast } from './Toast';
 import './alarms.css';
 
-const REPEAT_OPTIONS: { value: AlarmRepeat; label: string }[] = [
-  { value: 'cn_workday', label: '法定工作日（含调休）' },
-  { value: 'cn_restday', label: '法定休息日' },
-  { value: 'cn_holiday', label: '仅法定节假日' },
-  { value: 'weekdays', label: '自定义星期' },
+type RepeatChip = AlarmRepeat | 'year';
+
+const REPEAT_OPTIONS: { value: RepeatChip; label: string }[] = [
   { value: 'once', label: '仅响一次' },
+  { value: 'daily', label: '每天' },
+  { value: 'weekly', label: '每周（选周几）' },
+  { value: 'monthly_day', label: '每月（指定日 / 周几）' },
+  { value: 'year', label: '每年（公历 / 农历）' },
 ];
+
+// 同一组规则归并到一个顶层 chip：周几类（含法定工作日）归“每周”，公历年/农历年归“每年”。
+const isWeekGroup = (k: AlarmRepeat) => k === 'weekly' || k === 'weekdays' || k === 'workweek' || k === 'cn_workday';
+const isYearGroup = (k: AlarmRepeat) => k === 'solar_year' || k === 'lunar_year';
+const isMonthGroup = (k: AlarmRepeat) => k === 'monthly_day' || k === 'monthly_last' || k === 'monthly_nth';
+
+// 间隔步长单位：每天/周/月/年规则各自可选「每 N」一次。
+function intervalUnitOf(k: AlarmRepeat): string {
+  if (k === 'daily') return '天';
+  if (isWeekGroup(k)) return '周';
+  if (isYearGroup(k)) return '年';
+  if (k === 'monthly_day' || k === 'monthly_last' || k === 'monthly_nth' || k === 'lunar_month') return '月';
+  return '';
+}
+
+const SOLAR_MONTHS = Array.from({ length: 12 }, (_, i) => ({ value: i + 1, label: `${i + 1} 月` }));
+
+const MONTH_DAYS = Array.from({ length: 31 }, (_, i) => i + 1);
+const SOLAR_DAYS = Array.from({ length: 31 }, (_, i) => ({ value: i + 1, label: String(i + 1) }));
+
+const NTH_WEEKDAYS = [
+  { value: 0, label: '日' },
+  { value: 1, label: '一' },
+  { value: 2, label: '二' },
+  { value: 3, label: '三' },
+  { value: 4, label: '四' },
+  { value: 5, label: '五' },
+  { value: 6, label: '六' },
+];
+
+const NTH_OPTIONS = [
+  { value: 1, label: '第一个' },
+  { value: 2, label: '第二个' },
+  { value: 3, label: '第三个' },
+  { value: 4, label: '第四个' },
+  { value: 5, label: '第五个' },
+];
+
+const LUNAR_MONTH_NAMES = ['正月', '二月', '三月', '四月', '五月', '六月', '七月', '八月', '九月', '十月', '冬月', '腊月'];
+
+function lunarDayName(d: number): string {
+  if (d < 1 || d > 30) return String(d);
+  const tens = ['十', '二十', '三十'];
+  if (d <= 10) return `初${['一', '二', '三', '四', '五', '六', '七', '八', '九', '十'][d - 1]}`;
+  if (d <= 20) return d === 20 ? '二十' : `十${['一', '二', '三', '四', '五', '六', '七', '八', '九'][d - 11]}`;
+  if (d <= 30) return d === 30 ? '三十' : `廿${['一', '二', '三', '四', '五', '六', '七', '八', '九'][d - 21]}`;
+  return tens[0];
+}
+const LUNAR_DAYS = Array.from({ length: 30 }, (_, i) => ({ value: i + 1, label: lunarDayName(i + 1) }));
 
 const WEEKDAYS = [
   { bit: 1 << 1, label: '一' },
@@ -72,15 +123,48 @@ function pad2(n: number) {
   return String(n).padStart(2, '0');
 }
 
+function intervalPrefix(interval: number, unit: string): string {
+  const n = interval && interval > 1 ? interval : 1;
+  return unit && n > 1 ? `每 ${n} ${unit} ` : '';
+}
+
 function repeatSummary(a: Alarm) {
+  const interval = a.interval || 1;
+  if (a.repeat_kind === 'once') return '仅响一次';
+  if (a.repeat_kind === 'daily') return interval > 1 ? `每 ${interval} 天` : '每天';
+  if (a.repeat_kind === 'workweek') return interval > 1 ? `每 ${interval} 周 · 工作日` : '工作日（周一至周五）';
   if (a.repeat_kind === 'cn_workday') return '法定工作日 · 含调休';
   if (a.repeat_kind === 'cn_restday') return '法定休息日';
   if (a.repeat_kind === 'cn_holiday') return '法定节假日';
-  if (a.repeat_kind === 'once') return '仅响一次';
+  if (a.repeat_kind === 'monthly_day') {
+    const parts: string[] = [];
+    if (a.month_last) parts.push('最后一天');
+    const ds = (a.month_days ?? []).map((d) => `${d} 日`);
+    if (ds.length) parts.push(...ds);
+    const head = intervalPrefix(interval, '月');
+    return parts.length ? `${head || '每月 '}${parts.join('、')}` : `${head}未选日`;
+  }
+  if (a.repeat_kind === 'monthly_last') return interval > 1 ? `每 ${interval} 月最后一天` : '每月最后一天';
+  if (a.repeat_kind === 'monthly_nth') {
+    const wd = NTH_WEEKDAYS.find((w) => w.value === a.nth_weekday)?.label ?? '';
+    const head = intervalPrefix(interval, '月') || '每月 ';
+    if (a.nth === 0) return `${head}最后一个周${wd}`;
+    return `${head}第 ${['一', '二', '三', '四', '五'][a.nth - 1] ?? a.nth} 个周${wd}`;
+  }
+  if (a.repeat_kind === 'solar_year') {
+    return `${intervalPrefix(interval, '年') || '每年 '}公历 ${a.lunar_month} 月 ${a.lunar_day} 日`;
+  }
+  if (a.repeat_kind === 'lunar_year' || a.repeat_kind === 'lunar_month') {
+    const month = LUNAR_MONTH_NAMES[a.lunar_month - 1] ?? '';
+    const day = lunarDayName(a.lunar_day);
+    const unit = a.repeat_kind === 'lunar_year' ? '年' : '月';
+    const head = intervalPrefix(interval, unit) || (a.repeat_kind === 'lunar_year' ? '每年 ' : '每月 ');
+    return `${head}农历${month}${day}`;
+  }
   const names = WEEKDAYS.filter((d) => (a.weekdays_mask & d.bit) !== 0).map((d) => d.label);
-  if (names.length === 7) return '每天';
+  if (names.length === 7) return interval > 1 ? `每 ${interval} 天` : '每天';
   if (names.length === 0) return '未选日期';
-  return `周${names.join('、')}`;
+  return `${intervalPrefix(interval, '周')}周${names.join('、')}`;
 }
 
 function endSummary(a: Alarm) {
@@ -95,10 +179,24 @@ function defaultDraft(devices: Device[]): AlarmDraft {
     name: '早安音乐',
     enabled: true,
     device_id: first?.device_id ?? '',
+    device_ids: first?.device_id ? [first.device_id] : [],
     hour: 7,
     minute: 30,
-    repeat_kind: 'cn_workday',
+    repeat_kind: 'weekly',
     weekdays_mask: 0b0111110,
+    month_day: 0,
+    month_days: [1],
+    month_last: false,
+    interval: 1,
+    skip_holiday: false,
+    skip_weekend: false,
+    max_runs: 0,
+    runs: 0,
+    nth: 1,
+    nth_weekday: 0,
+    lunar_month: 1,
+    lunar_day: 1,
+    lunar_leap: false,
     source_kind: 'favorites',
     source_ref: '{}',
     source_label: '我的收藏',
@@ -233,7 +331,7 @@ export function AlarmsPanel({
           {alarms.map((a) => {
             const isRinging = a.active?.status === 'ringing';
             const isSnoozed = a.active?.status === 'snoozed';
-            const editable = a.can_edit !== false && canManageSpeakerAlarm(a.device_id);
+            const editable = a.can_edit !== false && (a.device_ids?.length ? a.device_ids.every((id) => canManageSpeakerAlarm(id)) : canManageSpeakerAlarm(a.device_id));
             return (
               <li key={a.id} className={`alarm-card ${a.enabled ? '' : 'off'} ${isRinging ? 'ringing' : ''}`}>
                 {a.active && (
@@ -377,7 +475,13 @@ function AlarmEditor({
   onSaved: () => Promise<void>;
   onDeleted: () => Promise<void>;
 }) {
-  const [form, setForm] = useState<AlarmDraft>({ ...initial });
+  const [form, setForm] = useState<AlarmDraft>(() => {
+    const base: AlarmDraft = { ...initial };
+    if ((!base.device_ids || base.device_ids.length === 0) && base.device_id) {
+      base.device_ids = [base.device_id];
+    }
+    return base;
+  });
   const [preview, setPreview] = useState<AlarmPreviewItem[]>([]);
   const [calWarn, setCalWarn] = useState('');
   const [playlists, setPlaylists] = useState<ListInfo[]>([]);
@@ -423,16 +527,95 @@ function AlarmEditor({
       minute: form.minute,
       repeat_kind: form.repeat_kind,
       weekdays_mask: form.weekdays_mask,
+      month_day: form.month_day,
+      month_days: form.month_days,
+      month_last: form.month_last,
+      nth: form.nth,
+      nth_weekday: form.nth_weekday,
+      lunar_month: form.lunar_month,
+      lunar_day: form.lunar_day,
+      lunar_leap: form.lunar_leap,
+      interval: form.interval,
+      skip_holiday: form.skip_holiday,
+      skip_weekend: form.skip_weekend,
     }).then((r) => {
       if (!alive) return;
       setPreview(r.items ?? []);
       setCalWarn(r.warning ?? '');
     }).catch(() => {});
     return () => { alive = false; };
-  }, [form.hour, form.minute, form.repeat_kind, form.weekdays_mask]);
+  }, [form.hour, form.minute, form.repeat_kind, form.weekdays_mask, form.month_day, form.month_days, form.month_last, form.interval, form.nth, form.nth_weekday, form.lunar_month, form.lunar_day, form.lunar_leap, form.skip_holiday, form.skip_weekend]);
 
   const toggleDay = (bit: number) => {
     setForm((f) => ({ ...f, weekdays_mask: f.weekdays_mask ^ bit }));
+  };
+
+  const chipActive = (v: RepeatChip) =>
+    v === 'year' ? isYearGroup(form.repeat_kind)
+    : v === 'weekly' ? isWeekGroup(form.repeat_kind)
+    : v === 'monthly_day' ? isMonthGroup(form.repeat_kind)
+    : form.repeat_kind === v;
+
+  const pickChip = (v: RepeatChip) => {
+    if (v === 'year') {
+      setForm((f) => ({ ...f, repeat_kind: f.repeat_kind === 'lunar_year' ? 'lunar_year' : 'solar_year' }));
+    } else if (v === 'weekly') {
+      setForm((f) => ({ ...f, repeat_kind: 'weekly' }));
+    } else {
+      setForm((f) => ({ ...f, repeat_kind: v as AlarmRepeat }));
+    }
+  };
+
+  const pickWorkday = (mode: 'fixed' | 'cn') => {
+    if (mode === 'cn') {
+      setForm((f) => ({ ...f, repeat_kind: 'cn_workday', weekdays_mask: 0b0111110 }));
+    } else {
+      setForm((f) => ({ ...f, repeat_kind: 'weekly' }));
+    }
+  };
+
+  const toggleDevice = (id: string) => {
+    setForm((f) => {
+      const device_ids = f.device_ids.includes(id)
+        ? f.device_ids.filter((x) => x !== id)
+        : [...f.device_ids, id];
+      return { ...f, device_ids, device_id: device_ids[0] ?? '' };
+    });
+  };
+
+  const setYearCalendar = (mode: 'solar' | 'lunar') => {
+    setForm((f) => {
+      const lunar_day = mode === 'lunar' && f.lunar_day > 30 ? 1 : f.lunar_day;
+      return {
+        ...f,
+        repeat_kind: mode === 'lunar' ? 'lunar_year' : 'solar_year',
+        lunar_day,
+        lunar_leap: mode === 'lunar' ? f.lunar_leap : false,
+      };
+    });
+  };
+
+  const toggleMonthDay = (d: number) => {
+    setForm((f) => {
+      const has = f.month_days.includes(d);
+      const month_days = has
+        ? f.month_days.filter((x) => x !== d)
+        : [...f.month_days, d].sort((a, b) => a - b);
+      return { ...f, month_days };
+    });
+  };
+
+  const monthMode: 'day' | 'nth' | 'last_nth' =
+    form.repeat_kind === 'monthly_nth' ? (form.nth === 0 ? 'last_nth' : 'nth') : 'day';
+
+  const setMonthMode = (mode: 'day' | 'nth' | 'last_nth') => {
+    if (mode === 'day') {
+      setForm((f) => ({ ...f, repeat_kind: 'monthly_day' }));
+    } else if (mode === 'nth') {
+      setForm((f) => ({ ...f, repeat_kind: 'monthly_nth', nth: f.nth === 0 ? 1 : f.nth }));
+    } else {
+      setForm((f) => ({ ...f, repeat_kind: 'monthly_nth', nth: 0 }));
+    }
   };
 
   const runSearch = async () => {
@@ -507,6 +690,10 @@ function AlarmEditor({
     e.preventDefault();
     let parsedRef: Record<string, unknown> = {};
     try { parsedRef = JSON.parse(form.source_ref || '{}'); } catch { parsedRef = {}; }
+    if (!form.device_ids || form.device_ids.length === 0) {
+      setError('请至少选择一台目标音箱');
+      return;
+    }
     if (sourceTab === 'single') {
       if (form.source_kind === 'track' && !parsedRef.track_id) {
         setError('请先搜索并选定一首单曲');
@@ -535,11 +722,17 @@ function AlarmEditor({
     }
     setBusy(true);
     setError(null);
+    // 编辑时表单带着列表行上的展示字段（设备名、下次响铃、状态等），这些后端不接收；
+    // 一并去掉，避免严格 JSON 解码把它们当成未知字段退回「请求格式不对」。
+    const payload: Record<string, unknown> = { ...form };
+    for (const k of ['id', 'device_name', 'last_run_at', 'last_status', 'last_error', 'next', 'calendar_warning', 'active']) {
+      delete payload[k];
+    }
     try {
       if (editingId == null) {
-        await api.createAlarm(form);
+        await api.createAlarm(payload as AlarmDraft);
       } else {
-        await api.updateAlarm(editingId, form);
+        await api.updateAlarm(editingId, payload as AlarmDraft);
       }
       await onSaved();
     } catch (err) {
@@ -583,13 +776,22 @@ function AlarmEditor({
         </div>
 
         <div className="alarm-field">
-          <span>目标音箱</span>
-          <Pick
-            label="目标音箱"
-            value={form.device_id}
-            choices={devices.map((d) => ({ value: d.device_id, label: `${deviceTitle(d)}（${d.hardware}）` }))}
-            onPick={(v) => setForm((f) => ({ ...f, device_id: v }))}
-          />
+          <span>目标音箱（可多选，到点同时响）</span>
+          <div className="alarm-chips">
+            {devices.map((d) => {
+              const on = form.device_ids.includes(d.device_id);
+              return (
+                <button
+                  key={d.device_id}
+                  type="button"
+                  className={`alarm-chip ${on ? 'on' : ''}`}
+                  onClick={() => toggleDevice(d.device_id)}
+                >
+                  {deviceTitle(d)}（{d.hardware}）
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         <div className="alarm-field">
@@ -599,25 +801,183 @@ function AlarmEditor({
               <button
                 key={opt.value}
                 type="button"
-                className={`alarm-chip ${form.repeat_kind === opt.value ? 'on' : ''}`}
-                onClick={() => setForm((f) => ({ ...f, repeat_kind: opt.value }))}
+                className={`alarm-chip ${chipActive(opt.value) ? 'on' : ''}`}
+                onClick={() => pickChip(opt.value)}
               >
                 {opt.label}
               </button>
             ))}
           </div>
-          {form.repeat_kind === 'weekdays' && (
-            <div className="alarm-days">
-              {WEEKDAYS.map((d) => (
+          {isWeekGroup(form.repeat_kind) && (
+            <>
+              <div className="alarm-chips alarm-subchips">
                 <button
-                  key={d.label}
                   type="button"
-                  className={`alarm-day ${(form.weekdays_mask & d.bit) !== 0 ? 'on' : ''}`}
-                  onClick={() => toggleDay(d.bit)}
+                  className={`alarm-chip ${form.repeat_kind !== 'cn_workday' ? 'on' : ''}`}
+                  onClick={() => pickWorkday('fixed')}
                 >
-                  {d.label}
+                  固定周几
                 </button>
-              ))}
+                <button
+                  type="button"
+                  className={`alarm-chip ${form.repeat_kind === 'cn_workday' ? 'on' : ''}`}
+                  onClick={() => pickWorkday('cn')}
+                >
+                  法定工作日（含调休）
+                </button>
+              </div>
+              <div className="alarm-days">
+                {WEEKDAYS.map((d) => (
+                  <button
+                    key={d.label}
+                    type="button"
+                    disabled={form.repeat_kind === 'cn_workday'}
+                    className={`alarm-day ${(form.weekdays_mask & d.bit) !== 0 ? 'on' : ''}`}
+                    onClick={() => toggleDay(d.bit)}
+                  >
+                    {d.label}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+          {isMonthGroup(form.repeat_kind) && (
+            <div className="alarm-month-days">
+              <div className="alarm-chips alarm-subchips">
+                <button
+                  type="button"
+                  className={`alarm-chip ${monthMode === 'day' ? 'on' : ''}`}
+                  onClick={() => setMonthMode('day')}
+                >
+                  指定日
+                </button>
+                <button
+                  type="button"
+                  className={`alarm-chip ${monthMode === 'nth' ? 'on' : ''}`}
+                  onClick={() => setMonthMode('nth')}
+                >
+                  第 N 个周几
+                </button>
+                <button
+                  type="button"
+                  className={`alarm-chip ${monthMode === 'last_nth' ? 'on' : ''}`}
+                  onClick={() => setMonthMode('last_nth')}
+                >
+                  最后一个周几
+                </button>
+              </div>
+              {monthMode === 'day' && (
+                <>
+                  <div className="alarm-days month-grid">
+                    {MONTH_DAYS.map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        className={`alarm-day ${form.month_days.includes(d) ? 'on' : ''}`}
+                        onClick={() => toggleMonthDay(d)}
+                      >
+                        {d}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    className={`alarm-chip ${form.month_last ? 'on' : ''}`}
+                    onClick={() => setForm((f) => ({ ...f, month_last: !f.month_last }))}
+                  >
+                    最后一天
+                  </button>
+                </>
+              )}
+              {monthMode !== 'day' && (
+                <div className="alarm-grid-2">
+                  {monthMode === 'nth' && (
+                    <Pick
+                      label="第几个"
+                      value={form.nth || 1}
+                      choices={NTH_OPTIONS}
+                      onPick={(v) => setForm((f) => ({ ...f, nth: v }))}
+                    />
+                  )}
+                  <Pick
+                    label="周几"
+                    value={form.nth_weekday}
+                    choices={NTH_WEEKDAYS}
+                    onPick={(v) => setForm((f) => ({ ...f, nth_weekday: v }))}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+          {isYearGroup(form.repeat_kind) && (
+            <div className="alarm-year">
+              <div className="alarm-chips alarm-subchips">
+                <button
+                  type="button"
+                  className={`alarm-chip ${form.repeat_kind === 'solar_year' ? 'on' : ''}`}
+                  onClick={() => setYearCalendar('solar')}
+                >
+                  公历
+                </button>
+                <button
+                  type="button"
+                  className={`alarm-chip ${form.repeat_kind === 'lunar_year' ? 'on' : ''}`}
+                  onClick={() => setYearCalendar('lunar')}
+                >
+                  农历
+                </button>
+              </div>
+              <div className="alarm-grid-2">
+                <Pick label="月份" value={form.lunar_month || 1} choices={SOLAR_MONTHS} onPick={(v) => setForm((f) => ({ ...f, lunar_month: v }))} />
+                <Pick
+                  label="日"
+                  value={form.lunar_day || 1}
+                  choices={form.repeat_kind === 'lunar_year' ? LUNAR_DAYS : SOLAR_DAYS}
+                  onPick={(v) => setForm((f) => ({ ...f, lunar_day: v }))}
+                />
+              </div>
+              {form.repeat_kind === 'lunar_year' && (
+                <div className="alarm-check">
+                  <span><b>闰月也响</b><small>遇到闰月的同一农历日也响</small></span>
+                  <label className="switch"><input type="checkbox" role="switch" checked={form.lunar_leap} onChange={(e) => setForm((f) => ({ ...f, lunar_leap: e.target.checked }))} /><span /></label>
+                </div>
+              )}
+            </div>
+          )}
+          {intervalUnitOf(form.repeat_kind) !== '' && (
+            <div className="alarm-interval">
+              <span>间隔</span>
+              <input
+                type="number"
+                min={1}
+                max={365}
+                className="alarm-interval-input"
+                value={form.interval || 1}
+                onChange={(e) => setForm((f) => ({ ...f, interval: Math.max(1, Math.min(365, Number(e.target.value) || 1)) }))}
+              />
+              <small>{intervalUnitOf(form.repeat_kind)}一次（1 表示不间隔，每{intervalUnitOf(form.repeat_kind)}都响）</small>
+            </div>
+          )}
+          {form.repeat_kind !== 'once' && !form.repeat_kind.startsWith('cn_') && (
+            <div className="alarm-grid-2">
+              <div className="alarm-check">
+                <span><b>跳过法定节假日</b><small>节假日当天不响铃</small></span>
+                <label className="switch"><input type="checkbox" role="switch" checked={form.skip_holiday} onChange={(e) => setForm((f) => ({ ...f, skip_holiday: e.target.checked }))} /><span /></label>
+              </div>
+              <div className="alarm-check">
+                <span><b>跳过双休日</b><small>周六、周日不响铃</small></span>
+                <label className="switch"><input type="checkbox" role="switch" checked={form.skip_weekend} onChange={(e) => setForm((f) => ({ ...f, skip_weekend: e.target.checked }))} /><span /></label>
+              </div>
+              <label className="alarm-field">
+                <span>重复次数（0 表示不限）</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={999}
+                  value={form.max_runs}
+                  onChange={(e) => setForm((f) => ({ ...f, max_runs: Math.max(0, Math.min(999, Number(e.target.value) || 0)) }))}
+                />
+              </label>
             </div>
           )}
           <div className="alarm-preview">

@@ -42,7 +42,7 @@ export interface VoiceFormatPrefs {
 }
 
 export interface Playing { single: boolean; pool: 'library' | 'favorites'; hours: number }
-export type Hush = 'normal' | 'strong' | 'wait';
+export type Hush = 'normal' | 'strong' | 'wait' | 'off';
 /** How speakers are listened to: how often Xiaomi is asked what they heard. */
 export interface Listening { listen: boolean; interval_ms: number; idle: boolean; idle_ms: number; quiet_min: number; sleep: boolean; sleep_from: string; sleep_to: string; together: boolean; clock?: NasClock }
 /** The NAS's clock, which the sleep window is read by. */
@@ -228,7 +228,7 @@ export interface ConfigImportReport {
   subsonic_urls?: { id: string; name: string; url: string }[];
 }
 
-export type AlarmRepeat = 'once' | 'weekdays' | 'cn_workday' | 'cn_restday' | 'cn_holiday';
+export type AlarmRepeat = 'once' | 'daily' | 'weekly' | 'weekdays' | 'monthly_day' | 'monthly_last' | 'monthly_nth' | 'solar_year' | 'lunar_year' | 'lunar_month' | 'cn_workday' | 'workweek' | 'cn_restday' | 'cn_holiday';
 export type AlarmSourceKind = 'favorites' | 'list' | 'chart' | 'track' | 'online';
 export type AlarmEndMode = 'once' | 'repeat_count' | 'duration';
 
@@ -248,6 +248,7 @@ export interface AlarmPreviewItem {
 export interface AlarmActive {
   alarm_id: number;
   device_id: string;
+  device_ids: string[];
   status: 'ringing' | 'snoozed';
   started_at: string;
   snooze_until?: string;
@@ -261,11 +262,25 @@ export interface Alarm {
   name: string;
   enabled: boolean;
   device_id: string;
+  device_ids: string[];
   device_name?: string;
   hour: number;
   minute: number;
   repeat_kind: AlarmRepeat;
   weekdays_mask: number;
+  month_day: number;
+  month_days: number[];
+  month_last: boolean;
+  interval: number;
+  skip_holiday: boolean;
+  skip_weekend: boolean;
+  max_runs: number;
+  runs: number;
+  nth: number;
+  nth_weekday: number;
+  lunar_month: number;
+  lunar_day: number;
+  lunar_leap: boolean;
   source_kind: AlarmSourceKind;
   source_ref: string;
   source_label: string;
@@ -292,10 +307,16 @@ export type AlarmDraft = Omit<Alarm, 'id' | 'device_name' | 'last_run_at' | 'las
 /** 只挑闹钟本身的设置：列表里带回的音箱名、下次响铃、运行状态等不能原样提交，服务端会拒收多余字段。 */
 export function alarmDraft(a: AlarmDraft): AlarmDraft {
   return {
-    name: a.name, enabled: a.enabled, device_id: a.device_id, hour: a.hour, minute: a.minute,
-    repeat_kind: a.repeat_kind, weekdays_mask: a.weekdays_mask, source_kind: a.source_kind,
-    source_ref: a.source_ref, source_label: a.source_label, shuffle: a.shuffle, end_mode: a.end_mode,
-    end_value: a.end_value, volume: a.volume, restore_volume: a.restore_volume,
+    name: a.name, enabled: a.enabled, device_id: a.device_id, device_ids: a.device_ids,
+    hour: a.hour, minute: a.minute,
+    repeat_kind: a.repeat_kind, weekdays_mask: a.weekdays_mask,
+    month_day: a.month_day, month_days: a.month_days, month_last: a.month_last,
+    interval: a.interval, skip_holiday: a.skip_holiday, skip_weekend: a.skip_weekend,
+    max_runs: a.max_runs, runs: a.runs, nth: a.nth, nth_weekday: a.nth_weekday,
+    lunar_month: a.lunar_month, lunar_day: a.lunar_day, lunar_leap: a.lunar_leap,
+    source_kind: a.source_kind, source_ref: a.source_ref, source_label: a.source_label,
+    shuffle: a.shuffle, end_mode: a.end_mode, end_value: a.end_value,
+    volume: a.volume, restore_volume: a.restore_volume,
     conflict_mode: a.conflict_mode, fallback_tone: a.fallback_tone,
   };
 }
@@ -690,7 +711,7 @@ export interface RunStep {
 }
 
 export interface Guide { verbs: string[]; polite: string[]; tails: string[]; not_music: string[]; controls: Record<string, string[]>; yes: Example[]; no: Example[] }
-export interface Example { say: string; then: string; kind: string }
+export interface Example { say: string; then: string; kind: string; tag?: string }
 export type Reading = Intent & { verb?: string; word?: string; why: 'song' | 'artist' | 'random' | 'control' | 'version' | 'favorite' | 'list' | 'no_verb' | 'not_music' | 'empty' };
 
 export interface TakeoverRun {
@@ -1040,7 +1061,7 @@ export const api = {
   setNativeNote: (id: number, native_note: NativeNote) => request<Command>('PATCH', `/api/commands/${id}`, { native_note }),
   takeoverRuns: (limit = 10) => request<{ runs: TakeoverRun[]; stream_ready: boolean }>('GET', `/api/takeover/runs?limit=${limit}`),
   takeoverTest: (id: string, source: 'tone' | 'library') => request<TakeoverRun>('POST', `/api/devices/${encodeURIComponent(id)}/takeover-test`, { source }),
-  library: () => request<{ library: LibraryStatus; every_minutes: number; sources: SourceHealth[]; quality?: Quality; folder?: MusicFolder; use?: LibrarySources; fill?: FillStatus; ffmpeg?: boolean; server_mp3?: boolean; cast_mp3?: boolean }>('GET', '/api/library'),
+  library: () => request<{ library: LibraryStatus; every_minutes: number; sources: SourceHealth[]; quality?: Quality; folder?: MusicFolder; use?: LibrarySources; fill?: FillStatus; ffmpeg?: boolean; server_mp3?: boolean; cast_mp3?: boolean; lx_first?: boolean }>('GET', '/api/library'),
   setLibrarySource: (which: 'feiniu' | 'folder', on: boolean) => request<{ sources: LibrarySources }>('PUT', '/api/library/sources', { [which]: on }),
   setLibraryOrder: (order: (LibraryKind | 'files')[]) => request<{ sources: LibrarySources }>('PUT', '/api/library/sources', { order }),
   setLibraryServer: (kind: LibraryKind, on: boolean) => request<{ sources: LibrarySources }>('PUT', '/api/library/sources', { server: { kind, on } }),
@@ -1127,7 +1148,12 @@ export const api = {
   neteaseStart: () => request<{ url: string }>('POST', '/api/sources/netease/qr'),
   neteaseQR: () => request<NeteaseQR>('GET', '/api/sources/netease/qr'),
   neteaseCancel: () => request<void>('DELETE', '/api/sources/netease/qr'),
+  neteaseSendSMS: (phone: string, countrycode = '86') =>
+    request<void>('POST', '/api/sources/netease/sms', { phone, countrycode }),
+  neteasePhoneLogin: (body: { phone: string; countrycode?: string; code?: string; password?: string }) =>
+    request<NeteaseAccount>('POST', '/api/sources/netease/login', body),
   setQuality: (quality: Quality) => request<{ quality: Quality }>('PUT', '/api/sources/quality', { quality }),
+  setLxFirst: (on: boolean) => request<{ lx_first: boolean }>('PUT', '/api/sources/lx-first', { on }),
   setCastMP3: (mp3: boolean) => request<{ cast_mp3: boolean }>('PUT', '/api/library/cast', { mp3 }),
   sources: () => request<{ sources: SourceHealth[] }>('GET', '/api/sources'),
   setSource: (name: string, enabled: boolean) => { sources.turn++; return request<{ sources: SourceHealth[] }>('PATCH', `/api/sources/${name}`, { enabled }).finally(() => { sources.turn++; }); },
@@ -1208,7 +1234,7 @@ export const api = {
   createAlarm: (a: AlarmDraft) => request<Alarm>('POST', '/api/alarms', alarmDraft(a)),
   updateAlarm: (id: number, a: AlarmDraft) => request<Alarm>('PUT', `/api/alarms/${id}`, alarmDraft(a)),
   deleteAlarm: (id: number) => request<{ ok: boolean }>('DELETE', `/api/alarms/${id}`),
-  previewAlarm: (p: { hour: number; minute: number; repeat_kind: AlarmRepeat; weekdays_mask: number }) =>
+  previewAlarm: (p: { hour: number; minute: number; repeat_kind: AlarmRepeat; weekdays_mask: number; month_day: number; month_days: number[]; month_last: boolean; nth: number; nth_weekday: number; lunar_month: number; lunar_day: number; lunar_leap: boolean; interval: number; skip_holiday: boolean; skip_weekend: boolean }) =>
     request<{ items: AlarmPreviewItem[]; warning?: string }>('POST', '/api/alarms/preview', p),
   prepareAlarm: (p: { source_kind: AlarmSourceKind; source_ref: string }) =>
     request<{ ok: boolean; state: string; detail: string }>('POST', '/api/alarms/prepare', p),
