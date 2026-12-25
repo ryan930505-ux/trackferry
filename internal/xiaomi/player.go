@@ -184,18 +184,46 @@ func (c *Client) ubus(ctx context.Context, s Session, deviceID, path, method str
 	return out.Data, nil
 }
 
+// playStatusParams 组装状态查询参数。社区实现（MiService/xiaomusic）一直带 media=app_ios；
+// 不带时部分固件只回 status/volume/loop_type，会丢掉 play_song_detail 与进度。
+func playStatusParams(media string) map[string]any {
+	switch media {
+	case "empty":
+		return map[string]any{}
+	case "common":
+		return map[string]any{"media": "common"}
+	default:
+		return map[string]any{"media": "app_ios"}
+	}
+}
+
+// playStatusRawWithMedia 用指定 media 取值读取原始播放状态。
+func (c *Client) playStatusRawWithMedia(ctx context.Context, s Session, deviceID, media string) (json.RawMessage, error) {
+	return c.ubus(ctx, s, deviceID, "mediaplayer", "player_get_play_status", playStatusParams(media))
+}
+
 // PlayStatus reads the speaker's player state.
 func (c *Client) PlayStatus(ctx context.Context, s Session, deviceID string) (PlayStatus, error) {
-	data, err := c.ubus(ctx, s, deviceID, "mediaplayer", "player_get_play_status", map[string]any{})
+	data, err := c.playStatusRawWithMedia(ctx, s, deviceID, "ios")
+	if err != nil && !errors.Is(err, ErrUnauthorized) {
+		// 个别老固件可能不接受 media 参数；回退到最早的空参数报文，避免状态轮询整体失效。
+		// 鉴权失败不重试，交给 Manager 续期后整体重放。
+		data, err = c.playStatusRawWithMedia(ctx, s, deviceID, "empty")
+	}
 	if err != nil {
 		return PlayStatus{}, err
 	}
 	return parsePlayStatus(data)
 }
 
-// PlayStatusRaw 返回 player_get_play_status 的原始 ubus 报文，供诊断接口核对音箱实际回传字段。
+// PlayStatusRaw 返回 app_ios 参数下的原始状态报文，供诊断接口核对字段。
 func (c *Client) PlayStatusRaw(ctx context.Context, s Session, deviceID string) (json.RawMessage, error) {
-	return c.ubus(ctx, s, deviceID, "mediaplayer", "player_get_play_status", map[string]any{})
+	return c.playStatusRawWithMedia(ctx, s, deviceID, "ios")
+}
+
+// PlayStatusRawMedia 返回指定参数变体的原始状态报文（诊断接口使用）。
+func (c *Client) PlayStatusRawMedia(ctx context.Context, s Session, deviceID, media string) (json.RawMessage, error) {
+	return c.playStatusRawWithMedia(ctx, s, deviceID, media)
 }
 
 func parsePlayStatus(data json.RawMessage) (PlayStatus, error) {
@@ -206,9 +234,11 @@ func parsePlayStatus(data json.RawMessage) (PlayStatus, error) {
 		return PlayStatus{}, errf(KindProtocol, "play status without info")
 	}
 	var info struct {
-		Status *int `json:"status"`
-		Volume *int `json:"volume"`
-		Detail *struct {
+		Status   *int   `json:"status"`
+		Volume   *int   `json:"volume"`
+		Position *int64 `json:"position"`
+		Duration int64  `json:"duration"`
+		Detail   *struct {
 			AudioID  json.Number `json:"audio_id"`
 			Position *int64      `json:"position"`
 			Duration int64       `json:"duration"`
@@ -223,12 +253,20 @@ func parsePlayStatus(data json.RawMessage) (PlayStatus, error) {
 	if info.Volume != nil {
 		p.Volume = *info.Volume
 	}
+	if info.Position != nil {
+		p.Position = *info.Position
+	}
+	if info.Duration > 0 {
+		p.Duration = info.Duration
+	}
 	if d := info.Detail; d != nil {
 		p.AudioID = d.AudioID.String()
 		if d.Position != nil {
 			p.Position = *d.Position
 		}
-		p.Duration = d.Duration
+		if d.Duration > 0 {
+			p.Duration = d.Duration
+		}
 	}
 	return p, nil
 }
@@ -344,10 +382,15 @@ func (m *Manager) PlayStatus(ctx context.Context, deviceID string) (PlayStatus, 
 // PlayerOp sends play / pause / stop.
 // PlayStatusRaw 是带会话续期的原始播放状态查询。
 func (m *Manager) PlayStatusRaw(ctx context.Context, deviceID string) (json.RawMessage, error) {
+	return m.PlayStatusRawMedia(ctx, deviceID, "ios")
+}
+
+// PlayStatusRawMedia 是带会话续期、可指定 media 变体的原始状态查询。
+func (m *Manager) PlayStatusRawMedia(ctx context.Context, deviceID, media string) (json.RawMessage, error) {
 	var raw json.RawMessage
 	err := m.withSession(ctx, func(s Session) error {
 		var e error
-		raw, e = m.client.PlayStatusRaw(ctx, s, deviceID)
+		raw, e = m.client.PlayStatusRawMedia(ctx, s, deviceID, media)
 		return e
 	})
 	return raw, err

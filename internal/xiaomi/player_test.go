@@ -72,6 +72,13 @@ func TestPlayerCallsRelayThroughUbus(t *testing.T) {
 			t.Fatalf("methods %v", methods)
 		}
 	}
+	var statusMessage map[string]any
+	if err := json.Unmarshal([]byte(f.ubusCalls[0].Get("message")), &statusMessage); err != nil {
+		t.Fatal(err)
+	}
+	if statusMessage["media"] != "app_ios" {
+		t.Fatalf("status message = %s", f.ubusCalls[0].Get("message"))
+	}
 	var music struct {
 		Start string `json:"startaudioid"`
 		Music string `json:"music"`
@@ -103,6 +110,12 @@ func TestParsePlayStatusRejectsMissingState(t *testing.T) {
 	p, err := parsePlayStatus(json.RawMessage(`{"code":0,"info":"{\"status\":0}"}`))
 	if err != nil || p.Volume != -1 || p.Position != -1 || p.Playing() {
 		t.Fatalf("%+v %v", p, err)
+	}
+
+	// app_ios 在部分固件上把进度/时长放在 info 顶层，而不是 play_song_detail。
+	top, err := parsePlayStatus(json.RawMessage(`{"code":0,"info":"{\"status\":1,\"position\":1234,\"duration\":239000}"}`))
+	if err != nil || top.Position != 1234 || top.Duration != 239000 {
+		t.Fatalf("top-level status = %+v, err=%v", top, err)
 	}
 }
 
