@@ -140,3 +140,26 @@ func (s *Server) neteaseSignIn(w http.ResponseWriter, r *http.Request) {
 	s.Log.Info("网易云　已登录")
 	writeJSON(w, http.StatusOK, s.Netease.Account())
 }
+
+const neteasePreferVIPSetting = "netease.prefer_vip"
+
+func (s *Server) neteasePrefer(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		PreferVIP bool `json:"prefer_vip"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	v := "off"
+	if body.PreferVIP {
+		v = "on"
+	}
+	if s.Store != nil {
+		if err := s.Store.SetSetting(r.Context(), neteasePreferVIPSetting, v); err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", err.Error())
+			return
+		}
+	}
+	s.Netease.SetPreferVIP(body.PreferVIP)
+	writeJSON(w, http.StatusOK, s.Netease.Account())
+}

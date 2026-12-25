@@ -218,6 +218,29 @@ func (s *Service) Stop(ctx context.Context, id int64) bool {
 	return true
 }
 
+// Forget 放开一台已删除的音箱；to 不为空时是它重新绑定后的新编号。
+// 正在响的停掉，旧编号已经连不上；延后中的跟到新编号，到点照常响。
+func (s *Service) Forget(ctx context.Context, dev, to string) {
+	var stop []int64
+	s.mu.Lock()
+	for id, run := range s.active {
+		if run.state.DeviceID != dev {
+			continue
+		}
+		if to != "" && run.state.Status == "snoozed" {
+			run.state.DeviceID = to
+			s.byDev[to] = id
+		} else {
+			stop = append(stop, id)
+		}
+	}
+	delete(s.byDev, dev)
+	s.mu.Unlock()
+	for _, id := range stop {
+		s.Stop(ctx, id)
+	}
+}
+
 // Snooze 停止当前响铃并在 5 分钟后再次响铃。
 func (s *Service) Snooze(ctx context.Context, id int64, delay time.Duration) error {
 	if delay <= 0 {

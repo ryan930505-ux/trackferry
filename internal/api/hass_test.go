@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"trackferry/internal/feiniu"
+	"trackferry/internal/fill"
 	"trackferry/internal/home"
 	"trackferry/internal/library"
 	"trackferry/internal/lists"
@@ -78,6 +80,47 @@ func speakerOf(t *testing.T, h http.Handler, key, id string) home.Speaker {
 	}
 	t.Fatal("no speaker", id)
 	return home.Speaker{}
+}
+
+func TestHomeAssistantLyrics(t *testing.T) {
+	s, _, _, admin, key := haServer(t)
+	s.Feiniu = &feiniu.Manager{} // 注册 HA 歌词路由，测试只读本地曲库。
+	h := s.Handler()
+	s.Fill = fill.New(s.Library, s.Store, nil, s.Log)
+	if err := s.Store.LyricsTried(t.Context(), 1, "[0:1,00]在线补齐", "netease"); err != nil {
+		t.Fatal(err)
+	}
+	const path = "/api/library/tracks/1/lyrics"
+	if code, v := ask(t, h, "PUT", path, admin, []byte(`{"offset_ms":500}`)); code != http.StatusOK {
+		t.Fatal(code, v)
+	}
+	check := func(want string) {
+		t.Helper()
+		code, v := ask(t, h, "GET", "/api/ha/lyrics/1", key, nil)
+		lines, _ := v["lines"].([]any)
+		if code != http.StatusOK || v["track_id"] != float64(1) || v["offset_ms"] != float64(500) || v["synced"] != true || len(lines) != 1 {
+			t.Errorf("%s: %d %v", want, code, v)
+			return
+		}
+		if line := lines[0].(map[string]any); line["text"] != want || line["t"] != float64(1000) {
+			t.Errorf("want %s at 1000 ms, got %v", want, line)
+		}
+	}
+	check("在线补齐")
+	track, _ := s.Library.Track(1)
+	lrc := strings.TrimSuffix(s.Library.File(track.Path), ".wav") + ".lrc"
+	if err := os.WriteFile(lrc, []byte("[1000,500]内置歌词(1000,500)"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check("内置歌词")
+	choice := []byte(`{"mode":"online","source":"netease","lyrics":"[0:1,25]手选歌词\n[offset:+250]"}`)
+	if code, v := ask(t, h, "PUT", path+"/choice", admin, choice); code != http.StatusOK || v["lyrics"] != "[00:01.000]手选歌词" || v["offset_ms"] != float64(500) {
+		t.Fatal(code, v)
+	}
+	check("手选歌词")
+	if kept, ok := s.loadLyricChoice(t.Context(), 1); !ok || kept.Lyrics != "[0:1,25]手选歌词\n[offset:+250]" {
+		t.Errorf("读歌词不应改写手选原文 %q", kept.Lyrics)
+	}
 }
 
 func TestHomeAssistantBrowsesAndPlays(t *testing.T) {

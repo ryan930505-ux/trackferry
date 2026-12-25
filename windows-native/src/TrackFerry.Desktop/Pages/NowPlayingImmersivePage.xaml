@@ -45,6 +45,7 @@
                     <StackPanel Orientation="Horizontal" Spacing="2">
                         <Button x:Name="ModeSplitBtn" Content="封面" Click="OnModeSplitClick" MinWidth="64" ToolTipService.ToolTip="封面和歌词并排" />
                         <Button x:Name="ModePureLyricsBtn" Content="歌词" Click="OnModePureLyricsClick" MinWidth="64" ToolTipService.ToolTip="只看歌词，字更大" />
+                        <Button x:Name="ModeMvBtn" Content="MV" Click="OnModeMvClick" MinWidth="64" Visibility="Collapsed" AutomationProperties.Name="看 MV" ToolTipService.ToolTip="看这首歌的 MV" />
                     </StackPanel>
                 </Border>
                 <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="6">
@@ -144,10 +145,11 @@
                         </ListView.ItemTemplate>
                     </ListView>
 
-                    <!-- 右下角极轻歌词微调（-0.5s / +0.5s / 译 / A- / A+） -->
+                    <!-- 右下角极轻歌词微调（词源 / -0.5s / +0.5s / 译 / A- / A+） -->
                     <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right">
-                        <Button Style="{StaticResource TfIconButtonStyle}" Content="-0.5s" Click="OnLyricOffsetMinusClick" Padding="7,4" FontSize="11.5" Foreground="{ThemeResource TfInk2Brush}" ToolTipService.ToolTip="歌词提前 0.5 秒（支持 ±60 秒）" />
-                        <Button Style="{StaticResource TfIconButtonStyle}" Content="+0.5s" Click="OnLyricOffsetPlusClick" Padding="7,4" FontSize="11.5" Foreground="{ThemeResource TfInk2Brush}" ToolTipService.ToolTip="歌词延后 0.5 秒（支持 ±60 秒）" />
+                        <Button x:Name="LyricPickerBtn" Style="{StaticResource TfIconButtonStyle}" Content="词源" Click="OnOpenLyricsPickerClick" Padding="8,4" FontSize="12" Foreground="{ThemeResource TfInk2Brush}" ToolTipService.ToolTip="切换或重搜歌词来源" />
+                        <Button Style="{StaticResource TfIconButtonStyle}" Content="-0.5s" Click="OnLyricOffsetMinusClick" Padding="7,4" FontSize="11.5" Foreground="{ThemeResource TfInk2Brush}" ToolTipService.ToolTip="歌词延后 0.5 秒（支持 ±60 秒）" />
+                        <Button Style="{StaticResource TfIconButtonStyle}" Content="+0.5s" Click="OnLyricOffsetPlusClick" Padding="7,4" FontSize="11.5" Foreground="{ThemeResource TfInk2Brush}" ToolTipService.ToolTip="歌词提前 0.5 秒（支持 ±60 秒）" />
                         <Button Style="{StaticResource TfIconButtonStyle}" x:Name="LyricTransToggleBtn" Content="译" Click="OnToggleLyricTranslationClick" Padding="8,4" FontSize="12" Foreground="{ThemeResource TfInk2Brush}" ToolTipService.ToolTip="显示 / 隐藏双语翻译" />
                         <Button Style="{StaticResource TfIconButtonStyle}" Content="A-" Click="OnDecreaseLyricFontClick" Padding="8,4" FontSize="12" Foreground="{ThemeResource TfInk2Brush}" ToolTipService.ToolTip="减小歌词字号" />
                         <Button Style="{StaticResource TfIconButtonStyle}" Content="A+" Click="OnIncreaseLyricFontClick" Padding="8,4" FontSize="12" Foreground="{ThemeResource TfInk2Brush}" ToolTipService.ToolTip="增大歌词字号" />
@@ -303,5 +305,7 @@
                 </Grid>
             </Border>
         </Grid>
+        <!-- 看 MV 时盖在最上面，其余几层都收起 -->
+        <controls:MvView x:Name="MvLayer" Visibility="Collapsed" />
     </Grid>
 </Page>

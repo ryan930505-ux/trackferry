@@ -189,6 +189,8 @@ pub struct PingCapabilities {
     pub library_sync: bool,
     #[serde(default)]
     pub handoff: bool,
+    #[serde(default)]
+    pub folders: bool,
 }
 
 /// `/api/client/v1/ping` 返回信息。
@@ -446,6 +448,115 @@ pub struct Track {
     pub size: u64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub media_version: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source_kind: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub folder_rel: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alt_folders: Vec<TrackFolderRef>,
+}
+
+/// 面向客户端的脱敏曲目逻辑路径（不含宿主机绝对路径）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct TrackFolderRef {
+    #[serde(default)]
+    pub source_kind: String,
+    #[serde(default)]
+    pub folder_rel: String,
+}
+
+/// 目录树节点摘要（与 Go 后端 `library.FolderNode` 字段一一对应）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct FolderNode {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub parent_id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source_name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub rel_path: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cover: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub preview_covers: Vec<String>,
+    #[serde(default)]
+    pub direct_tracks: usize,
+    #[serde(default)]
+    pub total_tracks: usize,
+    #[serde(default)]
+    pub child_count: usize,
+    #[serde(default)]
+    pub added_ms: i64,
+    #[serde(default)]
+    pub random_excluded: bool,
+    #[serde(default)]
+    pub inherited_excluded: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct FolderBreadcrumb {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct FolderTreeView {
+    /// 文件夹视图开关；离线镜像只在服务端开着时同步过来，所以总是开着。
+    #[serde(default = "folder_view_enabled")]
+    pub enabled: bool,
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub root_id: String,
+    #[serde(default)]
+    pub multi_source: bool,
+    #[serde(default)]
+    pub nodes: Vec<FolderNode>,
+    /// 没给出文件路径的曲库来源；离线时无从得知，留空。
+    #[serde(default)]
+    pub missing_sources: Vec<String>,
+}
+
+fn folder_view_enabled() -> bool {
+    true
+}
+
+/// 文件夹的播放规则，和服务端 `listening` 同形。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct FolderListening {
+    #[serde(default)]
+    pub ordered: bool,
+    #[serde(default)]
+    pub remember: bool,
+    #[serde(default)]
+    pub by_title: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FolderDetailView {
+    pub folder: FolderNode,
+    #[serde(default)]
+    pub breadcrumbs: Vec<FolderBreadcrumb>,
+    #[serde(default)]
+    pub children: Vec<FolderNode>,
+    #[serde(default)]
+    pub tracks: Vec<Track>,
+    // 以下和服务端详情同形。规则、随机排除和断点都存在服务端：离线时按默认值给出，
+    // 客户端照常解析，不会因为缺字段把页面当成出错。
+    #[serde(default)]
+    pub list_id: String,
+    #[serde(default)]
+    pub playback_id: String,
+    #[serde(default)]
+    pub listening: FolderListening,
+    #[serde(default)]
+    pub random_excluded: bool,
+    #[serde(default)]
+    pub inherited_random_excluded_from: Option<FolderBreadcrumb>,
+    #[serde(default)]
+    pub resume: Option<serde_json::Value>,
 }
 
 impl Track {

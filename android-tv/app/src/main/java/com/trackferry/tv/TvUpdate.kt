@@ -91,16 +91,24 @@ internal object TvUpdate {
 
     /** Has the server get the release ready, fetches it and hands it to Android. */
     suspend fun install(context: Context, nas: NasConnection) {
+        if (busy()) return
         val app = context.applicationContext
-        var version = ""
+        val hint = when (val s = state.value) {
+            is Step.Available -> s.version
+            is Step.Failed -> s.version
+            else -> ""
+        }
+        var version = hint
+        // 点击后立即进入准备态，消除等待服务器响应期间的空白卡顿感。
+        state.value = Step.Preparing(version, 0, 0)
         try {
             // 1. The server fetches and checks the release; ask until it says it is ready.
             var status = withContext(Dispatchers.IO) { nas.prepareApp(abi) }
-            version = status.version
+            if (status.version.isNotBlank()) version = status.version
             var quiet = 0
             while (status.phase != "ready") {
                 if (status.phase == "failed") throw IOException(status.error.ifBlank { "服务器没能取到新版" })
-                state.value = Step.Preparing(status.version, status.done, status.total)
+                state.value = Step.Preparing(status.version.ifBlank { version }, status.done, status.total)
                 delay(1_200)
                 status = try { withContext(Dispatchers.IO) { nas.appStatus(abi) } }
                 catch (e: CancellationException) { throw e }
@@ -108,7 +116,7 @@ internal object TvUpdate {
                 // An empty phase means the server forgot the job (it restarted): ask it again.
                 if (status.phase.isEmpty()) status = withContext(Dispatchers.IO) { nas.prepareApp(abi) }
             }
-            version = status.version
+            if (status.version.isNotBlank()) version = status.version
             if (!newer(version, installed(app))) { state.value = Step.Current(version); return }
             // 2. Fetch it from the server, checking the sum, a few times if the network drops.
             val dir = File(app.cacheDir, "update").apply { mkdirs() }

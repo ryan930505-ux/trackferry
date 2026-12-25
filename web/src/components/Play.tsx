@@ -64,7 +64,11 @@ export function usePlayOn(devices: Device[]) {
       ? startFerry({ to: output, title: playbackTitle(what), stage: `正在渡往 ${output}…` })
       : null;
     try {
-      if (ordered) await inOrder(target);
+      if (ordered && 'collection' in what && what.collection.source === 'folder') {
+        what = { collection: { ...what.collection, from_start: true } };
+      } else if (ordered) {
+        await inOrder(target);
+      }
       const res = await playOn(target, what);
       if (res && ferry) ferry.done(tv ? `${output} 已确认播放` : `已送往 ${output}${tookNote()}`);
       else ferry?.fail();
@@ -81,7 +85,11 @@ export function usePlayOn(devices: Device[]) {
   return { target, output, busy, toast, go };
 }
 
-const triangle = <svg viewBox="0 0 12 14" width="11" height="13" aria-hidden="true"><path d="M1 1l10 6-10 6z" fill="currentColor" /></svg>;
+export const playGlyph = (
+  <svg className="play-glyph" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+    <path d="M8.1 6.72c0-1.26 1.38-2.04 2.46-1.38l8.66 5.28c1.04.63 1.04 2.13 0 2.76l-8.66 5.28c-1.08.66-2.46-.12-2.46-1.38V6.72z" fill="currentColor" />
+  </svg>
+);
 
 /** ordered: a list with an order of its own; while the output shuffles, a second button plays it
  *  in that order (and leaves the output so). */
@@ -89,15 +97,15 @@ export function Play({ what, title, devices, label, ordered }: { what: Playback;
   const { target, output, busy, toast, go } = usePlayOn(devices);
   return <span className={`play ${label ? 'play-label' : ''}`}>
     <button type="button" className={label ? 'btn btn-small' : 'play-btn'} disabled={busy} aria-label={`播放${title}，${output}`} title={`播放到${output}`} onClick={() => go(what)}>
-      {busy ? <span className="spinner spinner-tiny" /> : triangle}
+      {busy ? <span className="spinner spinner-tiny" /> : playGlyph}
       {label}
     </button>
-    {label && ordered && <InOrder target={target} output={output} busy={busy} onPlay={() => go(what, true)} text={ordered} />}
+    {label && ordered && <InOrder folder={'collection' in what && what.collection.source === 'folder'} target={target} output={output} busy={busy} onPlay={() => go(what, true)} text={ordered} />}
     {toast}
   </span>;
 }
 
-function InOrder({ target, output, busy, onPlay, text }: { target: string; output: string; busy: boolean; onPlay: () => void; text: string }) {
-  if (useOutputMode(target) !== 'shuffle') return null;
-  return <button type="button" className="btn btn-small btn-quiet" disabled={busy} title={`${output}现在是随机放；点这里改成按顺序，从头放`} onClick={onPlay}>{text}</button>;
+function InOrder({ target, output, busy, onPlay, text, folder }: { folder: boolean; target: string; output: string; busy: boolean; onPlay: () => void; text: string }) {
+  if (useOutputMode(target) !== 'shuffle' && !folder) return null;
+  return <button type="button" className="btn btn-small btn-quiet" disabled={busy} title={`在${output}按顺序从头放`} onClick={onPlay}>{text}</button>;
 }

@@ -39,6 +39,9 @@ func (s *Server) acquireSettingsSave(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.Acquire.Overview(r.Context()))
 }
 
+// 转存的标题、专辑和平台标识可能很长。限制仅适用于批量转存，其他接口仍使用默认上限。
+const maxAcquireBytes = 512 << 10
+
 func (s *Server) acquireEnqueue(w http.ResponseWriter, r *http.Request) {
 	if s.Acquire == nil {
 		writeError(w, http.StatusNotFound, "no_acquire", "转存服务未启用")
@@ -50,7 +53,7 @@ func (s *Server) acquireEnqueue(w http.ResponseWriter, r *http.Request) {
 		Favorites []string          `json:"favorites"`
 		Playlists []string          `json:"playlists"`
 	}
-	if !readJSON(w, r, &req) {
+	if !readJSONLimit(w, r, &req, maxAcquireBytes) {
 		return
 	}
 	if len(req.Songs) == 0 || len(req.Songs) > 200 {

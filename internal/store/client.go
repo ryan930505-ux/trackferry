@@ -528,12 +528,17 @@ func recordLibraryChangeTx(ctx context.Context, tx *sql.Tx, entityType, entityID
 
 // LibraryChangesSince 读取版本号大于 since 的增量变更，最多返回 limit 条。
 func (s *Store) LibraryChangesSince(ctx context.Context, since int64, limit int) ([]LibraryChange, error) {
+	return s.LibraryChangesThrough(ctx, since, 1<<63-1, limit)
+}
+
+// LibraryChangesThrough never consumes changes newer than the published index.
+func (s *Store) LibraryChangesThrough(ctx context.Context, since, through int64, limit int) ([]LibraryChange, error) {
 	if limit <= 0 {
 		limit = 500
 	}
 	rows, err := s.rd.QueryContext(ctx, `
 		SELECT version, entity_type, entity_id, action, changed_at
-		FROM library_changes WHERE version > ? ORDER BY version ASC LIMIT ?`, since, limit)
+		FROM library_changes WHERE version > ? AND version <= ? ORDER BY version ASC LIMIT ?`, since, through, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -571,7 +576,7 @@ func (s *Store) PruneLibraryChanges(ctx context.Context, keep int) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM library_changes WHERE version <= ?`, cutoff.Int64); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+	if _, err := tx.ExecContext(ctx, `INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE CAST(settings.value AS INTEGER) < CAST(excluded.value AS INTEGER)`,
 		settingMinSyncVersion, strconv.FormatInt(cutoff.Int64, 10)); err != nil {
 		return err
 	}

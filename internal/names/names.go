@@ -120,7 +120,7 @@ func ArtistMatch(credit, want string) bool {
 
 // Other versions of a song people do not mean unless they say so.
 var versions = []string{"伴奏", "instrumental", "纯音乐", "karaoke", "卡拉ok", "消音", "铃声", "片段", "demo", "dj", "remix", "混音",
-	"cover", "翻唱", "翻自", "原唱", "live", "现场", "演唱会", "钢琴", "piano", "加速", "慢速", "降调", "升调", "0.8x", "试听", "抖音", "童声", "合唱版", "女声", "男声", "吉他", "口琴", "8d"}
+	"cover", "翻唱", "翻自", "原唱", "live", "现场", "演唱会", "钢琴", "piano", "加速", "慢速", "降调", "升调", "0.8x", "试听", "抖音", "童声", "合唱版", "女声", "男声", "吉他", "口琴", "8d", "3d", "环绕音"}
 
 // VersionPenalty counts version words in text that the request does not mention.
 func VersionPenalty(text, request string) int {

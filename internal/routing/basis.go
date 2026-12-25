@@ -48,6 +48,12 @@ func Heard(query string, in intent.Intent) string {
 				what = "专辑“" + strings.TrimSpace(in.Artist+" "+in.Title) + "”"
 			}
 		}
+		if in.Control == intent.ListFolder {
+			what = "这首歌所在的文件夹（连子文件夹）"
+			if in.Title != "" {
+				what = "文件夹“" + in.Title + "”（连子文件夹）"
+			}
+		}
 		if in.Control == intent.ListPlaylist {
 			what = "歌单"
 			if in.Title != "" {

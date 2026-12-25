@@ -182,3 +182,15 @@
   .fund-dock:last-of-type::after { right: 20px; }
   .fund-crew { margin: 18px -18px -16px; } .fund-toggle { padding: 0 18px; }
 }
+
+/* 进度还在路上：鱼先来回游着，数字、目标和名单先占好位置 */
+.fund-bone { display: block; width: 100%; height: 14px; border-radius: 7px; background: linear-gradient(100deg, rgb(var(--ink-rgb) / .07) 35%, rgb(var(--ink-rgb) / .17) 50%, rgb(var(--ink-rgb) / .07) 65%) 100% 0 / 280% 100%; animation: fund-bone 1.6s linear infinite; }
+@keyframes fund-bone { to { background-position: 0 0; } }
+.fund-bone-sum { width: 3.2em; height: .8em; border-radius: 12px; } .fund-bone-short { width: 58%; }
+.fund-goals li.fund-wait { display: grid; grid-template: auto / 1fr; align-content: center; gap: 12px; min-height: 96px; }
+.fund-wait-door { display: flex; align-items: center; gap: 22px; margin-top: 26px; padding: 20px 26px; border-radius: 16px; background: rgb(var(--ink-rgb) / .045); }
+.fund-wait-door > span { display: flex; padding-left: 10px; } .fund-wait-door .fund-bone-face { width: 44px; height: 44px; margin-left: -10px; border-radius: 50%; box-shadow: 0 0 0 2px var(--solid); }
+.fund-wait-door > div { flex: 1; display: grid; gap: 10px; min-width: 0; } .fund-wait-door b { font-size: 21px; } .fund-wait-door .fund-bone { max-width: 320px; }
+.fund[data-loading] .fund-swimmer { animation: fund-cruise 6s ease-in-out infinite; }
+@keyframes fund-cruise { 0%, 100% { left: 64px; } 50% { left: 92%; } }
+@media (prefers-reduced-motion: reduce) { .fund-bone, .fund[data-loading] .fund-swimmer { animation: none; } }

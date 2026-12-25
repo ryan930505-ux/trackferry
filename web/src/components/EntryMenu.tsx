@@ -3,15 +3,16 @@ import { api, type Device, type ListEntry, type OnlineSong, type Single } from '
 import { length, singer, singers } from '../copy';
 import { connected } from '../ear';
 import { useTarget } from '../outputs';
-import { onlineHere, trackHere } from '../here';
+import { onlineHere, trackHere, type New } from '../here';
 import type { Place } from '../nav';
 import { playOn, type Playback } from '../playback';
 import { sourceDisplayName, sourceTooltip } from '../route';
 import { useServersSaid } from '../servers-said';
 import { localPlayer } from '../experience';
-import { acquireChanged, downloadIcon } from './Acquire';
+import { acquireChanged, downloadIcon, useAcquire } from './Acquire';
 import { AddToSheet } from './AddTo';
 import { Heart, listsChanged } from './Heart';
+import { MVMenu } from './MV';
 import { Sheet } from './Sheet';
 import { SourceIcon } from './SourceIcon';
 import { SpeakerChip } from './SpeakerChip';
@@ -26,13 +27,18 @@ export function entryOnline(e: ListEntry): OnlineSong | null {
   return e.state === 'online' && e.key ? { key: e.key, source: (e.source ?? 'kuwo') as OnlineSong['source'], origin: e.origin, title: e.title, artist: e.artist, album: e.album, duration_ms: e.duration_ms ?? 0, restricted: false, cover: e.cover } : null;
 }
 
+/** The entry as this device plays it. */
+export function entryHere(e: ListEntry): New | undefined {
+  const o = entryOnline(e);
+  return e.track ? trackHere(e.track) : o ? onlineHere(o) : undefined;
+}
+
 /** The entry on its own, to put after the song that is on or at the end. */
 function alone(e: ListEntry): Playback | null {
-  if (e.track) return { single: { source: 'track', track_id: e.track.id }, song: trackHere(e.track) };
-  const o = entryOnline(e);
-  if (!o) return null;
-  const single: Single = { source: 'online', id: o.key, title: e.title, artist: e.artist };
-  return { single, song: onlineHere(o) };
+  const song = entryHere(e);
+  if (!song) return null;
+  const single: Single = e.track ? { source: 'track', track_id: e.track.id } : { source: 'online', id: song.key, title: e.title, artist: e.artist };
+  return { single, song };
 }
 
 /** What else can be done with a song of a list: play the list from it, put it next or last, keep it. */
@@ -42,6 +48,7 @@ export function EntryMenu({ e, from, devices, navigate, list }: { e: ListEntry; 
   const said = useServersSaid();
   const [open, setOpen] = useState(false);
   const [adding, setAdding] = useState(false);
+  const { overview: acq } = useAcquire(open && !localPlayer() && !e.track);
   const [target, setTarget] = useTarget(devices);
   const [toast, say] = useToast();
   const tvs = useTVOutputs();
@@ -99,7 +106,8 @@ export function EntryMenu({ e, from, devices, navigate, list }: { e: ListEntry; 
           <div className="picks plain">
             {one && <button type="button" onClick={() => send('last')}><i>{icon('M4 6h16M4 11h16M4 16h6M17 14v7M13.5 17.5h7')}</i><span><b>放到队尾</b></span></button>}
             {song && <button type="button" onClick={() => { setOpen(false); setAdding(true); }}><i>{icon('M4 7h14M4 12h9M4 17h8M18 12v8M14 16h8')}</i><span><b>加入歌单</b></span></button>}
-            {!localPlayer() && !e.track && <button type="button" onClick={() => void download()}><i>{downloadIcon}</i><span><b>转存到曲库</b><small>经{said}转存进曲库</small></span></button>}
+            {e.track && <MVMenu song={e.track} close={() => setOpen(false)} />}
+            {!localPlayer() && !e.track && acq?.status.ready && <button type="button" onClick={() => void download()}><i>{downloadIcon}</i><span><b>转存到曲库</b><small>经{said}转存进曲库</small></span></button>}
             {e.track?.album_id && <button type="button" onClick={() => { setOpen(false); navigate({ page: 'library', kind: 'album', id: e.track!.album_id! }); }}><i>{icon('M12 3.5a8.5 8.5 0 1 1 0 17 8.5 8.5 0 0 1 0-17zM12 9.6a2.4 2.4 0 1 1 0 4.8 2.4 2.4 0 0 1 0-4.8z')}</i><span><b>看专辑</b><small>{e.track.album}</small></span></button>}
             {e.track && singers(e.artist).map((a) => <button key={a} type="button" onClick={() => { setOpen(false); navigate({ page: 'library', kind: 'artist', id: a }); }}><i>{icon('M12 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM4.5 20c1-4.4 4-6 7.5-6s6.5 1.6 7.5 6')}</i><span><b>看歌手</b><small>{a}</small></span></button>)}
             {list && <button type="button" className="pick-danger" onClick={drop}><i>{icon('M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13M10 11v5.5M14 11v5.5')}</i><span><b>从这个歌单移除</b><small>{list.name}</small></span></button>}

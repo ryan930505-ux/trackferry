@@ -162,14 +162,17 @@ class TrackFerryPlaybackService : MediaLibraryService() {
         }
 
         override fun play() {
+            app.mv.onPress(true)
             app.playbackController.playFromSession()
         }
 
         override fun pause() {
+            app.mv.onPress(false)
             app.playbackController.pauseFromSession()
         }
 
         override fun setPlayWhenReady(playWhenReady: Boolean) {
+            app.mv.onPress(playWhenReady)
             if (playWhenReady) {
                 app.playbackController.playFromSession()
             } else {
@@ -274,6 +277,13 @@ class TrackFerryPlaybackService : MediaLibraryService() {
     private class LibraryCallback(
         private val app: TrackFerryApp,
     ) : MediaLibrarySession.Callback {
+
+        /** 正在看 MV 时耳机键归 MV，免得按一下把停着的歌点响。 */
+        override fun onMediaButtonEvent(session: MediaSession, controllerInfo: MediaSession.ControllerInfo, intent: android.content.Intent): Boolean {
+            @Suppress("DEPRECATION")
+            val key = intent.getParcelableExtra<android.view.KeyEvent>(android.content.Intent.EXTRA_KEY_EVENT) ?: return false
+            return app.mv.takeKey(key.keyCode, key.action == android.view.KeyEvent.ACTION_DOWN && key.repeatCount == 0)
+        }
 
         override fun onGetLibraryRoot(
             session: MediaLibrarySession,

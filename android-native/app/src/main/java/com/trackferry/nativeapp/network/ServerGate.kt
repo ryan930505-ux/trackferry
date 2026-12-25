@@ -10,7 +10,7 @@ import okhttp3.Response
  * 全部 HTTP 客户端共用的一道闸：
  * - 公网明文 HTTP 也放行（很多人没条件配 HTTPS），由连接页给出没加密的提醒；
  * - 设备令牌等同管理权限，只发给自己的服务端，绝不带给第三方图床或音源；
- * - 曲目里的音频和封面地址是同步时写下的，内外网切换后改走当前可用的地址；
+ * - 曲目里的音频、封面和正在看的 MV 地址是先前写下的，内外网切换后改走当前可用的地址；
  * - 服务端明确拒绝当前令牌时通知应用回到登录页。
  */
 class ServerGate(
@@ -54,9 +54,9 @@ class ServerGate(
     }
 
     companion object {
-        private val homeRoute = Regex("""/api/(?:devices|commands|live|alarms|cast|tv|observer|takeover|xiaomi|acquire|sources|feiniu|listening|playing|logs|hooks|home|ai-mode|users|storage|config|intent|route|status|public-url|library/missing(?:\.csv)?|lists/playlist-writes|client/v1/(?:live|outputs|handoff|update/server))(?:/|$)""")
+        private val homeRoute = Regex("""/api/(?:devices|commands|live|alarms|cast|tv|observer|takeover|xiaomi|acquire|sources|feiniu|listening|playing|logs|hooks|home|ai-mode|users|storage|config|intent|route|status|public-url|library/missing(?:\.csv)?|client/v1/(?:live|outputs|handoff|update/server))(?:/|$)""")
         internal fun homePath(path: String) = homeRoute.containsMatchIn(path)
-        private val MEDIA_PATHS = listOf("/api/client/v1/stream/", "/api/client/v1/cover/")
+        private val MEDIA_PATHS = listOf("/api/client/v1/stream/", "/api/client/v1/cover/", "/api/client/v1/mv/")
         private val LOCAL_SUFFIXES = listOf(".local", ".lan", ".home.arpa", ".localhost")
 
         private fun serverBases(cfg: ServerConfig): List<HttpUrl> =

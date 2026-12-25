@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { art } from '../src/stage/art.ts';
 import { singer } from '../src/copy.ts';
 import { lineAt, parseLRC, plainLyrics, restAt, spanOf } from '../src/lyrics.ts';
-import { seekPoint } from '../src/media-clock.ts';
+import { hasSeekableRange, seekPoint, withinReach } from '../src/media-clock.ts';
 
 test('没有封面的歌：同一首永远同一张，不同的歌不一样，歌名不会进到图里', () => {
   assert.equal(art('知我', 'download'), art('知我', 'download'));
@@ -28,11 +28,21 @@ test('LRC 全局偏移放在结尾也生效；同时间的翻译一起高亮', (
   assert.deepEqual([1099, 1100, 2349, 2350, 1200].map((time) => lineAt(lines, time)), [-1, 0, 0, 1, 0]);
 });
 
-test('定位只落在实际可定位范围内，包括中间断开的音频', () => {
+test('定位只落在实际可定位范围内，包括中间断开的音频，并过滤零宽区间', () => {
   const ranges = [{ from: 2000, to: 5000 }, { from: 9000, to: 12000 }];
+  assert.equal(hasSeekableRange(ranges), true);
   assert.deepEqual([0, 2750, 6000, 8500, 18000].map((time) => seekPoint(ranges, time)), [2000, 2750, 5000, 9000, 12000]);
+  assert.equal(hasSeekableRange([]), false);
+  assert.equal(hasSeekableRange([{ from: 0, to: 0 }]), false);
+  assert.equal(hasSeekableRange([{ from: 5000, to: 5000 }, { from: NaN, to: 10000 }]), false);
   assert.equal(seekPoint([], 5000), null);
+  assert.deepEqual([0, 3000, 12100, 13000].map((time) => withinReach(ranges, time)), [true, true, true, false]);
+  assert.equal(withinReach([{ from: 0, to: 0 }], 0), false);
+  assert.equal(seekPoint([{ from: 0, to: 0 }], 15000), null);
   assert.equal(seekPoint(ranges, NaN), null);
+  // 分块流在无 Content-Length 时浏览器可能给出 [0, Infinity]，仍应按可定位处理
+  assert.equal(hasSeekableRange([{ from: 0, to: Infinity }]), true);
+  assert.equal(seekPoint([{ from: 0, to: Infinity }], 12500), 12500);
 });
 
 test('an interlude is known from an empty timed line, never guessed', () => {

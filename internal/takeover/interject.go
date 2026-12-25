@@ -163,8 +163,48 @@ func (e *Engine) alone(ctx context.Context, dev, hardware string, d *device, x i
 	})
 	if runCtx.Err() != nil {
 		err = runEnded(runCtx)
+	} else {
+		e.settle(runCtx, dev, x.clip.AudioID)
 	}
 	return aired{res, err}
+}
+
+// settle makes sure a speaker that played a clip on its own is stopped afterwards: not still
+// going and not merely paused. Some firmware takes the pause after the stop, or goes on with
+// the address, by then silence: its light stays on, and a resume later plays nothing again.
+func (e *Engine) settle(ctx context.Context, dev, audioID string) {
+	ours := xiaomi.EffectiveAudioID(audioID)
+	for range 2 {
+		if e.sleep(ctx, e.timing.LookClose) != nil {
+			return
+		}
+		p, err := e.sp.PlayStatus(ctx, dev)
+		if err != nil || p.AudioID != ours || !p.Playing() && p.Status != xiaomi.PlayPaused {
+			return
+		}
+		if p.Playing() {
+			e.sp.PlayerOp(ctx, dev, "pause")
+		}
+		e.sp.PlayerOp(ctx, dev, "stop") // after the pause, so stopped is where it ends
+	}
+}
+
+// EndStray stops a speaker that came back for a clip once it was over, unless a run of ours has
+// it now or it reports playing something else. It tells whether it stopped it.
+func (e *Engine) EndStray(ctx context.Context, dev, audioID string) bool {
+	d := e.device(dev)
+	e.mu.Lock()
+	busy := d.cancel != nil
+	e.mu.Unlock()
+	if busy {
+		return false
+	}
+	if p, err := e.sp.PlayStatus(ctx, dev); err == nil && p.AudioID != "" && p.AudioID != xiaomi.EffectiveAudioID(audioID) {
+		return false
+	}
+	e.sp.PlayerOp(ctx, dev, "pause")
+	e.sp.PlayerOp(ctx, dev, "stop")
+	return true
 }
 
 // air has the speaker play a clip and stops it afterwards. ctx is the run's; replaced tells that a

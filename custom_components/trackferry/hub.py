@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-from collections import OrderedDict
 from datetime import datetime, timedelta
 import logging
 import re
@@ -18,7 +17,6 @@ from .client import AuthError, Event, SchemaError, TrackFerryClient, TrackFerryE
 from .const import CONF_EXCLUDED, CONF_LINKS, DOMAIN, RETRY_SECONDS
 
 _LOGGER = logging.getLogger(__name__)
-LYRICS_KEPT = 16
 
 
 def matching_entity(hass: HomeAssistant, speaker: dict[str, Any]) -> str | None:
@@ -46,7 +44,6 @@ class Hub:
         self._seq = -1
         self._offset = timedelta()
         self._problem: str | None = None
-        self._lyrics: OrderedDict[tuple, dict[str, Any]] = OrderedDict()
 
     @property
     def excluded(self) -> set[str]:
@@ -141,18 +138,10 @@ class Hub:
         path = speaker.get("lyrics")
         if not isinstance(path, str):
             return None
-        key = (path, speaker.get("play_id"))
-        if key in self._lyrics:
-            self._lyrics.move_to_end(key)
-            return self._lyrics[key]
         data = await self.client.lyrics(path)
         lines = [{"t": line["t"] if isinstance(line.get("t"), (int, float)) else None,
                   "text": str(line.get("text") or "")}
                  for line in data.get("lines") or [] if isinstance(line, dict)]
-        result = {"track_id": data.get("track_id"), "play_id": speaker.get("play_id"),
-                  "synced": bool(data.get("synced")) and all(line["t"] is not None for line in lines),
-                  "lines": lines}
-        self._lyrics[key] = result
-        while len(self._lyrics) > LYRICS_KEPT:
-            self._lyrics.popitem(last=False)
-        return result
+        return {"track_id": data.get("track_id"), "play_id": speaker.get("play_id"),
+                "synced": bool(data.get("synced")) and all(line["t"] is not None for line in lines),
+                "offset_ms": data.get("offset_ms", 0), "lines": lines}

@@ -10,6 +10,7 @@ mod client_policy;
 pub mod discovery;
 pub mod error;
 pub mod ffi;
+pub mod folders;
 #[cfg(any(target_os = "android", feature = "jni-test"))]
 pub mod jni_bridge;
 #[cfg(any(target_os = "android", feature = "jni-test"))]

@@ -3,8 +3,15 @@ import { Water, type Picture } from './water';
 import { art, coverURL, findCoverURL } from './art';
 import { bendGlass } from './bend';
 import fish from '../assets/brand/fish.webp';
+import { getBrandState, useBrand } from '../brand';
 
-export const fishPicture: Picture = { src: fish, fallback: fish, cutout: true };
+export function useBrandPicture(): Picture {
+  return brandPicture(useBrand().imageUrl);
+}
+export function brandPicture(url?: string): Picture {
+  const src = url || getBrandState().imageUrl || fish;
+  return { src, fallback: fish, cutout: true };
+}
 
 export function songPicture(s: { title?: string; artist?: string; cover?: string }, size: 600 | 1024 = 600): Picture {
   const fallback = art(s.title ?? '', s.artist);
@@ -25,7 +32,7 @@ export function Stage({ children }: { children: ReactNode }) {
   const [water, setWater] = useState<Water | null>(null);
   useEffect(() => {
     const w = new Water(cv.current!);
-    w.show(fishPicture);
+    w.show(brandPicture());
     w.place(null, innerHeight * 0.62);
     setWater(w);
     const unbend = bendGlass();

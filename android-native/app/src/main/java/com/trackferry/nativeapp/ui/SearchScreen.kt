@@ -70,6 +70,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -93,6 +94,7 @@ import com.trackferry.nativeapp.model.Artist
 import com.trackferry.nativeapp.model.LibrarySnapshot
 import com.trackferry.nativeapp.model.OutputTarget
 import com.trackferry.nativeapp.model.Track
+import com.trackferry.nativeapp.model.titleWithAlso
 import com.trackferry.nativeapp.stage.CoverArtwork
 
 @Composable
@@ -626,10 +628,9 @@ fun SearchScreen(
     }
 
     val fling = rememberIosFlingBehavior()
-    val bottomClearance = maxOf(
-        contentBottomClearance(hasNowBar = currentTrackId != null),
-        imeBottom() + DesignTokens.Layout.gutterDp,
-    )
+    // 键盘的高度由外层页面统一让出
+    val bottomClearance = contentBottomClearance(hasNowBar = currentTrackId != null)
+    val keyboard = LocalSoftwareKeyboardController.current
     val inputStyle = TextStyle(color = palette.inkBright, fontSize = DesignTokens.TypeSize.bodyLarge)
     val sectionTitleStyle = TextStyle(fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
 
@@ -713,6 +714,7 @@ fun SearchScreen(
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(
                                 onSearch = {
+                                    keyboard?.hide()
                                     recordHistory(query)
                                     onlineSubmitNonce++
                                 }
@@ -814,7 +816,7 @@ fun SearchScreen(
                                                 .clip(RoundedCornerShape(DesignTokens.Layout.gutterDp))
                                                 .background(palette.elevated.copy(alpha = 0.65f))
                                                 .border(0.6.dp, palette.lineSoft, RoundedCornerShape(DesignTokens.Layout.gutterDp))
-                                                .clickable { query = item }
+                                                .clickable { keyboard?.hide(); query = item }
                                                 .padding(horizontal = 14.dp, vertical = 7.dp),
                                         ) {
                                             Text(item, color = palette.ink, fontSize = DesignTokens.TypeSize.caption)
@@ -1453,7 +1455,7 @@ fun SearchScreen(
                                         Spacer(Modifier.width(12.dp))
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = track.title,
+                                                text = track.titleWithAlso,
                                                 color = if (isPlaying) palette.stone else palette.inkBright,
                                                 fontSize = DesignTokens.TypeSize.body,
                                                 fontWeight = if (isPlaying) FontWeight.SemiBold else FontWeight.Medium,
@@ -1502,6 +1504,7 @@ fun SearchScreen(
                                                 }
                                             }
                                         }
+                                        MvTag(track, Modifier.padding(horizontal = DesignTokens.Layout.spaceSmDp))
                                         // 对齐 Search.tsx:252：不可播（要会员/放不了）曲目隐藏右侧 ··· 菜单按钮
                                         if (!isUnavailable) {
                                             Box(

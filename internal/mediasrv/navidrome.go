@@ -152,7 +152,7 @@ func (n *Navidrome) row(s subsonic.Song) library.Row {
 	t := store.TrackRow{Path: n.prefix + s.ID, GUID: s.ID, Root: n.root(), Size: s.Size, Title: strings.TrimSpace(s.Title),
 		Artist: strings.TrimSpace(s.Artist), Album: strings.TrimSpace(s.Album), DurationMS: int64(s.Duration) * 1000, Format: f,
 		SampleRate: s.SamplingRate, Bits: s.BitDepth, Tagged: true, Favorite: s.Starred != "", AddedMS: added(s.Created),
-		TrackNo: max(s.Track, 0), DiscNo: max(s.DiscNumber, 0)}
+		TrackNo: max(s.Track, 0), DiscNo: max(s.DiscNumber, 0), FilePath: strings.TrimSpace(s.Path)}
 	if s.AlbumID != "" {
 		t.AlbumID = n.prefix + s.AlbumID
 	}
@@ -179,7 +179,7 @@ func (n *Navidrome) Open(ctx context.Context, guid, rng string) (*http.Response,
 	if err = n.done(err); err != nil {
 		return nil, err
 	}
-	return audio(resp)
+	return audio(resp, rng)
 }
 
 func (n *Navidrome) MP3(ctx context.Context, guid string, kbps, _ int, w io.Writer) (time.Duration, error) {
@@ -191,7 +191,7 @@ func (n *Navidrome) MP3(ctx context.Context, guid string, kbps, _ int, w io.Writ
 	if err = n.done(err); err != nil {
 		return 0, err
 	}
-	if resp, err = audio(resp); err != nil {
+	if resp, err = audio(resp, ""); err != nil {
 		return 0, err
 	}
 	defer resp.Body.Close()
@@ -221,7 +221,7 @@ func (n *Navidrome) Lyrics(ctx context.Context, guid string) (string, error) {
 	if err = n.done(err); err != nil {
 		return "", err
 	}
-	text, err := c.Lyrics(ctx, s)
+	text, err := c.PlaybackLyrics(ctx, s)
 	return text, n.done(err)
 }
 
@@ -295,6 +295,15 @@ func (n *Navidrome) PutInPlaylist(ctx context.Context, playlist, guid string, on
 	}
 	changed, err := c.PutInPlaylist(ctx, playlist, guid, on)
 	return changed, n.done(err)
+}
+
+func (n *Navidrome) AddToPlaylist(ctx context.Context, playlist string, guids []string) (int, error) {
+	c, err := n.client()
+	if err != nil {
+		return 0, err
+	}
+	added, err := c.AddToPlaylist(ctx, playlist, guids)
+	return added, n.done(err)
 }
 
 // TriggerScan 通知 Navidrome 立即扫描媒体目录。

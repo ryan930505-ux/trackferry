@@ -17,7 +17,7 @@ func TestListingJumpAndRemove(t *testing.T) {
 		t.Fatal(err)
 	}
 	songs := func() (out []int64) {
-		l, _ := d.Listing(ctx, "d1")
+		l, _ := d.Listing(ctx, "d1", 0, 60)
 		for _, s := range l.Songs {
 			out = append(out, s.ID)
 		}
@@ -58,7 +58,7 @@ func TestListingJumpAndRemove(t *testing.T) {
 	if err := d.RemoveCurrent(ctx, "d1"); err == nil || len(q.ids) != 1 {
 		t.Fatal("emptied the list", q.ids)
 	}
-	if _, ok := d.Listing(ctx, "d2"); ok {
+	if _, ok := d.Listing(ctx, "d2", 0, 60); ok {
 		t.Fatal("a list on a speaker that plays nothing")
 	}
 }
@@ -75,7 +75,7 @@ func TestWishesCanBePickedAndTakenBack(t *testing.T) {
 			t.Fatal(ok, err)
 		}
 	}
-	l, _ := d.Listing(ctx, "d1")
+	l, _ := d.Listing(ctx, "d1", 0, 60)
 	if len(l.Wishes) != 3 || l.Wishes[0].ID == l.Wishes[1].ID || l.Aside {
 		t.Fatalf("%+v", l)
 	}
@@ -88,7 +88,7 @@ func TestWishesCanBePickedAndTakenBack(t *testing.T) {
 	if err := d.Jump(ctx, "d1", Pick{Wish: l.Wishes[2].ID}); err != nil || !slices.Equal(took, []string{"丙"}) || !q.aside || q.pos != 0 || len(sp.started) != 1 {
 		t.Fatal(err, took, q.aside, q.pos)
 	}
-	if l, _ = d.Listing(ctx, "d1"); len(l.Wishes) != 1 || l.Wishes[0].Title != "乙" || !l.Aside {
+	if l, _ = d.Listing(ctx, "d1", 0, 60); len(l.Wishes) != 1 || l.Wishes[0].Title != "乙" || !l.Aside {
 		t.Fatalf("%+v", l)
 	}
 }

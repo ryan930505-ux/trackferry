@@ -9,12 +9,15 @@ while IFS= read -r -d '' f; do
   case "$f" in
     .env.example) ;;
     .private/* | data/* | */data/private/* | .env | .env.* | *.private.json | *.sqlite* | *.db) fail "$f 是私有数据，不能提交" ;;
+    *.jks | *.keystore | *.p12 | *.pem | *.key | *.crt | *.csr) fail "$f 是密钥或证书，放 .private/" ;;
+    dist/* | *.apk | *.exe | *.fpk | *.dmp | *.log | *.zip | *.tar.gz | *.tgz) fail "$f 是构建产物或日志，不进仓库" ;;
   esac
   size="$(git cat-file -s ":$f")"
   [ "$size" -le 3145728 ] || fail "$f 超过 3 MB"
   case "$f" in scripts/hooks/pre-commit) continue ;; esac
   if git show ":$f" | grep -aEq 'BEGIN [A-Z ]*PRIVATE KEY|(passToken|serviceToken|music-token)["'"'"']?[=:] *["'"'"']?[A-Za-z0-9+/_%-]{40,}'; then fail "$f 里像是有密钥或登录凭据"; fi
 done < <(git diff --cached --name-only --diff-filter=ACMR -z)
+scripts/check-private.sh --staged || bad=1
 
 git diff --cached --check >/dev/null || fail "有行尾空格或冲突标记：git diff --cached --check"
 go_files="$(git diff --cached --name-only --diff-filter=ACMR -- '*.go')"

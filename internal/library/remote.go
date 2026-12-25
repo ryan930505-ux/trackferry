@@ -71,6 +71,19 @@ func (f Feiniu) Playlists(ctx context.Context) ([]RemoteList, error) {
 	return out, err
 }
 
+// AddToPlaylist adds songs in order when the account can; see PlaylistAdder.
+func (f Feiniu) AddToPlaylist(ctx context.Context, playlist string, guids []string) (int, error) {
+	if adder, ok := f.FeiniuAPI.(PlaylistAdder); ok {
+		return adder.AddToPlaylist(ctx, playlist, guids)
+	}
+	for i, g := range guids {
+		if _, err := f.FeiniuAPI.PutInPlaylist(ctx, playlist, g, true); err != nil {
+			return i, err
+		}
+	}
+	return len(guids), nil
+}
+
 func (f Feiniu) CreatePlaylist(ctx context.Context, name string, cover []byte) (string, error) {
 	if creator, ok := f.FeiniuAPI.(PlaylistCreator); ok {
 		return creator.CreatePlaylist(ctx, name, cover)
@@ -182,6 +195,9 @@ func (l *Library) sync(ctx context.Context, id int64, rep *Report, srv Server) e
 			got++
 			l.seen++
 			t, why := s.Track, s.Skip
+			if t.FilePath == "" && s.FilePath != "" {
+				t.FilePath = strings.TrimSpace(s.FilePath)
+			}
 			if why != "" {
 				rep.Skipped++
 				if rep.SkippedBy == nil {
@@ -310,7 +326,7 @@ func remoteRow(s feiniu.Song) (store.TrackRow, string) {
 	t := store.TrackRow{Path: RemotePrefix + s.GUID, GUID: s.GUID, Root: libraryOf(s.Audio.Path), Size: s.Audio.Size, Title: title,
 		Artist: strings.Join(as, "/"), Cover: s.CoverID, DurationMS: int64(s.Duration), Format: format,
 		SampleRate: s.Audio.SampleRate, Bits: s.Audio.Bits, Tagged: strings.TrimSpace(s.Title) != "", Favorite: s.Favorite, AddedMS: s.Created * 1000,
-		TrackNo: max(s.TrackNo, 0), DiscNo: max(s.DiscNo, 0)}
+		TrackNo: max(s.TrackNo, 0), DiscNo: max(s.DiscNo, 0), FilePath: strings.TrimSpace(s.Audio.Path)}
 	if strings.EqualFold(s.Audio.Codec, "alac") {
 		t.Format = "alac"
 	}

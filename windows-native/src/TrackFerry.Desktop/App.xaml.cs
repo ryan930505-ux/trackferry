@@ -87,6 +87,10 @@ public partial class App : Application
 
             var updated = Environment.GetCommandLineArgs().Any(arg => string.Equals(arg, "/updated", StringComparison.OrdinalIgnoreCase));
             await _mainWindow.RestoreNativeUpdateAsync(updated);
+            if (startup != AppServices.StartupResolution.NeedsConnection && AppServices.Instance.PlaybackStore.CurrentTrack is null)
+            {
+                await AppServices.Instance.RestorePlaybackSessionAsync();
+            }
             await HandleActionArgumentsAsync(cmdLine);
         }
         catch (Exception ex)
@@ -111,7 +115,7 @@ public partial class App : Application
         if (string.IsNullOrWhiteSpace(rawArgs)) return;
         if (rawArgs.Contains("--action=playpause", StringComparison.OrdinalIgnoreCase))
         {
-            await AppServices.Instance.PlaybackStore.TogglePlayPauseAsync();
+            await AppServices.Instance.TogglePlayAsync();
         }
         else if (rawArgs.Contains("--action=immersive", StringComparison.OrdinalIgnoreCase))
         {

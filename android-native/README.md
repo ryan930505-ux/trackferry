@@ -1,8 +1,14 @@
 # TrackFerry 安卓原生端
 
-> 碰到问题请在设置页导出诊断包，到 Issues 反馈。
+[文档首页](../docs/README.md) · [上一篇 · 使用](../docs/usage.md) · [下一篇 · Windows](../windows-native/README.md)
 
-纯原生的安卓手机客户端，不是网页套壳。支持 Android 8.0（API 26）及以上，一个安装包同时带 64 位和 32 位 ARM 原生库。包名沿用旧的手机应用 `com.trackferry.app`，覆盖安装后保留原来填的服务器地址，重新登录一次即可。
+在网页「设置 → 关于 → 下载客户端」下载 `trackferry-android-<版本>.apk`。[连接与更新](../docs/usage.md#安装与更新原生客户端)
+
+<img src="../docs/images/poster-android.webp" alt="安卓手机的「此刻」播放《葡萄成熟时》，后面是曲库专辑墙" width="100%">
+
+手机播放或连接出错时，到「更多 → 诊断日志」导出本机记录。检查并去掉个人信息后，再到 [Issues](https://github.com/madrays/trackferry/issues) 反馈。
+
+安卓原生客户端使用 Jetpack Compose。支持 Android 8.0（API 26）及以上，一个安装包同时带 64 位和 32 位 ARM 原生库。包名沿用旧的手机应用 `com.trackferry.app`，覆盖安装后保留原来填的服务器地址，重新登录一次即可。
 
 ## 能做什么
 
@@ -11,6 +17,12 @@
 - 局域网自动发现服务端（`_trackferry._tcp`），断网时本机曲库照样能翻。
 - 家庭成员各自登录，管理员能看到的设置更多。
 - 「设置 → 版本与更新」里更新这台手机，管理员还能顺手更新服务端。安装包先核对发布签名，再交给系统安装。
+
+<p align="center">
+  <img src="../docs/images/frame-a-now.webp" alt="「此刻」里的《葡萄成熟时》歌词和播放控制" width="32%">
+  <img src="../docs/images/frame-a-library.webp" alt="曲库的搜索框、按文件夹浏览入口和专辑墙" width="32%">
+  <img src="../docs/images/frame-a-charts.webp" alt="热歌榜首是《葡萄成熟时》，可选「只看曲库有的」" width="32%">
+</p>
 
 ## 技术栈
 
@@ -30,7 +42,7 @@
 ./gradlew assembleRelease        # 自动编译两种 ARM 架构的 tf-core
 ```
 
-在仓库根目录执行 `bash scripts/check-native.sh` 验证 JNI 与桌面端的共享行为。安卓的 `buildReleaseCore` 任务依赖 Rust 源码、锁文件、字表和验签公钥。更换 SDK 或 NDK 后可用 `./gradlew buildReleaseCore --rerun-tasks` 强制重编。
+在仓库根目录执行 `scripts/verify.sh native android` 验证 JNI 与桌面端的共享行为和单元测试。安卓的 `buildReleaseCore` 任务依赖 Rust 源码、锁文件、字表和验签公钥。更换 SDK 或 NDK 后可用 `./gradlew buildReleaseCore --rerun-tasks` 强制重编。
 
 分发和实测一律用 Release 包，Debug 包没开 R8，帧率和启动耗时不代表正式版。正式包用 `../.private/trackferry-app.properties` 指向的密钥签名，密钥不进 Git；发版由 `scripts/publish.sh` 构建、核对签名并上传。
 

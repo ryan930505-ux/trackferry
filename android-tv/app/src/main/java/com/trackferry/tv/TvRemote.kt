@@ -28,8 +28,11 @@ internal val MediaItem.identity: String? get() = mediaRef(mediaId)
 /** 媒体编号「nas/曲目或在线 key/随机串」里的那首歌；按歌名记下的 key 里可能带斜杠，所以从两头切。 */
 internal fun mediaRef(mediaId: String?): String? = mediaId?.takeIf { it.startsWith("nas/") }?.removePrefix("nas/")?.substringBeforeLast('/')?.takeIf { it.isNotEmpty() }
 
+/** 与 [MediaItem.identity] 对得上的编号：在线歌是它的 key，曲库歌是数字编号。 */
+internal val NasTrack.identity: String get() = online.ifBlank { id.toString() }
+
 internal fun NasTrack.mediaItem(withUri: Boolean): MediaItem {
-    val key = online.ifBlank { id.toString() }
+    val key = identity
     val media = MediaItem.Builder().setMediaId("nas/$key/${UUID.randomUUID()}")
         .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist).setAlbumTitle(album)
             .setExtras(Bundle().apply {
@@ -412,8 +415,8 @@ internal class TvRemote(
                     player.play()
                     pending = Waiting(id,player.currentMediaItem?.mediaId.orEmpty(), action,SystemClock.elapsedRealtime()+17_000,0)
                 }
-                "pause" -> { player.pause(); reply(id,true) }
-                "stop" -> { player.pause(); player.seekToDefaultPosition(); reply(id,true) }
+                "pause" -> { player.pause(); NasPlayback.pauseMv?.invoke(); reply(id,true) }
+                "stop" -> { player.pause(); player.seekToDefaultPosition(); NasPlayback.pauseMv?.invoke(); reply(id,true) }
                 "next" -> { if (!player.hasNextMediaItem()) { reply(id,false,"没有下一首"); return }; TvOrder.next(player); reply(id,true) }
                 "previous" -> { player.seekToPrevious(); reply(id,true) }
                 "jump" -> {

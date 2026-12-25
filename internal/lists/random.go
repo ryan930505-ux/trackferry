@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 	"time"
+
+	"trackferry/internal/library"
 )
 
 const settingRandomExcluded = "lists.random_excluded"
@@ -23,15 +25,59 @@ func (s *Service) loadRandomRules(ctx context.Context) error {
 
 func (s *Service) applyRandomRules() {
 	paths := map[string]bool{}
-	for _, refs := range s.randomRules {
+	folders := map[string][]string{}
+	for id, refs := range s.randomRules {
+		if fid, ok := strings.CutPrefix(id, libFolderPrefix); ok && fid != "" {
+			folders[fid] = refs
+			continue
+		}
 		for _, ref := range refs {
 			paths[ref] = true
 		}
 	}
-	s.Lib.SetRandomExcluded(paths)
+	s.Lib.SetRandomRules(paths, folders)
+}
+
+// FolderRandomExcluded 查询文件夹自身的排除随机状态以及是否由祖先目录向下继承。
+func (s *Service) FolderRandomExcluded(ctx context.Context, folderID string) (self bool, inheritedFrom *library.FolderBreadcrumb) {
+	if folderID == "" || s.Lib == nil {
+		return false, nil
+	}
+	self = s.RandomExcluded(ctx, FolderKey(folderID))
+	ancestors := s.Lib.FolderAncestors(folderID)
+	for i := len(ancestors) - 2; i >= 0; i-- {
+		a := ancestors[i]
+		if s.RandomExcluded(ctx, FolderKey(a.ID)) {
+			hit := a
+			return self, &hit
+		}
+	}
+	return self, nil
+}
+
+// ExcludedFolderIDs 返回当前所有主动开启了不参与随机的文件夹 ID 集合。
+func (s *Service) ExcludedFolderIDs() map[string]bool {
+	s.randomMu.Lock()
+	defer s.randomMu.Unlock()
+	out := map[string]bool{}
+	for id := range s.randomRules {
+		if fid, ok := strings.CutPrefix(id, libFolderPrefix); ok && fid != "" {
+			if id, active := s.Lib.ActiveFolder(fid); active {
+				out[id] = true
+			}
+		}
+	}
+	return out
 }
 
 func (s *Service) randomListID(ctx context.Context, id string) string {
+	if fid, ok := strings.CutPrefix(id, libFolderPrefix); ok && s.Lib != nil {
+		base := strings.TrimSuffix(fid, recursiveSuffix)
+		if strings.Contains(base, "@") {
+			return id
+		}
+		return FolderKey(s.Lib.ScopeFolder(base)) + fid[len(base):]
+	}
 	if strings.ContainsAny(id, ":~") || s.Lib == nil {
 		return id
 	}
@@ -65,16 +111,31 @@ func (s *Service) SetRandomExcluded(ctx context.Context, id string, on bool) err
 func (s *Service) saveRandomRule(ctx context.Context, id string, on bool) error {
 	var refs []string
 	if on {
-		_, entries, err := s.Playlist(ctx, id)
-		if err != nil {
-			return err
-		}
-		for _, e := range entries {
-			if path, ok := strings.CutPrefix(e.Ref, refLibrary); ok {
-				refs = append(refs, path)
+		if fid, isFolder := strings.CutPrefix(id, libFolderPrefix); isFolder {
+			if s.Lib == nil {
+				return ErrNoList
 			}
-			if e.Track != nil {
-				refs = append(refs, e.Track.Path)
+			raw, active := s.Lib.ActiveFolder(fid)
+			if !active {
+				return ErrNoList
+			}
+			paths, ok := s.Lib.FolderSubtreePaths(raw)
+			if !ok {
+				return ErrNoList
+			}
+			refs = paths
+		} else {
+			_, entries, err := s.Playlist(ctx, id)
+			if err != nil {
+				return err
+			}
+			for _, e := range entries {
+				if path, ok := strings.CutPrefix(e.Ref, refLibrary); ok {
+					refs = append(refs, path)
+				}
+				if e.Track != nil {
+					refs = append(refs, e.Track.ListPath())
+				}
 			}
 		}
 	}
@@ -106,7 +167,10 @@ func (s *Service) saveRandomRule(ctx context.Context, id string, on bool) error 
 }
 
 func (s *Service) refreshRandomRule(ctx context.Context, id string) {
-	id = s.randomListID(ctx, id)
+	s.refreshStoredRule(ctx, s.randomListID(ctx, id))
+}
+
+func (s *Service) refreshStoredRule(ctx context.Context, id string) {
 	s.randomMu.Lock()
 	defer s.randomMu.Unlock()
 	if _, ok := s.randomRules[id]; !ok {
@@ -123,6 +187,11 @@ func (s *Service) refreshRandomRules(ctx context.Context) {
 	s.randomMu.Lock()
 	ids := make([]string, 0, len(s.randomRules))
 	for id := range s.randomRules {
+		if fid, ok := strings.CutPrefix(id, libFolderPrefix); ok {
+			if _, active := s.Lib.ActiveFolder(fid); !active {
+				continue
+			}
+		}
 		ids = append(ids, id)
 	}
 	s.randomMu.Unlock()
@@ -130,6 +199,6 @@ func (s *Service) refreshRandomRules(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		s.refreshRandomRule(ctx, id)
+		s.refreshStoredRule(ctx, id)
 	}
 }

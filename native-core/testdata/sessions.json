@@ -1,0 +1,211 @@
+{
+  "about": [
+    "播放列表的共用用例，与语言无关。规则实现在 internal/playlist；以后 Rust 离线核心和各端跑同一份。",
+    "歌用一个词表示，@ 开头的是在线歌。同一个词就是同一首歌。start.at 省略表示没点具体哪首。",
+    "op：next（ended 为真是自己放完的，否则是人按的）、previous（position_ms 省略按 0）、play_next、append、follow（自动接歌）、",
+    "    remove、move（挪到 behind 后面，省略是挪到最前）、swap（把 song 原位换成 songs 这个版本）、clear（只留正在放的）、mode、select（round 是比当前多几轮，省略按 0）、",
+    "    window（当前这首前 before 后 after 首）、page（从第 from 首起 limit 首）、reload（存下再读回）、copy（以后的步骤用 on: copy 指副本）、",
+    "    hear（自己放完 count 首，记下连当前在内听到的歌）、follow_window（取后 count 首两次并在存取后再取一次，都要一样；再逐首放过去，要和窗口一致）。",
+    "want：do（play 换歌、restart 本首从头、stop 没有了、keep 不受影响、refused 拒绝且什么都不变）、at 当前歌、first 当前歌排在第一位、order 整份播放顺序、",
+    "    songs 有哪些歌（不比顺序）、not_at 当前歌不能是它、heard 听到的歌（不比顺序，不能重复）、window 窗口内容（| 后面是下一轮）、round 从 0 数的轮次、same 副本和原来那份的顺序与位置相同。",
+    "随机不比具体顺序。旧实现没有的操作也算不同。core 为真的用例是新核心才有的能力，旧实现不跑。",
+    "known 是旧实现与用例不同的地方：speaker 音箱，cast 投屏，native 安卓和 Windows 共用的 Rust 队列。各处的比对测试要求差异恰好是这些。网页 playlist.ts 只在服务端答复前先改手里的，跑得到的用例要全部相同。"
+  ],
+  "cases": [
+    {"name": "从中间开始", "start": {"songs": "a b c d", "at": "c", "mode": "loop"}, "want": {"at": "c", "order": "a b c d"}, "steps": [
+      {"op": "next", "want": {"do": "play", "at": "d"}},
+      {"op": "previous", "want": {"do": "play", "at": "c"}}]},
+    {"name": "没点具体哪首就从头开始", "start": {"songs": "a b c", "mode": "order"}, "want": {"at": "a", "order": "a b c"}, "steps": []},
+    {"name": "随机开始时点的那首先放", "start": {"songs": "a b c d e", "at": "c", "mode": "shuffle"}, "want": {"at": "c", "songs": "a b c d e"}, "steps": [
+      {"op": "hear", "count": 4, "want": {"heard": "a b c d e"}}]},
+    {"name": "随机开始时没点哪首", "start": {"songs": "a b c d e", "mode": "shuffle"}, "want": {"songs": "a b c d e"}, "steps": [
+      {"op": "hear", "count": 4, "want": {"heard": "a b c d e"}}]},
+    {"name": "来源里重复的歌只留第一份", "start": {"songs": "a b a c b", "at": "b", "mode": "loop"}, "want": {"at": "b", "order": "a b c"}, "steps": [],
+      "known": {"speaker": "列表收什么放什么，去重在展开来源时做", "cast": "列表收什么放什么，去重在展开来源时做", "native": "列表收什么放什么，去重由各端做"}},
+
+    {"name": "顺序放到底就停", "start": {"songs": "a b", "at": "b", "mode": "order"}, "steps": [
+      {"op": "next", "ended": true, "want": {"do": "stop", "at": "b"}}]},
+    {"name": "顺序放到底再按下一首", "start": {"songs": "a b", "at": "b", "mode": "order"}, "steps": [
+      {"op": "next", "want": {"do": "stop", "at": "b"}}],
+      "known": {"cast": "绕回第一首"}},
+    {"name": "列表循环放到底回到第一首", "start": {"songs": "a b c", "at": "c", "mode": "loop"}, "steps": [
+      {"op": "next", "ended": true, "want": {"do": "play", "at": "a", "order": "a b c"}}]},
+    {"name": "单曲循环放完重放", "start": {"songs": "a b c", "at": "b", "mode": "one"}, "steps": [
+      {"op": "next", "ended": true, "want": {"do": "restart", "at": "b"}}]},
+    {"name": "单曲循环时手动仍能切歌", "start": {"songs": "a b c", "at": "b", "mode": "one"}, "steps": [
+      {"op": "next", "want": {"do": "play", "at": "c"}},
+      {"op": "next", "want": {"do": "play", "at": "a"}}]},
+    {"name": "列表循环只有一首时放完就停", "start": {"songs": "a", "at": "a", "mode": "loop"}, "steps": [
+      {"op": "next", "ended": true, "want": {"do": "stop", "at": "a"}}],
+      "known": {"cast": "一直重放这首", "native": "一直重放这首"}},
+    {"name": "列表循环只有一首时按下一首", "start": {"songs": "a", "at": "a", "mode": "loop"}, "steps": [
+      {"op": "next", "want": {"do": "restart", "at": "a"}}]},
+
+    {"name": "放了超过 4 秒按上一首回到开头", "start": {"songs": "a b c", "at": "b", "mode": "loop"}, "steps": [
+      {"op": "previous", "position_ms": 4001, "want": {"do": "restart", "at": "b"}}],
+      "known": {"speaker": "不看秒数，直接去上一首", "native": "不管秒数，由各端判断：安卓 4 秒，Windows 5 秒"}},
+    {"name": "4 秒内按上一首去上一首", "start": {"songs": "a b c", "at": "b", "mode": "loop"}, "steps": [
+      {"op": "previous", "position_ms": 4000, "want": {"do": "play", "at": "a"}}],
+      "known": {"cast": "超过 3 秒就回到开头"}},
+    {"name": "顺序时在第一首按上一首", "start": {"songs": "a b c", "at": "a", "mode": "order"}, "steps": [
+      {"op": "previous", "want": {"do": "restart", "at": "a"}}],
+      "known": {"cast": "绕到最后一首", "native": "绕到最后一首"}},
+    {"name": "列表循环时在第一首按上一首", "start": {"songs": "a b c", "at": "a", "mode": "loop"}, "steps": [
+      {"op": "previous", "want": {"do": "play", "at": "c"}}],
+      "known": {"speaker": "停在第一首，从头放"}},
+    {"name": "随机时在第一首按上一首", "start": {"songs": "a b c", "at": "b", "mode": "shuffle"}, "steps": [
+      {"op": "previous", "want": {"do": "play", "not_at": "b", "songs": "a b c"}}],
+      "known": {"speaker": "停在第一首，从头放"}},
+
+    {"name": "插到下一首，后点的先放", "start": {"songs": "a b c", "at": "a", "mode": "loop"}, "steps": [
+      {"op": "play_next", "songs": "x", "want": {"do": "keep", "at": "a", "order": "a x b c"}},
+      {"op": "play_next", "songs": "y", "want": {"at": "a", "order": "a y x b c"}},
+      {"op": "next", "ended": true, "want": {"at": "y"}}]},
+    {"name": "插播列表里已有的歌是挪过来", "start": {"songs": "a b c d", "at": "c", "mode": "loop"}, "steps": [
+      {"op": "play_next", "songs": "a", "want": {"at": "c", "order": "b c a d"}}],
+      "known": {"cast": "再加一份", "native": "安卓家庭模式忽略；Windows 再加一份"}},
+    {"name": "插播正在放的那首不动", "start": {"songs": "a b c", "at": "b", "mode": "loop"}, "steps": [
+      {"op": "play_next", "songs": "b", "want": {"do": "refused", "at": "b", "order": "a b c"}}],
+      "known": {"cast": "再加一份"}},
+    {"name": "加到队尾", "start": {"songs": "a b c", "at": "a", "mode": "loop"}, "steps": [
+      {"op": "append", "songs": "x", "want": {"do": "keep", "at": "a", "order": "a b c x"}},
+      {"op": "append", "songs": "y", "want": {"order": "a b c x y"}}]},
+    {"name": "列表里已有的歌加到队尾是挪过去", "start": {"songs": "a b c", "at": "c", "mode": "loop"}, "steps": [
+      {"op": "append", "songs": "a", "want": {"at": "c", "order": "b c a"}}],
+      "known": {"cast": "再加一份", "native": "安卓家庭模式忽略；Windows 再加一份"}},
+
+    {"name": "删掉前面和后面的", "start": {"songs": "a b c d", "at": "c", "mode": "loop"}, "steps": [
+      {"op": "remove", "song": "a", "want": {"do": "keep", "at": "c", "order": "b c d"}},
+      {"op": "remove", "song": "d", "want": {"do": "keep", "at": "c", "order": "b c"}}]},
+    {"name": "删掉正在放的就放下一首", "start": {"songs": "a b c", "at": "b", "mode": "loop"}, "steps": [
+      {"op": "remove", "song": "b", "want": {"do": "play", "at": "c", "order": "a c"}}],
+      "known": {"cast": "不让删正在放的"}},
+    {"name": "列表循环时删掉正在放的最后一首", "start": {"songs": "a b c", "at": "c", "mode": "loop"}, "steps": [
+      {"op": "remove", "song": "c", "want": {"do": "play", "at": "a", "order": "a b"}}],
+      "known": {"cast": "不让删正在放的", "native": "停在新的最后一首，不回到第一首"}},
+    {"name": "顺序时删掉正在放的最后一首", "start": {"songs": "a b c", "at": "c", "mode": "order"}, "steps": [
+      {"op": "remove", "song": "c", "want": {"do": "stop", "at": "b", "order": "a b"}}],
+      "known": {"speaker": "说后面没有歌，也不删", "cast": "不让删正在放的"}},
+    {"name": "挪动", "start": {"songs": "a b c d", "at": "b", "mode": "loop"}, "steps": [
+      {"op": "move", "song": "d", "behind": "b", "want": {"do": "keep", "at": "b", "order": "a b d c"}},
+      {"op": "move", "song": "a", "behind": "c", "want": {"at": "b", "order": "b d c a"}},
+      {"op": "move", "song": "c", "want": {"at": "b", "order": "c b d a"}},
+      {"op": "move", "song": "b", "behind": "a", "want": {"at": "b", "order": "c d a b"}}],
+      "known": {"speaker": "没有这个操作", "cast": "没有这个操作"}},
+    {"name": "清空只留正在放的", "start": {"songs": "a b c d", "at": "b", "mode": "loop"}, "steps": [
+      {"op": "clear", "want": {"do": "keep", "at": "b", "order": "b"}}],
+      "known": {"speaker": "没有这个操作", "cast": "没有这个操作", "native": "核心没有，由各端自己清空"}},
+
+    {"name": "打开随机不换正在放的，关掉还原", "start": {"songs": "a b c d e f", "at": "c", "mode": "loop"}, "steps": [
+      {"op": "mode", "mode": "shuffle", "want": {"do": "keep", "at": "c", "songs": "a b c d e f"}},
+      {"op": "hear", "count": 5, "want": {"heard": "a b c d e f"}},
+      {"op": "mode", "mode": "loop", "want": {"order": "a b c d e f"}}]},
+    {"name": "随机时插播，还原后跟在当时那首后面", "start": {"songs": "a b c d", "at": "b", "mode": "loop"}, "steps": [
+      {"op": "mode", "mode": "shuffle", "want": {"at": "b"}},
+      {"op": "play_next", "songs": "x", "want": {"at": "b", "songs": "a b c d x"}},
+      {"op": "next", "ended": true, "want": {"do": "play", "at": "x"}},
+      {"op": "mode", "mode": "order", "want": {"at": "x", "order": "a b x c d"}}]},
+    {"name": "随机时删掉的歌还原后也没有", "start": {"songs": "a b c d", "at": "a", "mode": "loop"}, "steps": [
+      {"op": "mode", "mode": "shuffle", "want": {"at": "a"}},
+      {"op": "remove", "song": "c", "want": {"at": "a", "songs": "a b d"}},
+      {"op": "mode", "mode": "loop", "want": {"at": "a", "order": "a b d"}}]},
+    {"name": "随机时挪动只改这一轮", "start": {"songs": "a b c d", "at": "a", "mode": "shuffle"}, "steps": [
+      {"op": "move", "song": "d", "behind": "a", "want": {"at": "a", "songs": "a b c d"}},
+      {"op": "next", "ended": true, "want": {"at": "d"}},
+      {"op": "mode", "mode": "loop", "want": {"at": "d", "order": "a b c d"}}],
+      "known": {"speaker": "没有这个操作", "cast": "没有这个操作"}},
+    {"name": "换到单曲循环不动顺序", "start": {"songs": "a b c", "at": "b", "mode": "order"}, "steps": [
+      {"op": "mode", "mode": "one", "want": {"do": "keep", "at": "b", "order": "a b c"}},
+      {"op": "mode", "mode": "order", "want": {"do": "keep", "at": "b", "order": "a b c"}}]},
+    {"name": "随机放完一轮进下一轮", "start": {"songs": "a b c d e", "at": "a", "mode": "shuffle"}, "steps": [
+      {"op": "hear", "count": 4, "want": {"heard": "a b c d e"}},
+      {"op": "next", "ended": true, "want": {"do": "play", "first": true, "songs": "a b c d e"}},
+      {"op": "hear", "count": 4, "want": {"heard": "a b c d e"}}],
+      "known": {"speaker": "刚放完的占新一轮第一位、从第二首放起，所以第二轮听不到它", "cast": "刚放完的占新一轮第一位、从第二首放起，所以第二轮听不到它", "native": "刚放完的占新一轮第一位、从第二首放起，所以第二轮听不到它"}},
+    {"name": "两首歌随机时轮流放", "start": {"songs": "a b", "at": "a", "mode": "shuffle"}, "steps": [
+      {"op": "next", "ended": true, "want": {"at": "b"}},
+      {"op": "next", "ended": true, "want": {"at": "a"}},
+      {"op": "next", "ended": true, "want": {"at": "b"}}]},
+
+    {"name": "自动接歌排在最后，已有的略过", "core": true, "start": {"songs": "a", "at": "a", "mode": "loop"}, "steps": [
+      {"op": "follow", "songs": "p a q p r", "want": {"do": "keep", "at": "a", "order": "a p q r"}},
+      {"op": "append", "songs": "x", "want": {"order": "a x p q r"}},
+      {"op": "append", "songs": "y", "want": {"order": "a x y p q r"}},
+      {"op": "play_next", "songs": "q", "want": {"order": "a q x y p r"}},
+      {"op": "append", "songs": "z", "want": {"order": "a q x y z p r"}}]},
+    {"name": "已经放到自动接的歌时，队尾在当前这首后面", "core": true, "start": {"songs": "a", "at": "a", "mode": "order"}, "steps": [
+      {"op": "follow", "songs": "p q r", "want": {"order": "a p q r"}},
+      {"op": "next", "ended": true, "want": {"at": "p"}},
+      {"op": "append", "songs": "x", "want": {"at": "p", "order": "a p x q r"}}]},
+    {"name": "点单首后整池放完一轮", "core": true, "start": {"songs": "a", "at": "a", "mode": "shuffle"}, "steps": [
+      {"op": "follow", "songs": "p q r s", "want": {"at": "a", "order": "a p q r s"}},
+      {"op": "hear", "count": 4, "want": {"heard": "a p q r s"}},
+      {"op": "next", "ended": true, "want": {"do": "play", "round": 1}},
+      {"op": "hear", "count": 4, "want": {"heard": "a p q r s", "round": 1}}]},
+    {"name": "删了再加是新的一条", "core": true, "start": {"songs": "a b @m", "at": "a", "mode": "loop"}, "steps": [
+      {"op": "remove", "song": "@m", "want": {"order": "a b"}},
+      {"op": "remove", "song": "b", "want": {"order": "a"}},
+      {"op": "append", "songs": "@m b", "want": {"order": "a @m b"}},
+      {"op": "remove", "song": "@m", "want": {"order": "a b"}}]},
+    {"name": "一次加几首，正在放的和重复的跳过", "core": true, "start": {"songs": "a b c", "at": "b", "mode": "loop"}, "steps": [
+      {"op": "play_next", "songs": "x b a x", "want": {"at": "b", "order": "b x a c"}}]},
+    {"name": "删空后再加", "core": true, "start": {"songs": "a", "at": "a", "mode": "loop"}, "steps": [
+      {"op": "remove", "song": "a", "want": {"do": "stop", "at": "", "order": ""}},
+      {"op": "next", "want": {"do": "stop"}},
+      {"op": "reload", "want": {"order": ""}},
+      {"op": "append", "songs": "x y", "want": {"at": "x", "order": "x y"}}]},
+
+    {"name": "换版本不动位置和来历", "core": true, "start": {"songs": "a b c", "at": "b", "mode": "loop"}, "steps": [
+      {"op": "follow", "songs": "p", "want": {"order": "a b c p"}},
+      {"op": "swap", "song": "b", "songs": "@m", "want": {"do": "keep", "at": "@m", "order": "a @m c p", "round": 0}},
+      {"op": "swap", "song": "p", "songs": "q", "want": {"at": "@m", "order": "a @m c q"}},
+      {"op": "append", "songs": "x", "want": {"order": "a @m c x q"}},
+      {"op": "reload", "want": {"at": "@m", "order": "a @m c x q"}},
+      {"op": "append", "songs": "b", "want": {"order": "a @m c x b q"}}]},
+    {"name": "随机时换版本，还原后还在原来的位置", "core": true, "start": {"songs": "a b c d", "at": "b", "mode": "shuffle"}, "steps": [
+      {"op": "swap", "song": "b", "songs": "x", "want": {"at": "x", "first": true, "songs": "a x c d"}},
+      {"op": "mode", "mode": "loop", "want": {"at": "x", "order": "a x c d"}}]},
+    {"name": "换成的版本已在列表里时两条都留着", "core": true, "start": {"songs": "a b c d", "at": "b", "mode": "loop"}, "steps": [
+      {"op": "swap", "song": "b", "songs": "d", "want": {"do": "keep", "at": "d", "order": "a d c d"}},
+      {"op": "reload", "want": {"order": "a d c d"}},
+      {"op": "play_next", "songs": "d", "want": {"do": "keep", "at": "d", "order": "a d d c"}},
+      {"op": "next", "ended": true, "want": {"do": "play", "at": "d"}},
+      {"op": "next", "ended": true, "want": {"do": "play", "at": "c"}}]},
+
+    {"name": "窗口和分页", "core": true, "start": {"songs": "a b c d e", "at": "c", "mode": "order"}, "steps": [
+      {"op": "window", "before": 1, "after": 1, "want": {"window": "b c d"}},
+      {"op": "window", "before": 9, "after": 9, "want": {"window": "a b c d e"}},
+      {"op": "page", "from": 3, "limit": 9, "want": {"window": "d e"}},
+      {"op": "page", "from": 5, "limit": 9, "want": {"window": ""}}]},
+    {"name": "列表循环的窗口接到下一轮", "core": true, "start": {"songs": "a b c", "at": "b", "mode": "loop"}, "steps": [
+      {"op": "window", "before": 1, "after": 3, "want": {"window": "a b c | a b"}},
+      {"op": "window", "before": 0, "after": 99, "want": {"window": "b c | a b c"}},
+      {"op": "page", "from": 4, "limit": 9, "want": {"window": "| b c"}},
+      {"op": "select", "song": "a", "round": 1, "want": {"at": "a", "round": 1}}]},
+    {"name": "列表循环时设备断网自己转了几轮", "core": true, "start": {"songs": "a b c", "at": "b", "mode": "loop"}, "steps": [
+      {"op": "select", "song": "c", "round": 5, "want": {"at": "c", "round": 5, "order": "a b c"}}]},
+    {"name": "同一轮重取一致，跨到下一轮也一致", "core": true, "start": {"songs": "a b c d e f g", "at": "d", "mode": "shuffle"}, "steps": [
+      {"op": "follow_window", "count": 5, "want": {"round": 0}},
+      {"op": "follow_window", "count": 7, "want": {"round": 1}}]},
+    {"name": "恢复后歌、顺序、位置和模式都在", "core": true, "start": {"songs": "a @m b c", "at": "@m", "mode": "loop"}, "steps": [
+      {"op": "play_next", "songs": "@n", "want": {"order": "a @m @n b c"}},
+      {"op": "remove", "song": "a", "want": {"order": "@m @n b c"}},
+      {"op": "reload", "want": {"at": "@m", "order": "@m @n b c", "round": 0}},
+      {"op": "mode", "mode": "shuffle", "want": {"at": "@m"}},
+      {"op": "reload", "want": {"at": "@m", "songs": "@m @n b c"}},
+      {"op": "hear", "count": 3, "want": {"heard": "@m @n b c"}},
+      {"op": "mode", "mode": "order", "want": {"order": "@m @n b c"}}]},
+    {"name": "接力是独立的副本", "core": true, "start": {"songs": "a b c d", "at": "b", "mode": "loop"}, "steps": [
+      {"op": "copy", "want": {"at": "b", "order": "a b c d"}},
+      {"op": "next", "on": "copy", "want": {"at": "c"}},
+      {"op": "remove", "on": "copy", "song": "a", "want": {"at": "c", "order": "b c d"}},
+      {"op": "append", "songs": "x", "want": {"at": "b", "order": "a b c d x"}},
+      {"op": "mode", "on": "copy", "mode": "order", "want": {"at": "c", "order": "b c d"}}]},
+    {"name": "随机时接力还是同一轮", "core": true, "start": {"songs": "a b c d e f", "at": "b", "mode": "shuffle"}, "steps": [
+      {"op": "hear", "count": 2, "want": {"round": 0}},
+      {"op": "copy", "want": {"same": true, "songs": "a b c d e f"}},
+      {"op": "clear", "want": {"do": "keep"}},
+      {"op": "hear", "on": "copy", "count": 3, "want": {"round": 0}},
+      {"op": "mode", "on": "copy", "mode": "loop", "want": {"order": "a b c d e f"}}]}
+  ]
+}

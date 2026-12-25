@@ -99,8 +99,10 @@ internal fun rememberPosition(player: Player, playback: Playback, every: Long): 
 
 /** The 小鱼 line without a hand on it: a thin track, the swum part, and the fish at its head. */
 @Composable
-internal fun FishTrack(position: LongState, duration: Long, modifier: Modifier, fish: Dp = 26.dp) {
-    val painter = painterResource(R.drawable.fish_mark)
+internal fun FishTrack(position: LongState, duration: Long, modifier: Modifier, playing: Boolean, fish: Dp = 26.dp) {
+    val brand by TvBrand.state.collectAsState()
+    val anchor = if (brand.preset == "koi") .72f else .5f
+    val painter = rememberTvBrandPainter(animate = playing)
     Canvas(modifier.height(fish)) {
         val f = if (duration > 0) (position.longValue.toFloat() / duration).coerceIn(0f, 1f) else 0f
         val y = size.height / 2
@@ -108,26 +110,29 @@ internal fun FishTrack(position: LongState, duration: Long, modifier: Modifier, 
         drawRoundRect(Color.White.copy(alpha = .20f), Offset(0f, y - h / 2), Size(size.width, h), CornerRadius(h))
         drawRoundRect(Brush.horizontalGradient(listOf(FishLow, FishHigh), 0f, size.width), Offset(0f, y - h / 2), Size(size.width * f, h), CornerRadius(h))
         val side = fish.toPx()
-        translate(size.width * f - side * .72f, y - side / 2) { with(painter) { draw(Size(side, side)) } }
+        translate(size.width * f - side * anchor, y - side / 2) { with(painter) { draw(Size(side, side)) } }
     }
 }
 
 /**
  * The 小鱼 bar to seek with the remote: left and right move by 5 s, longer when held. Focus shows
- * as a thicker line, a bigger fish and the time above it, never as a frame.
+ * as a thicker line, a bigger fish and the time above it, never as a frame. [lit] shows the same
+ * without focus, while the page itself moves the position.
  */
 @Composable
 internal fun FishSeekBar(
     position: LongState, duration: Long, seekable: Boolean, modifier: Modifier,
-    currentPosition: () -> Long, seek: (Long) -> Unit, buffering: Boolean = false,
+    currentPosition: () -> Long, seek: (Long) -> Unit, playing: Boolean, buffering: Boolean = false, lit: Boolean = false,
 ) {
     var focused by remember { mutableStateOf(false) }
     var aim by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(aim) { if (aim != null) { delay(900); aim = null } }
-    val grow by animateFloatAsState(if (focused) 1f else 0f, tween(220), label = "fish focus")
+    val grow by animateFloatAsState(if (focused || lit) 1f else 0f, tween(220), label = "fish focus")
     val shimmerClock = rememberClock(buffering)
     val calm by Motion.calm.collectAsState()
-    val painter = painterResource(R.drawable.fish_mark)
+    val brand by TvBrand.state.collectAsState()
+    val anchor = if (brand.preset == "koi") .72f else .5f
+    val painter = rememberTvBrandPainter(animate = playing || buffering || aim != null)
     val measurer = rememberTextMeasurer()
     val fraction = if (duration > 0) (position.longValue.toFloat() / duration).coerceIn(0f, 1f) else 0f
     Box(modifier.height(64.dp).onFocusChanged { focused = it.isFocused }
@@ -176,7 +181,7 @@ internal fun FishSeekBar(
             val side = (30 + 12 * grow).dp.toPx()
             val head = size.width * f
             if (grow > 0f) drawCircle(FishHigh.copy(alpha = .22f * grow), side * .62f, Offset(head, y))
-            translate(head - side * .72f, y - side / 2) { with(painter) { draw(Size(side, side)) } }
+            translate(head - side * anchor, y - side / 2) { with(painter) { draw(Size(side, side)) } }
             if (grow > .05f) bubble(measurer, "${clock(at)} / ${clock(duration)}", head, y - side * .62f, grow)
         }
     }

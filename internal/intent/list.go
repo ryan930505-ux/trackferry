@@ -10,6 +10,7 @@ const (
 	ListFavorites = "favorites"
 	ListPlaylist  = "playlist" // Title is its name; "" when none was said
 	ListAlbum     = "album"    // Title is its name, Artist whose; no Title: the one the song is from
+	ListFolder    = "folder"   // a folder of the library with its subfolders: Title is its name; no Title: the one the song is in
 	// A chart: Title is its name ("热歌榜"), Artist the platform (netease | kuwo | kugou | qq; ""
 	// when none was said). ListChartMine plays only the songs of it the library has.
 	ListChart     = "chart"
@@ -42,6 +43,12 @@ var (
 	albumRe     = regexp.MustCompile(`^(?:一下)?(?:整张|一张|整个|全部)?(.+?)(?:的)?(?:这张|那张|整张|这个)?专辑` + listSongs + `$`)
 	albumsRe    = regexp.MustCompile(`^(?:一下)?(?:(.+?)的)?(?:这张|那张|整张)?专辑(?:名字叫|名叫|名为|叫做|叫|里的|里)?(.+)$`)
 	afterRe     = regexp.MustCompile(listOwner + `歌单(?:名字叫|名叫|名为|叫做|叫)?(.+)$`)
+
+	// Folders are only ever asked for by saying 文件夹 or 目录.
+	folderTail   = `(?:里面|里|中)?的?(?:所有|全部)?(?:歌曲|歌|音乐)?$`
+	thisFolderRe = regexp.MustCompile(`^(?:一下)?(这首歌|这首|这歌|当前歌曲|现在这首歌|现在这首)?(?:所在|所属)?的?(这个|整个|当前|当前这个|本)?(文件夹|目录)` + folderTail)
+	folderRe     = regexp.MustCompile(`^(?:一下)?(?:整个)?(.+?)的?(?:这个|整个)?(?:文件夹|目录)` + folderTail)
+	foldersRe    = regexp.MustCompile(`^(?:一下)?(?:文件夹|目录)(?:名字叫|名叫|名为|叫做|叫)?(.+)$`)
 
 	platformWord = `(网易云音乐|网易云|网易|酷我音乐|酷我|酷狗音乐|酷狗|QQ音乐|qq音乐|QQ|qq|扣扣音乐|扣扣)`
 	chartRe      = regexp.MustCompile(`^(?:一下)?` + platformWord + `?(?:上|里)?的?(热歌|新歌|飙升|原创|畅销|TOP500|top500|TOP五百|top五百|网络红歌|网络热歌|红歌|流行指数|流行|巅峰)?榜(?:单)?(?:里面|里|中|上)?的?(我有的|我曲库有的|我曲库里有的|曲库里?有的|我的曲库里?有的)?(?:所有|全部)?(?:歌曲|歌|音乐)?$`)
@@ -84,9 +91,10 @@ func chart(body string) (Intent, bool) {
 
 // list recognises "播放我的收藏", "播放测试歌单", "随机播放歌单测试".
 func list(q string) (Intent, bool) {
-	body, ok := "", false
+	body, ok, inOrder := "", false, false
 	for _, v := range listVerbs {
 		if body, ok = strings.CutPrefix(q, v); ok {
+			inOrder = v == "顺序播放" || v == "循环播放"
 			break
 		}
 	}
@@ -111,7 +119,40 @@ func list(q string) (Intent, bool) {
 			return Intent{Kind: KindList, Control: ListPlaylist, Title: strings.TrimSpace(m[1])}, true
 		}
 	}
+	if in, ok := folder(body); ok {
+		in.InOrder = inOrder
+		return in, true
+	}
 	return album(body)
+}
+
+// folder recognises "播放华语文件夹", "播放文件夹华语", "播放这个文件夹". Without 文件夹 or 目录
+// nothing is a folder; a bare 目录 needs 这个/当前/所在 to mean the song's own, since a song
+// may be called that.
+func folder(body string) (Intent, bool) {
+	tight := strings.ReplaceAll(body, " ", "")
+	if !strings.Contains(tight, "文件夹") && !strings.Contains(tight, "目录") {
+		return Intent{}, false
+	}
+	if m := thisFolderRe.FindStringSubmatch(tight); m != nil {
+		if m[3] == "目录" && m[1] == "" && m[2] == "" && !strings.Contains(tight, "所在") && !strings.Contains(tight, "所属") {
+			return Intent{}, false
+		}
+		return Intent{Kind: KindList, Control: ListFolder, Follow: true}, true
+	}
+	name := ""
+	if m := foldersRe.FindStringSubmatch(tight); m != nil && !albumTail(m[1]) {
+		name = m[1]
+	} else if m := folderRe.FindStringSubmatch(tight); m != nil {
+		name = m[1]
+	}
+	for _, p := range []string{"我的", "曲库里面的", "曲库里的", "曲库的", "本地的", "本地"} {
+		name = strings.TrimPrefix(name, p)
+	}
+	if name = cleanName(name); name == "" || name == "这个" || name == "当前" {
+		return Intent{}, false
+	}
+	return Intent{Kind: KindList, Control: ListFolder, Title: name}, true
 }
 
 // album recognises "播放专辑范特西", "播放周杰伦的范特西专辑", "播放这张专辑". "周杰伦的专辑" is about

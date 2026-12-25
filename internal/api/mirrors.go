@@ -39,6 +39,7 @@ func (s *Server) writeListDetail(w http.ResponseWriter, r *http.Request, include
 		"random_excluded": s.Lists.RandomExcluded(ctx, l.ID),
 		"can_manage":      dl.CanManage,
 		"managers":        dl.Managers,
+		"about":           s.listAbout(ctx, l, es, dl.Managers),
 	}
 	if includeProgress {
 		detail["total"] = len(es)

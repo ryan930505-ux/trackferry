@@ -28,6 +28,10 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
     public string BaseUrl { get; private set; }
 
     public event EventHandler<CommandFlowRecord>? LiveFlowReceived;
+    public event EventHandler? LiveConnected;
+    private long _skewMs; // 服务端的时间比本机快多少，每次接通时校准
+    private readonly List<CommandFlowRecord> _tries = []; // 这次连接里听到的试一句，后打开流转页也看得到
+    private DateTimeOffset ServerNow => DateTimeOffset.Now.AddMilliseconds(Volatile.Read(ref _skewMs));
     public event EventHandler<string>? TokenRevoked;
     public event EventHandler? ExperienceChanged;
     public event EventHandler<ServerAddresses>? NetworkChanged;
@@ -53,13 +57,66 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
             or "/api/client/v1/update" or "/api/client/v1/update/app" or "/api/client/v1/update/app/file"
             or "/api/me" or "/api/me/password" or "/api/me/devices" or "/api/tech" or "/api/versions"
             or "/api/here" or "/api/comments" or "/api/charts" or "/api/about/funding" or "/api/lists"
+            or "/api/brand" or "/api/brand/image" or "/api/brand/mark"
             || route.StartsWith("/api/me/devices/", StringComparison.Ordinal)
             || route.StartsWith("/api/charts/", StringComparison.Ordinal)
             || route.StartsWith("/api/library/playlists/", StringComparison.Ordinal)
-            || route.StartsWith("/api/lists/", StringComparison.Ordinal) && route != "/api/lists/playlist-writes" &&
+            || route.StartsWith("/api/lists/", StringComparison.Ordinal) &&
                !route.EndsWith("/managers", StringComparison.Ordinal) && !route.EndsWith("/sync", StringComparison.Ordinal)
             || route.StartsWith("/api/client/v1/", StringComparison.Ordinal) && route.Split('/').ElementAtOrDefault(4)
-                is "playlists" or "favorites" or "lyrics" or "tracks" or "comments" or "charts" or "search";
+                is "playlists" or "favorites" or "lyrics" or "tracks" or "comments" or "charts" or "search" or "folders" or "lists" or "mv";
+    }
+
+    public Task<JsonDocument?> GetFoldersTreeJsonAsync(CancellationToken ct = default, bool summary = false)
+        => GetJsonAsync("/api/client/v1/folders/tree" + (summary ? "?summary=1" : ""), ct);
+
+    public Task<JsonDocument?> GetFolderDetailJsonAsync(
+        string folderId,
+        string childSort = "name",
+        string sort = "",
+        CancellationToken ct = default,
+        bool? recursive = null)
+    {
+        var target = string.IsNullOrWhiteSpace(folderId) ? "root" : folderId;
+        var qs = new List<string>();
+        if (recursive.HasValue) qs.Add(recursive.Value ? "only=recursive" : "only=direct");
+        if (!string.IsNullOrWhiteSpace(childSort)) qs.Add($"child_sort={Uri.EscapeDataString(childSort)}");
+        if (!string.IsNullOrWhiteSpace(sort)) qs.Add($"sort={Uri.EscapeDataString(sort)}");
+        var suffix = qs.Count > 0 ? "?" + string.Join("&", qs) : "";
+        return GetJsonAsync($"/api/client/v1/folders/{Uri.EscapeDataString(target)}{suffix}", ct);
+    }
+
+    public async Task<(bool Ok, string Error)> SetListListeningAsync(
+        string listId,
+        FolderListeningPolicy policy,
+        CancellationToken ct = default)
+    {
+        var (ok, doc, err) = await SendJsonWithBodyAsync(
+            HttpMethod.Put,
+            $"/api/client/v1/lists/{Uri.EscapeDataString(listId)}/listening",
+            new { ordered = policy.Ordered, remember = policy.Remember, by_title = policy.ByTitle },
+            ct);
+        doc?.Dispose();
+        return (ok, err);
+    }
+
+    public async Task<(bool Ok, bool RandomExcluded, string Error)> SetListRandomExclusionAsync(
+        string listId,
+        bool exclude,
+        CancellationToken ct = default)
+    {
+        var (ok, doc, err) = await SendJsonWithBodyAsync(
+            HttpMethod.Put,
+            $"/api/client/v1/lists/{Uri.EscapeDataString(listId)}/random-exclusion",
+            new { exclude },
+            ct);
+        using (doc)
+        {
+            var excluded = exclude;
+            if (doc != null && doc.RootElement.TryGetProperty("random_excluded", out var prop) && prop.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                excluded = prop.GetBoolean();
+            return (ok, excluded, err);
+        }
     }
 
     public HttpTrackFerryApiClient(string baseUrl, string? bearerToken = null, SandboxTrackFerryApiClient? fallback = null)
@@ -153,11 +210,17 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
                 if (!resp.IsSuccessStatusCode)
                 {
                     if (resp.StatusCode == HttpStatusCode.Forbidden) CheckMode(resp, await resp.Content.ReadAsStringAsync(ct));
+                    if (path.StartsWith("/api/client/v1/folders/", StringComparison.Ordinal))
+                        resp.EnsureSuccessStatusCode();
                     return null;
                 }
                 var text = await resp.Content.ReadAsStringAsync(ct);
                 return string.IsNullOrWhiteSpace(text) ? null : JsonDocument.Parse(text);
             }
+        }
+        catch (HttpRequestException e) when (e.StatusCode != null && path.StartsWith("/api/client/v1/folders/", StringComparison.Ordinal))
+        {
+            throw;
         }
         catch
         {
@@ -171,7 +234,8 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
         object? payload,
         CancellationToken ct,
         TimeSpan? timeoutOverride = null,
-        bool experience = false)
+        bool experience = false,
+        Action<HttpStatusCode, string?>? onError = null)
     {
         if (!AllowsRequest(path)) return (false, null, "当前使用纯听模式");
         try
@@ -216,6 +280,7 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
                     {
                         return (true, doc, string.Empty);
                     }
+                    onError?.Invoke(resp.StatusCode, doc is null ? null : GetString(doc.RootElement, "error"));
                     var serverMsg = doc is not null ? (GetString(doc.RootElement, "message") ?? GetString(doc.RootElement, "error")) : null;
                     doc?.Dispose();
                     return (false, null, string.IsNullOrWhiteSpace(serverMsg)
@@ -336,15 +401,17 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
                     curArtist ??= GetString(curObj, "artist");
                 }
 
+                // 不在账号里的音箱只剩保留的设置；旧服务端仍会带着原来的在线和模式。
+                var inAccount = GetBool(d, "in_account");
                 list.Add(new SpeakerDevice(
                     id,
                     GetString(d, "name") ?? "未命名音箱",
                     GetString(d, "alias") ?? "",
                     GetString(d, "model") ?? "",
                     GetString(d, "hardware") ?? "",
-                    GetString(d, "presence") ?? "offline",
-                    GetString(d, "mode") ?? "off",
-                    GetBool(d, "in_account"),
+                    inAccount ? GetString(d, "presence") ?? "offline" : "offline",
+                    inAccount ? GetString(d, "mode") ?? "off" : "off",
+                    inAccount,
                     GetBool(d, "takeover_allowed"),
                     GetBool(d, "can_wake"),
                     GetBool(d, "can_hush"),
@@ -360,7 +427,8 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
                     UsesMusicApi: GetBool(d, "uses_music_api"),
                     Notes: notes,
                     WatchState: string.IsNullOrEmpty(w.State) ? null : w.State,
-                    WatchRecorded: w.Recorded));
+                    WatchRecorded: w.Recorded,
+                    Deletable: !inAccount || GetBool(d, "deletable")));
             }
 
             // 并发补充在线且已接入音箱的实时播放态/音量（GET /api/devices/{id}/control）
@@ -379,7 +447,7 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
                         using var cdoc = await GetJsonAsync($"/api/devices/{Uri.EscapeDataString(item.sp.DeviceId)}/control", ct);
                         if (cdoc is null) return (item.idx, (SpeakerDevice?)null);
                         var cr = cdoc.RootElement;
-                        var v = cr.TryGetProperty("volume", out var ve) && ve.TryGetInt32(out var vv) ? vv : item.sp.Volume;
+                        var v = GetInt(cr, "volume", item.sp.Volume);
                         var phase = GetString(cr, "phase") ?? GetString(cr, "state") ?? "";
                         var playing = string.Equals(phase, "playing", StringComparison.OrdinalIgnoreCase) || GetBool(cr, "playing");
                         var title = GetString(cr, "title") ?? item.sp.CurrentTrackTitle;
@@ -417,20 +485,44 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
         }
     }
 
-    public Task<ApiActionResult> SyncSpeakersFromXiaomiAsync(CancellationToken ct = default)
-        => SendJsonAsync(HttpMethod.Post, "/api/devices/sync", new { }, "已从小米账号同步音箱列表。", ct);
+    /// <summary>没读到音箱时接口也回 200，结果在 sync.outcome 里（对齐 copy.ts 的 explainSync）。</summary>
+    public async Task<ApiActionResult> SyncSpeakersFromXiaomiAsync(CancellationToken ct = default)
+    {
+        var (ok, doc, err) = await SendJsonWithBodyAsync(HttpMethod.Post, "/api/devices/sync", new { }, ct);
+        using (doc)
+        {
+            if (!ok) return new ApiActionResult(false, err);
+            var sync = default(JsonElement);
+            var known = doc is not null && doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("sync", out sync) && sync.ValueKind == JsonValueKind.Object;
+            return (known ? GetString(sync, "outcome") : null) switch
+            {
+                null or "ok" => new ApiActionResult(true, "已从小米账号同步音箱列表。"),
+                "empty" => new ApiActionResult(false, "这个小米账号下没有小爱音箱。请确认登录的账号和「小爱音箱」App 里绑定音箱的是同一个。"),
+                "relink_required" => new ApiActionResult(false, "小米登录已失效，请重新登录，音箱的设置会保留。"),
+                _ => new ApiActionResult(false, GetString(sync, "error_kind") switch
+                {
+                    "network" => "连不上小米服务器，请检查 NAS 的外网连接。",
+                    "upstream" => "小米服务器拒绝了获取音箱的请求。",
+                    "protocol" => "小米返回了看不懂的内容，接口可能变了。",
+                    _ => "获取音箱列表失败。"
+                })
+            };
+        }
+    }
 
     public Task<ApiActionResult> UpdateSpeakerModeAsync(string deviceId, string mode, CancellationToken ct = default)
         => SendJsonAsync(HttpMethod.Patch, $"/api/devices/{Uri.EscapeDataString(deviceId)}", new { mode }, "音箱接入模式已更新。", ct);
 
-    public async Task<ApiActionResult> UpdateSpeakerOptionsAsync(string deviceId, string hushMode, bool losslessToMp3, CancellationToken ct = default)
-    {
-        // Go 服务端 PATCH /api/devices/{id} 收到 hush 会立即 return，需分两次提交以保证 hush 与 mp3 均落盘
-        var path = $"/api/devices/{Uri.EscapeDataString(deviceId)}";
-        var r1 = await SendJsonAsync(HttpMethod.Patch, path, new { hush = hushMode }, "音箱静音策略已保存。", ct);
-        if (!r1.Ok) return r1;
-        return await SendJsonAsync(HttpMethod.Patch, path, new { mp3 = losslessToMp3 }, "音箱策略已保存。", ct);
-    }
+    /// <summary>服务端会先向小米核对，仍在账号里或核对不了的都不删。</summary>
+    public Task<ApiActionResult> DeleteSpeakerAsync(string deviceId, CancellationToken ct = default)
+        => SendJsonAsync(HttpMethod.Delete, $"/api/devices/{Uri.EscapeDataString(deviceId)}", null, "已删除这台音箱。", ct);
+
+    public Task<ApiActionResult> UpdateSpeakerHushAsync(string deviceId, string hushMode, CancellationToken ct = default)
+        => SendJsonAsync(HttpMethod.Patch, $"/api/devices/{Uri.EscapeDataString(deviceId)}", new { hush = hushMode }, "音箱静音策略已保存。", ct);
+
+    public Task<ApiActionResult> UpdateSpeakerMp3Async(string deviceId, bool losslessToMp3, CancellationToken ct = default)
+        => SendJsonAsync(HttpMethod.Patch, $"/api/devices/{Uri.EscapeDataString(deviceId)}", new { mp3 = losslessToMp3 }, "音箱转码选项已保存。", ct);
 
     public Task<ApiActionResult> UpdateSpeakerCoverAudioIdAsync(string deviceId, string coverAudioId, CancellationToken ct = default)
         => SendJsonAsync(HttpMethod.Patch, $"/api/devices/{Uri.EscapeDataString(deviceId)}", new { cover_audio_id = coverAudioId.Trim() }, "带屏默认封面已保存。", ct);
@@ -777,8 +869,15 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
     public Task<ApiActionResult> TestAlarmAsync(long alarmId, CancellationToken ct = default)
         => SendJsonAsync(HttpMethod.Post, $"/api/alarms/{alarmId}/test", new { }, "已触发闹钟试响。", ct);
 
-    public Task<ApiActionResult> StopAlarmAsync(long alarmId, CancellationToken ct = default)
-        => SendJsonAsync(HttpMethod.Post, $"/api/alarms/{alarmId}/stop", new { }, "已停止当前响铃。", ct);
+    public async Task<ApiActionResult> StopAlarmAsync(long alarmId, CancellationToken ct = default)
+    {
+        var (ok, doc, error) = await SendJsonWithBodyAsync(HttpMethod.Post, $"/api/alarms/{alarmId}/stop", new { }, ct);
+        using var response = doc;
+        if (!ok) return new(false, error);
+        if (doc?.RootElement is not { ValueKind: JsonValueKind.Object } root || !root.TryGetProperty("stopped", out var stopped) ||
+            stopped.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return new(false, "服务端未确认是否停止，请刷新查看。");
+        return stopped.GetBoolean() ? new(true, "已停止当前响铃。") : new(false, "当前没有正在响铃的闹钟。");
+    }
 
     public Task<ApiActionResult> SnoozeAlarmAsync(long alarmId, CancellationToken ct = default)
         => SendJsonAsync(HttpMethod.Post, $"/api/alarms/{alarmId}/snooze", new { }, "已延后 5 分钟再次响铃。", ct);
@@ -788,52 +887,60 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
 
     // ==================== 4. AI 问答（严格对齐 /api/ai-mode 的 { config, stream_ready }） ====================
 
-    public async Task<AiModeConfig> GetAiConfigAsync(CancellationToken ct = default)
+    public async Task<(AiModeConfig? Config, string Error)> GetAiConfigAsync(CancellationToken ct = default)
     {
-        using var doc = await GetJsonAsync("/api/ai-mode", ct);
-        if (doc is null)
-        {
-            return new AiModeConfig(false, "chat", "", "", "进入 AI 模式", "", false);
-        }
-        var root = doc.RootElement;
-        var streamReady = GetBool(root, "stream_ready");
-        var cfg = root.TryGetProperty("config", out var cfgObj) && cfgObj.ValueKind == JsonValueKind.Object ? cfgObj : root;
-        var chat = cfg.TryGetProperty("chat", out var chatObj) && chatObj.ValueKind == JsonValueKind.Object ? chatObj : cfg;
-        var speech = cfg.TryGetProperty("speech", out var speechObj) && speechObj.ValueKind == JsonValueKind.Object ? speechObj : default;
+        var (ok, body, error) = await SendJsonWithBodyAsync(HttpMethod.Get, "/api/ai-mode", null, ct);
+        using var doc = body;
+        if (!ok) return (null, error);
+        const string incomplete = "服务端返回的 AI 配置不完整。";
+        if (doc?.RootElement is not { ValueKind: JsonValueKind.Object } root ||
+            !ValidBools(root, "stream_ready") || !root.TryGetProperty("config", out var cfg) ||
+            !ValidBools(cfg, "enabled", "wait_cue", "music_skill") ||
+            !ValidStrings(cfg, "phrase", "identity", "prompt", "fallback") ||
+            !cfg.TryGetProperty("chat", out var chat) || !ValidStrings(chat, "kind", "url", "model") ||
+            !ValidBools(chat, "has_key") ||
+            (cfg.TryGetProperty("speech", out var speech) &&
+                (!ValidStrings(speech, "kind", "url", "model", "voice", "style") || !ValidBools(speech, "has_key"))) ||
+            !cfg.TryGetProperty("devices", out var devArr) || devArr.ValueKind is not (JsonValueKind.Array or JsonValueKind.Null))
+            return (null, incomplete);
 
         var devices = new List<AiTargetDevice>();
-        if (cfg.TryGetProperty("devices", out var devArr) && devArr.ValueKind == JsonValueKind.Array)
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var d in devArr.ValueKind == JsonValueKind.Array ? devArr.EnumerateArray() : default)
         {
-            foreach (var d in devArr.EnumerateArray())
-            {
-                var did = GetString(d, "id");
-                if (!string.IsNullOrEmpty(did))
-                {
-                    devices.Add(new AiTargetDevice(did, GetBool(d, "continuous")));
-                }
-            }
+            var id = GetString(d, "id");
+            if (string.IsNullOrEmpty(id) || !ids.Add(id) || !ValidBools(d, "continuous")) return (null, incomplete);
+            devices.Add(new AiTargetDevice(id, GetBool(d, "continuous")));
         }
 
-        return new AiModeConfig(
+        string[] triggers = ["请问", "问一下"];
+        if (cfg.TryGetProperty("triggers", out var openers))
+        {
+            if (openers.ValueKind != JsonValueKind.Array || openers.EnumerateArray().Any(o => o.ValueKind != JsonValueKind.String))
+                return (null, incomplete);
+            triggers = openers.EnumerateArray().Select(o => o.GetString()!).ToArray();
+        }
+        return (new AiModeConfig(
             Enabled: GetBool(cfg, "enabled"),
-            Provider: GetString(chat, "kind") ?? "chat",
-            BaseUrl: GetString(chat, "url") ?? "",
+            Provider: GetString(chat, "kind") ?? "responses",
+            BaseUrl: GetString(chat, "url") ?? "https://api.openai.com/v1",
             Model: GetString(chat, "model") ?? "",
-            TriggerPhrase: GetString(cfg, "phrase") ?? "进入 AI 模式",
-            SystemPrompt: GetString(cfg, "prompt") ?? "",
+            TriggerPhrase: GetString(cfg, "phrase") ?? "超级变化形态",
+            SystemPrompt: GetString(cfg, "prompt") ?? "先给结论，再用一两句自然口语解释。用用户提问时的语言，避免每轮都打招呼。",
             HasApiKey: GetBool(chat, "has_key"),
             Identity: GetString(cfg, "identity") ?? "你是 TrackFerry 的家庭语音助手。",
-            WaitCue: !cfg.TryGetProperty("wait_cue", out _) || GetBool(cfg, "wait_cue"),
-            MusicSkill: !cfg.TryGetProperty("music_skill", out _) || GetBool(cfg, "music_skill"),
-            SpeechKind: speech.ValueKind == JsonValueKind.Object ? (GetString(speech, "kind") ?? "xiaoai") : "xiaoai",
-            SpeechUrl: speech.ValueKind == JsonValueKind.Object ? (GetString(speech, "url") ?? "") : "",
-            SpeechModel: speech.ValueKind == JsonValueKind.Object ? (GetString(speech, "model") ?? "") : "",
-            SpeechVoice: speech.ValueKind == JsonValueKind.Object ? (GetString(speech, "voice") ?? "") : "",
-            SpeechStyle: speech.ValueKind == JsonValueKind.Object ? (GetString(speech, "style") ?? "") : "",
-            SpeechHasKey: speech.ValueKind == JsonValueKind.Object && GetBool(speech, "has_key"),
+            WaitCue: GetBool(cfg, "wait_cue", true),
+            MusicSkill: GetBool(cfg, "music_skill", true),
+            SpeechKind: GetString(speech, "kind") ?? "xiaoai",
+            SpeechUrl: GetString(speech, "url") ?? "",
+            SpeechModel: GetString(speech, "model") ?? "",
+            SpeechVoice: GetString(speech, "voice") ?? "",
+            SpeechStyle: GetString(speech, "style") ?? "",
+            SpeechHasKey: GetBool(speech, "has_key"),
             Fallback: GetString(cfg, "fallback") ?? "",
             Devices: devices,
-            StreamReady: streamReady);
+            StreamReady: GetBool(root, "stream_ready"),
+            Triggers: triggers), "");
     }
 
     public Task<ApiActionResult> SaveAiConfigAsync(AiModeConfig config, string? apiKey = null, string? speechApiKey = null, CancellationToken ct = default)
@@ -842,6 +949,7 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
         {
             enabled = config.Enabled,
             phrase = config.TriggerPhrase,
+            triggers = config.Triggers, // null 时服务端保留原来的
             identity = config.Identity,
             prompt = config.SystemPrompt,
             wait_cue = config.WaitCue,
@@ -1004,7 +1112,8 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
 
     public async Task<ApiActionResult> AskAiDemoAsync(string question, string deviceName, AiModeConfig? draft = null, string? apiKey = null, CancellationToken ct = default)
     {
-        var cfg = draft ?? await GetAiConfigAsync(ct);
+        var cfg = draft ?? (await GetAiConfigAsync(ct)).Config;
+        if (cfg is null) return new(false, "未能读取 AI 配置，请重试。");
         var (ok, doc, err) = await SendJsonWithBodyAsync(HttpMethod.Post, "/api/ai-mode/test", new
         {
             chat = new
@@ -1031,7 +1140,8 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
 
     public async Task<ApiActionResult> PreviewAiMusicAsync(string clue, string deviceId, AiModeConfig? draft = null, string? apiKey = null, CancellationToken ct = default)
     {
-        var cfg = draft ?? await GetAiConfigAsync(ct);
+        var cfg = draft ?? (await GetAiConfigAsync(ct)).Config;
+        if (cfg is null) return new(false, "未能读取 AI 配置，请重试。");
         var (ok, doc, err) = await SendJsonWithBodyAsync(HttpMethod.Post, "/api/ai-mode/music/preview", new
         {
             chat = new
@@ -1212,15 +1322,15 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
                     title,
                     artist,
                     isPlaying,
-                    GetLong(pb, "position_ms"),
+                    GetLong(pb, "position_ms", -1),
                     GetLong(pb, "duration_ms"),
                     GetInt(pb, "volume", 50),
                     queue, GetInt(pb, "index", -1), Revision: GetString(pb, "revision"), Entry: GetString(pb, "entry"),
-                    PlaylistId: GetString(pb, "playlist_id"));
+                    PlaylistId: GetString(pb, "playlist_id"), Whole: GetBool(r, "whole", true)); // 列表太长时只有附近一段
             }
             else
             {
-                var tHandoff = GetJsonAsync($"/api/devices/{Uri.EscapeDataString(targetId)}/handoff", ct);
+                var tHandoff = GetJsonAsync($"/api/devices/{Uri.EscapeDataString(targetId)}/handoff?relay=1", ct); // 列表太长时只给正在放的那首
                 var tQueue = GetJsonAsync($"/api/devices/{Uri.EscapeDataString(targetId)}/queue", ct);
                 var tCtrl = GetJsonAsync($"/api/devices/{Uri.EscapeDataString(targetId)}/control", ct);
                 await Task.WhenAll(tHandoff, tQueue, tCtrl);
@@ -1235,9 +1345,11 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
                 var currentIndex = -1;
                 List<RemoteQueuePick?>? picks = null;
                 var total = -1;
+                ListAboutModel? about = null;
                 var left = 0;
                 long runId = 0;
                 string? playlistId = null;
+                var whole = true;
 
                 // T3：优先从 /handoff 的 tracks[] + index 还原带完整元数据的队列与当前曲目
                 using (var doc = tHandoff.Result)
@@ -1245,8 +1357,9 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
                     if (doc is not null)
                     {
                         var r = doc.RootElement;
-                        posMs = GetLong(r, "position_ms");
+                        posMs = GetLong(r, "position_ms", -1);
                         runId = GetLong(r, "run_id");
+                        whole = GetBool(r, "whole", true);
                         playlistId = GetString(r, "playlist_id");
                         var tracks = ParseRemoteQueueItems(r, "tracks", "items", "queue");
                         queue.AddRange(tracks);
@@ -1296,6 +1409,7 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
                         var songPicks = ParseQueuePicks(r, "songs");
                         total = GetInt(r, "total", -1);
                         left = GetInt(r, "left", 0);
+                        about = ListAboutModel.From(r);
                         // 和网页、手机一样按服务端分页往后读，读到想看的条数为止（每页 ListRules.Page 首）
                         while (left > 0 && songRows.Count < want)
                         {
@@ -1336,7 +1450,7 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
                     }
                 }
                 return new RemotePlaybackSnapshotModel(!string.IsNullOrWhiteSpace(title) || queue.Count > 0, title, artist, isPlaying, posMs, durMs, vol, queue, currentIndex, picks,
-                    RunId: runId, PlaylistId: playlistId, Total: total, Left: left);
+                    RunId: runId, PlaylistId: playlistId, Total: total, Left: left, About: about, Whole: whole && total <= ListRules.MaxQueue);
             }
         }
         catch
@@ -1427,6 +1541,14 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
             : tech;
     }
 
+    public async Task<IReadOnlyList<string>> GetEnabledSourcesAsync(CancellationToken ct = default)
+    {
+        using var doc = await GetJsonAsync("/api/library", ct);
+        if (doc is null || !doc.RootElement.TryGetProperty("sources", out var rows) || rows.ValueKind != JsonValueKind.Array) return [];
+        return rows.EnumerateArray().Where(row => GetBool(row, "enabled"))
+            .Select(row => GetString(row, "source") ?? "").Where(name => name.Length > 0).ToArray();
+    }
+
     public async Task RefreshSourceCatalogAsync(CancellationToken ct = default)
     {
         try
@@ -1447,102 +1569,238 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
         catch { }
     }
 
-    public async Task<IReadOnlyList<CommandFlowRecord>> GetRecentFlowsAsync(CancellationToken ct = default)
+    /// <summary>语音口令配上它的接管记录，加上手动点播和推送，还有这次连接里听到的试一句（服务端不存）。</summary>
+    public async Task<FlowReading> GetRecentFlowsAsync(CancellationToken ct = default)
     {
         try
         {
-            using var doc = await GetJsonAsync("/api/commands?limit=30", ct);
-            if (doc is null || !doc.RootElement.TryGetProperty("commands", out var arr)) return Array.Empty<CommandFlowRecord>();
+            var runsTask = GetJsonAsync("/api/takeover/runs?limit=120&keep_requests=1", ct);
+            using var doc = await GetJsonAsync("/api/commands?limit=50", ct);
+            using var runsDoc = await runsTask;
+            var runOf = new Dictionary<long, JsonElement>();
             var list = new List<CommandFlowRecord>();
-            foreach (var c in arr.EnumerateArray())
+            var cuts = new List<CommandFlowRecord>();
+            foreach (var run in RunsOf(runsDoc))
             {
-                var hasRoute = c.TryGetProperty("route", out var rt) && rt.ValueKind == JsonValueKind.Object;
-                var decision = hasRoute ? GetString(rt, "decision") ?? "native" : "native";
-                var source = hasRoute ? GetString(rt, "source") ?? "xiaomi" : "xiaomi";
-                var origin = hasRoute ? GetString(rt, "origin") ?? "" : "";
-                var title = hasRoute ? GetString(rt, "title") ?? GetString(c, "query") ?? "" : GetString(c, "query") ?? "";
-                var artist = hasRoute ? GetString(rt, "artist") ?? "" : "";
-                var ts = GetLong(c, "upstream_ms");
-                var ms = hasRoute ? GetInt(rt, "ms") : 0;
-                var stages = new List<FlowStageNode>
-                {
-                    new("hear", "听到口令", "done", 0, GetString(c, "query") ?? "")
-                };
-                if (hasRoute && rt.TryGetProperty("layers", out var layersArr) && layersArr.ValueKind == JsonValueKind.Array && layersArr.GetArrayLength() > 0)
-                {
-                    foreach (var l in layersArr.EnumerateArray())
-                    {
-                        var lName = GetString(l, "name") ?? "source";
-                        var lState = GetString(l, "state") ?? "miss";
-                        var lMs = GetInt(l, "ms");
-                        var lDetail = GetString(l, "detail") is { Length: > 0 } d ? d : SourceNames.State(lState);
-                        stages.Add(new FlowStageNode(lName, SourceNames.Of(lName), lState == "hit" ? "arrived" : (lState is "skipped" or "disabled" ? "skipped" : "done"), lMs, lDetail));
-                    }
-                }
-                else
-                {
-                    stages.Add(new FlowStageNode("route", "路由决策", decision == "native" ? "skipped" : "arrived", ms, $"{SourceNames.Of(source)} · {title}"));
-                }
-                list.Add(new CommandFlowRecord(
-                    GetLong(c, "id").ToString(),
-                    GetString(c, "device_id") ?? "",
-                    GetString(c, "device_name") ?? "小爱音箱",
-                    GetString(c, "query") ?? "",
-                    GetString(c, "intent_title") ?? GetString(c, "query") ?? "",
-                    decision,
-                    source,
-                    title,
-                    artist,
-                    decision == "native" ? "交回小爱" : "已接管",
-                    ms,
-                    ts > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(ts) : DateTimeOffset.Now,
-                    stages,
-                    MatchedOrigin: origin));
+                if (GetString(run, "kind") == "push") { list.Add(PushedFlow(run)); continue; }
+                cuts.Add(RunFlow(run));
+                if (GetLong(run, "command_id") is > 0 and var command) runOf.TryAdd(command, run);
             }
-            return list;
+            if (doc is null || !doc.RootElement.TryGetProperty("commands", out var arr) || arr.ValueKind != JsonValueKind.Array) return new([.. list, .. cuts], runsDoc is not null, false);
+            foreach (var c in arr.EnumerateArray())
+                list.Add(SpokenFlow(c, runOf.TryGetValue(GetLong(c, "id"), out var run) ? run : null));
+            var have = list.Select(flow => flow.Id).ToHashSet();
+            lock (_tries) return new([.. list, .. cuts.Where(cut => have.Add(cut.Id)), .. _tries], runsDoc is not null, true);
         }
         catch
         {
-            return Array.Empty<CommandFlowRecord>();
+            return new([], false, false);
         }
+    }
+
+    /// <summary>没读到时返回空值，和“没有记录”分开。</summary>
+    public async Task<IReadOnlyList<CommandFlowRecord>?> GetSpeakerSongsAsync(string deviceId, CancellationToken ct = default)
+    {
+        using var doc = await GetJsonAsync($"/api/takeover/runs?limit={FlowRow.Older}&device_id={Uri.EscapeDataString(deviceId)}", ct);
+        return doc is null ? null : RunsOf(doc).Select(RunFlow).ToList();
+    }
+
+    /// <summary>口令和试音的接管记录只用来断开前后两段连播：口令本身可能已经排到读取范围之外。</summary>
+    private CommandFlowRecord RunFlow(JsonElement run)
+    {
+        var flow = PushedFlow(run);
+        if (GetString(run, "kind") == "push") return flow;
+        // 和网页一样用口令的编号，口令读没读到都是同一条
+        return flow with { Id = GetLong(run, "command_id") is > 0 and var command ? command.ToString() : flow.Id, Auto = false, Cut = true };
+    }
+
+    private static bool Running(JsonElement run) => GetLong(run, "finished_ms") == 0 && GetString(run, "outcome") == "running";
+
+    /// <summary>接管记录最后一次写下的时间。</summary>
+    private static long WrittenAt(JsonElement run)
+    {
+        long started = GetLong(run, "started_ms"), at = Math.Max(started, GetLong(run, "finished_ms"));
+        if (run.TryGetProperty("steps", out var steps) && steps.ValueKind == JsonValueKind.Array)
+            foreach (var step in steps.EnumerateArray()) at = Math.Max(at, started + GetLong(step, "at_ms"));
+        return at;
+    }
+
+    private static IEnumerable<JsonElement> RunsOf(JsonDocument? doc) =>
+        doc is not null && doc.RootElement.TryGetProperty("runs", out var runs) && runs.ValueKind == JsonValueKind.Array ? runs.EnumerateArray() : [];
+
+    private static bool Asked(string state, int ms) => ms > 0 || state is not ("skipped" or "disabled" or "open" or "");
+    private static bool Troubled(string state) => state is "restricted" or "timeout" or "error";
+
+    /// <summary>从服务端的时间戳和接管步骤算出走到哪了。</summary>
+    private FlowProgress ProgressOf(long upstream, long seen, JsonElement? route, JsonElement? run, bool pushed, bool open)
+    {
+        var song = run is { } r && r.TryGetProperty("song", out var s) && s.ValueKind == JsonValueKind.Object ? s : (JsonElement?)null;
+        var landed = false;
+        var takeover = 0;
+        if (run is { } taken)
+        {
+            landed = GetString(taken, "outcome") == "confirmed";
+            if (taken.TryGetProperty("steps", out var steps) && steps.ValueKind == JsonValueKind.Array)
+                foreach (var step in steps.EnumerateArray())
+                    if (GetString(step, "step") == "confirmed" && GetBool(step, "ok")) (landed, takeover) = (true, GetInt(step, "at_ms"));
+        }
+        var cover = route is { } found ? GetString(found, "cover") : null;
+        if (string.IsNullOrEmpty(cover) && song is { } played) cover = GetString(played, "cover");
+        return new FlowProgress(
+            Decided: route is not null || song is not null || !pushed && !open,
+            Taking: run is not null,
+            Open: open,
+            Landed: landed,
+            Pushed: pushed,
+            HeardMs: upstream > 0 && seen > upstream ? (int)Math.Min(60_000, seen - upstream) : 0,
+            LookupMs: route is { } rt ? GetInt(rt, "ms") : 0,
+            TakeoverMs: takeover,
+            CoverUrl: ResolveAbsoluteCoverUrl(cover));
+    }
+
+    private CommandFlowRecord SpokenFlow(JsonElement c, JsonElement? run)
+    {
+        var hasRoute = c.TryGetProperty("route", out var rt) && rt.ValueKind == JsonValueKind.Object;
+        var decision = hasRoute ? GetString(rt, "decision") ?? "native" : "native";
+        var source = !hasRoute || decision == "native" ? "xiaomi" : RouteSource(rt, decision);
+        var origin = hasRoute ? GetString(rt, "origin") ?? "" : "";
+        var query = GetString(c, "query") ?? "";
+        var title = hasRoute ? GetString(rt, "title") ?? query : query;
+        var artist = hasRoute ? GetString(rt, "artist") ?? "" : "";
+        long ts = GetLong(c, "upstream_ms"), seen = GetLong(c, "seen_ms", ts); // 和网页一样按听到的时间排，连播才断在对的地方
+        var ms = hasRoute ? GetInt(rt, "ms") : 0;
+        var stages = new List<FlowStageNode> { new("hear", "听到口令", "done", 0, query) };
+        if (hasRoute && rt.TryGetProperty("layers", out var layers) && layers.ValueKind == JsonValueKind.Array && layers.GetArrayLength() > 0)
+        {
+            foreach (var l in layers.EnumerateArray())
+            {
+                var name = GetString(l, "name") ?? "source";
+                var state = GetString(l, "state") ?? "miss";
+                stages.Add(new FlowStageNode(name, SourceNames.Of(name), state == "hit" ? "arrived" : (state is "skipped" or "disabled" ? "skipped" : "done"), GetInt(l, "ms"), LayerDetail(l, state), Asked(state, GetInt(l, "ms")), Troubled(state)));
+            }
+        }
+        else
+        {
+            stages.Add(new FlowStageNode("route", "路由决策", decision == "native" ? "skipped" : "arrived", ms, $"{SourceNames.Of(source)} · {title}"));
+        }
+        // 有接管记录按记录说，没有的只说做到了哪一步，不当成已经播放
+        var outcome = decision == "native" ? "交回小爱" : GetString(c, "stage") switch
+        {
+            "taken_over" => "已接管",
+            "observed" => "仅观察记录",
+            "skipped" => "已跳过",
+            _ => "没有接管",
+        };
+        if (run is { } r && decision != "native")
+        {
+            var finished = GetLong(r, "finished_ms");
+            outcome = SourceNames.Outcome(GetString(r, "outcome"), finished > 0);
+            if (seen > 0 && finished > seen) ms = (int)Math.Min(int.MaxValue, finished - seen);
+        }
+        // 没有接管记录时，交回小爱、跳过和只观察的不会再变，其他的可能还在走
+        var settled = GetString(c, "stage") is "native" or "skipped" || hasRoute && (decision == "native" || GetBool(rt, "preview"));
+        return new CommandFlowRecord(
+            GetLong(c, "id").ToString(),
+            GetString(c, "device_id") ?? "",
+            GetString(c, "device_name") ?? "小爱音箱",
+            query,
+            GetString(c, "intent_title") ?? query,
+            decision,
+            source,
+            title,
+            artist,
+            outcome,
+            ms,
+            seen > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(seen) : DateTimeOffset.Now,
+            stages,
+            MatchedOrigin: origin,
+            Progress: ProgressOf(ts, seen, hasRoute ? rt : null, run, pushed: false, open: run is { } going && Running(going)),
+            AtMs: run is { } written ? WrittenAt(written) : settled ? long.MaxValue : 0);
+    }
+
+    private CommandFlowRecord PushedFlow(JsonElement run)
+    {
+        var song = run.TryGetProperty("song", out var s) && s.ValueKind == JsonValueKind.Object ? s : (JsonElement?)null;
+        var source = song is { } played ? SongSource(played) : "link";
+        var origin = song is { } o && source != "library" ? GetString(o, "origin") ?? "" : "";
+        var title = song is { } t ? GetString(t, "title") ?? "" : "";
+        var artist = song is { } a ? GetString(a, "artist") ?? "" : "";
+        var auto = song is { } listed && GetBool(listed, "auto");
+        var name = title.Length > 0 ? title : "推送音频";
+        long started = GetLong(run, "started_ms"), finished = GetLong(run, "finished_ms");
+        var ms = started > 0 && finished > started ? (int)Math.Min(int.MaxValue, finished - started) : 0;
+        var outcome = SourceNames.Outcome(GetString(run, "outcome"), finished > 0);
+        return new CommandFlowRecord(
+            $"run-{GetLong(run, "id")}",
+            GetString(run, "device_id") ?? "",
+            GetString(run, "device_name") ?? "音箱",
+            name,
+            name,
+            "takeover",
+            source,
+            title,
+            artist,
+            outcome,
+            ms,
+            started > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(started) : DateTimeOffset.Now,
+            [
+                new FlowStageNode("push", auto ? "自动接着放" : "手动点播", "done", 0, name),
+                new FlowStageNode(source, SourceNames.DisplayName(source, origin), "arrived", 0, string.Join(" · ", new[] { title, artist }.Where(x => x.Length > 0))),
+                new FlowStageNode("run", "播放", "done", ms, outcome),
+            ],
+            MatchedOrigin: origin,
+            Progress: ProgressOf(0, started, null, run, pushed: true, open: Running(run)),
+            Auto: auto,
+            ListName: song is { } from ? GetString(from, "list") ?? "" : "",
+            AtMs: WrittenAt(run));
+    }
+
+    /// <summary>决定停在哪里。没写来源的在线歌不猜成曲库。</summary>
+    private static string RouteSource(JsonElement route, string decision) =>
+        GetString(route, "source") is { Length: > 0 } source ? source : decision == "online" ? "online" : "library";
+
+    /// <summary>接管记录里的歌从哪来：曲库、在线平台，都不是就是外部网址。</summary>
+    private static string SongSource(JsonElement song)
+    {
+        if (GetLong(song, "track_id") > 0) return "library";
+        if (GetString(song, "source") is { Length: > 0 } source) return source;
+        var online = GetString(song, "online") ?? "";
+        if (online.Length == 0) return "link";
+        var colon = online.IndexOf(':');
+        return colon > 0 && !online.StartsWith("name:", StringComparison.Ordinal) ? online[..colon] : "online";
+    }
+
+    /// <summary>一家的回答。命中时带上是哪首，外文歌带译名。</summary>
+    private static string LayerDetail(JsonElement layer, string state)
+    {
+        var says = GetString(layer, "note") is { Length: > 0 } note ? note
+            : GetString(layer, "detail") is { Length: > 0 } detail ? detail : SourceNames.State(state);
+        if (state != "hit" || !layer.TryGetProperty("candidates", out var list) || list.ValueKind != JsonValueKind.Array) return says;
+        foreach (var c in list.EnumerateArray())
+        {
+            if (GetString(c, "detail") is { Length: > 0 } || GetString(c, "title") is not { Length: > 0 } title) continue;
+            var song = GetString(c, "also") is { Length: > 0 } also ? $"{title}（{also}）" : title;
+            return GetString(c, "artist") is { Length: > 0 } artist ? $"{says} · {song} · {artist}" : $"{says} · {song}";
+        }
+        return says;
     }
 
     public async Task<CommandFlowRecord> SimulateVoiceCommandAsync(string deviceId, string spokenText, CancellationToken ct = default)
     {
+        var began = ServerNow;
         var (ok, doc, err) = await SendJsonWithBodyAsync(HttpMethod.Post, "/api/route/try", new { text = spokenText }, ct);
         if (ok && doc is not null)
         {
             using (doc)
             {
-                var root = doc.RootElement;
-                var hasRoute = root.TryGetProperty("route", out var rt) && rt.ValueKind == JsonValueKind.Object;
-                var decision = hasRoute ? GetString(rt, "decision") ?? "native" : "native";
-                var source = hasRoute ? GetString(rt, "source") ?? "xiaomi" : "xiaomi";
-                var origin = hasRoute ? GetString(rt, "origin") ?? "" : "";
-                var title = hasRoute ? GetString(rt, "title") ?? spokenText : spokenText;
-                var artist = hasRoute ? GetString(rt, "artist") ?? "" : "";
-                var ms = hasRoute ? GetInt(rt, "ms") : 0;
-                return new CommandFlowRecord(
-                    $"try-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}",
-                    deviceId,
-                    "口令试跑",
-                    spokenText,
-                    decision == "native" ? "交给小爱" : $"命中{SourceNames.DisplayName(source, origin)}",
-                    decision,
-                    source,
-                    title,
-                    artist,
-                    decision == "native" ? "交回小爱" : "命中可接管",
-                    ms,
-                    DateTimeOffset.Now,
-                    new[] { new FlowStageNode("route", "试走结果", "arrived", ms, $"{SourceNames.DisplayName(source, origin)} · {title} {artist}".Trim()) },
-                    MatchedOrigin: origin);
+                var route = doc.RootElement.TryGetProperty("route", out var rt) && rt.ValueKind == JsonValueKind.Object ? rt : (JsonElement?)null;
+                return TriedFlow($"try-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}", spokenText, route, began, open: false);
             }
         }
         return new CommandFlowRecord(
             $"try-err-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}",
-            deviceId,
-            "口令试跑",
+            "",
+            "试一句",
             spokenText,
             "请求失败",
             "native",
@@ -1551,8 +1809,47 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
             "",
             err,
             0,
-            DateTimeOffset.Now,
-            Array.Empty<FlowStageNode>());
+            began,
+            Array.Empty<FlowStageNode>(),
+            Trial: true);
+    }
+
+    private CommandFlowRecord TriedFlow(string id, string spokenText, JsonElement? route, DateTimeOffset at, bool open)
+    {
+        var hasRoute = route is not null;
+        var rt = route.GetValueOrDefault();
+        var decision = hasRoute ? GetString(rt, "decision") ?? "native" : "native";
+        var source = hasRoute ? GetString(rt, "source") ?? "xiaomi" : "xiaomi";
+        var origin = hasRoute ? GetString(rt, "origin") ?? "" : "";
+        var title = hasRoute ? GetString(rt, "title") ?? spokenText : spokenText;
+        var artist = hasRoute ? GetString(rt, "artist") ?? "" : "";
+        var ms = hasRoute ? GetInt(rt, "ms") : 0;
+        var asked = new List<FlowStageNode>();
+        if (hasRoute && rt.TryGetProperty("layers", out var layers) && layers.ValueKind == JsonValueKind.Array)
+            foreach (var l in layers.EnumerateArray())
+            {
+                var state = GetString(l, "state") ?? "";
+                if (GetString(l, "name") is not { Length: > 0 } name || !Asked(state, GetInt(l, "ms"))) continue;
+                asked.Add(new FlowStageNode(name, SourceNames.Of(name), state == "hit" ? "arrived" : "done", GetInt(l, "ms"), LayerDetail(l, state), true, Troubled(state)));
+            }
+        asked.Add(new FlowStageNode("route", "试走结果", "arrived", ms, $"{SourceNames.DisplayName(source, origin)} · {title} {artist}".Trim()));
+        return new CommandFlowRecord(
+            id,
+            "", // 不属于哪台音箱，不断开连播
+            "试一句",
+            spokenText,
+            decision == "native" ? "交给小爱" : $"命中{SourceNames.DisplayName(source, origin)}",
+            decision,
+            source,
+            title,
+            artist,
+            decision == "native" ? "交回小爱" : "命中可接管",
+            ms,
+            at,
+            asked,
+            MatchedOrigin: origin,
+            Progress: ProgressOf(0, 0, route, null, pushed: false, open: open),
+            Trial: true);
     }
 
     public Task StartLiveStreamAsync(CancellationToken ct = default)
@@ -1657,6 +1954,8 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
             if (string.Equals(eventName, "hello", StringComparison.OrdinalIgnoreCase) ||
                 (root.TryGetProperty("flows", out var flowsArr) && flowsArr.ValueKind == JsonValueKind.Array))
             {
+                if (GetLong(root, "now_ms") is > 0 and var now) Volatile.Write(ref _skewMs, now - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                LiveConnected?.Invoke(this, EventArgs.Empty);
                 if (root.TryGetProperty("flows", out var arr) && arr.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var flowEl in arr.EnumerateArray())
@@ -1676,7 +1975,8 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
 
     private void DispatchSingleFlow(JsonElement root)
     {
-        var devName = GetString(root, "device") ?? GetString(root, "device_name") ?? "音箱";
+        var trial = GetString(root, "kind") == "try"; // 哪台设备试的都从这里来，本机的也是
+        var devName = trial ? "试一句" : GetString(root, "device") ?? GetString(root, "device_name") ?? "音箱";
         var devId = GetString(root, "device_id") ?? "";
         var said = GetString(root, "said") ?? GetString(root, "query") ?? "";
         if (string.IsNullOrWhiteSpace(said) && string.IsNullOrWhiteSpace(devId) && !root.TryGetProperty("route", out _))
@@ -1687,19 +1987,21 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
         var commandId = GetLong(root, "command_id");
         var liveId = GetLong(root, "id");
         if (commandId <= 0 && liveId <= 0) return;
-        var idVal = commandId > 0 ? commandId.ToString() : $"live-{liveId}";
+        // 手动点播拿到接管编号后，和历史里的那条是同一条
+        var runId = GetString(root, "kind") == "push" && root.TryGetProperty("run", out var pushed) && pushed.ValueKind == JsonValueKind.Object ? GetLong(pushed, "id") : 0;
+        var idVal = commandId > 0 ? commandId.ToString() : runId > 0 ? $"run-{runId}" : $"live-{liveId}";
         var seen = GetLong(root, "seen_ms");
-        var started = GetLong(root, "upstream_ms", seen);
         var totalMs = 0;
 
         var decision = "takeover";
         var source = "";
         var title = "";
         var artist = "";
+        var list = "";
         if (root.TryGetProperty("route", out var rt) && rt.ValueKind == JsonValueKind.Object)
         {
             decision = GetString(rt, "decision") ?? decision;
-            source = GetString(rt, "source") ?? source;
+            source = RouteSource(rt, decision);
             title = GetString(rt, "title") ?? title;
             artist = GetString(rt, "artist") ?? artist;
             totalMs = GetInt(rt, "ms");
@@ -1719,11 +2021,10 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
             {
                 title = GetString(sEl, "title") ?? title;
                 artist = GetString(sEl, "artist") ?? artist;
-                var online = GetString(sEl, "online");
-                source = GetLong(sEl, "track_id") > 0 ? "library" : GetString(sEl, "source") ?? source;
+                source = SongSource(sEl);
+                list = GetString(sEl, "list") ?? "";
                 if (GetLong(sEl, "track_id") <= 0 && !string.IsNullOrWhiteSpace(GetString(sEl, "origin")))
                     origin = GetString(sEl, "origin") ?? origin;
-                if (source.Length == 0 && online?.IndexOf(':') is > 0) source = online[..online.IndexOf(':')];
             }
         }
         if (decision == "native") { source = "xiaomi"; origin = ""; }
@@ -1753,8 +2054,7 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
                 if (prop.Value.ValueKind != JsonValueKind.Object) continue;
                 var lState = GetString(prop.Value, "state") ?? (GetBool(prop.Value, "hit") ? "arrived" : "done");
                 var lMs = GetInt(prop.Value, "ms");
-                var lNote = GetString(prop.Value, "note") ?? GetString(prop.Value, "detail") ?? SourceNames.State(lState);
-                nodes.Add(new FlowStageNode(prop.Name, SourceNames.Of(prop.Name), lState, lMs, lNote));
+                nodes.Add(new FlowStageNode(prop.Name, SourceNames.Of(prop.Name), lState, lMs, LayerDetail(prop.Value, lState), Asked(lState, lMs), Troubled(lState)));
             }
         }
         if (nodes.Count == 0)
@@ -1762,9 +2062,9 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
             nodes.Add(new FlowStageNode("live", "实时流转", "arrived", totalMs, stage));
         }
 
-        var ts = started > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(started) : DateTimeOffset.Now;
+        var ts = seen > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(seen) : DateTimeOffset.Now;
 
-        var rec = new CommandFlowRecord(
+        var rec = trial && rt.ValueKind == JsonValueKind.Object ? TriedFlow(idVal, said, rt, ts, open: !done) : new CommandFlowRecord(
             idVal,
             devId,
             devName,
@@ -1778,7 +2078,23 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
             totalMs,
             ts,
             nodes,
-            MatchedOrigin: origin);
+            MatchedOrigin: origin,
+            Progress: ProgressOf(GetLong(root, "upstream_ms"), seen,
+                root.TryGetProperty("route", out var decided) && decided.ValueKind == JsonValueKind.Object ? decided : null,
+                root.TryGetProperty("run", out var taking) && taking.ValueKind == JsonValueKind.Object ? taking : null,
+                pushed: GetString(root, "kind") == "push", open: !done),
+            Replaces: runId > 0 ? $"live-{liveId}" : "",
+            Auto: GetBool(root, "auto"),
+            ListName: list,
+            Trial: trial);
+        rec = rec with { AtMs = GetLong(root, "updated_ms") };
+        if (trial && done)
+            lock (_tries)
+            {
+                _tries.RemoveAll(flow => flow.Id == rec.Id);
+                _tries.Add(rec);
+                if (_tries.Count > 12) _tries.RemoveAt(0); // 和网页留的一样多
+            }
         LiveFlowReceived?.Invoke(this, rec);
     }
 
@@ -1890,17 +2206,23 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
         catch { return Array.Empty<TvPairedDevice>(); }
     }
 
-    public async Task<ApiActionResult> PairTvByCodeAsync(string pairCode, string alias, CancellationToken ct = default)
+    public async Task<TvPairResult> PairTvByCodeAsync(string pairCode, string alias, string? password = null, CancellationToken ct = default)
     {
-        var (ok, doc, err) = await SendJsonWithBodyAsync(HttpMethod.Post, "/api/tv/devices", new { code = pairCode.Trim() }, ct);
-        if (!ok) return new ApiActionResult(false, err);
-        var newId = doc is not null ? GetString(doc.RootElement, "id") : null;
-        doc?.Dispose();
-        if (!string.IsNullOrWhiteSpace(alias) && !string.IsNullOrWhiteSpace(newId))
+        var needsPassword = false;
+        var payload = new Dictionary<string, string> { ["code"] = pairCode.Trim() };
+        if (!string.IsNullOrEmpty(password)) payload["password"] = password;
+        var (ok, doc, err) = await SendJsonWithBodyAsync(HttpMethod.Post, "/api/tv/devices", payload, ct,
+            onError: (status, code) => needsPassword = status == HttpStatusCode.Forbidden && code == "tv_password_required");
+        using var response = doc;
+        if (!ok) return new(false, err, PasswordRequired: needsPassword);
+        if (!string.IsNullOrWhiteSpace(alias))
         {
-            await RenameTvDeviceAsync(newId, alias.Trim(), ct);
+            var newId = doc is not null ? GetString(doc.RootElement, "id") : null;
+            if (string.IsNullOrWhiteSpace(newId)) return new(true, "电视已配对，但未收到设备编号，无法改名。", RenameFailed: true);
+            var rename = await RenameTvDeviceAsync(newId, alias.Trim(), ct);
+            if (!rename.Ok) return new(true, $"电视已配对，但改名失败：{rename.Message}", RenameFailed: true);
         }
-        return new ApiActionResult(true, "电视配对成功。");
+        return new(true, "电视配对成功。");
     }
 
     public Task<ApiActionResult> RenameTvDeviceAsync(string tvId, string newName, CancellationToken ct = default)
@@ -2029,6 +2351,73 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
         }
     }
 
+    public async Task<ApiActionResult> AddTracksToPlaylistAsync(string playlistId, IReadOnlyList<TrackItem> tracks, CancellationToken ct = default)
+    {
+        if (tracks.Count is < 1 or > 2000) return new(false, "一次请选择 1 到 2,000 首歌曲");
+        var ids = new HashSet<long>();
+        var songs = new List<object>();
+        foreach (var track in tracks)
+        {
+            if (!long.TryParse(track.Id, out var id) || id <= 0 || track.IsMissing)
+                return new(false, "请只选择曲库歌曲");
+            if (ids.Add(id)) songs.Add(new { track_id = id });
+        }
+        var (ok, document, error) = await SendJsonWithBodyAsync(HttpMethod.Post, "/api/lists/playlist-writes/batch",
+            new { ids = new[] { playlistId }, songs }, ct, TimeSpan.FromSeconds(105));
+        using var response = document;
+        if (!ok) return new(false, error);
+        if (response == null || !response.RootElement.TryGetProperty("targets", out var targets) ||
+            targets.ValueKind != JsonValueKind.Array || targets.GetArrayLength() != 1 || GetString(targets[0], "id") != playlistId)
+            return new(false, "未收到全部写入结果，请刷新后核对");
+        var target = targets[0];
+        var success = GetString(target, "status") is "changed" or "unchanged" or "queued";
+        return new(success, GetString(target, "message") ?? (success ? "已更新歌单" : "请刷新后核对歌单"));
+    }
+
+    /// <summary>服务器的转存配置好了没有；没配好时不显示转存入口。</summary>
+    public async Task<bool> IsAcquireReadyAsync(CancellationToken ct = default)
+    {
+        if (!HomeControlAllowed) return false;
+        try
+        {
+            using var doc = await GetJsonAsync("/api/acquire", ct);
+            return doc is not null && doc.RootElement.TryGetProperty("status", out var status) &&
+                status.ValueKind == JsonValueKind.Object && GetBool(status, "ready");
+        }
+        catch (Exception e) when (e is not OperationCanceledException) { return false; }
+    }
+
+    public async Task<ApiActionResult> AcquireTracksAsync(IReadOnlyList<TrackItem> tracks, CancellationToken ct = default)
+    {
+        if (!HomeControlAllowed) return new(false, "当前使用纯听模式");
+        var pending = tracks.Where(t => !t.IsMissing).DistinctBy(t => t.Id).ToList();
+        if (pending.Count == 0) return new(false, "没有可转存的歌曲");
+        var token = _bearerToken;
+        int confirmed = 0, existing = 0, failed = 0;
+        foreach (var chunk in pending.Chunk(50))
+        {
+            if (ct.IsCancellationRequested || !HomeControlAllowed || token != _bearerToken)
+                return new(false, $"已确认 {confirmed} 首，账号或播放模式变更，已停止提交");
+            var songs = chunk.Select(t => new { key = t.Id.StartsWith("name:", StringComparison.Ordinal) ? "" : t.Id,
+                title = t.Title, artist = t.ArtistName, album = t.AlbumTitle });
+            var (ok, document, error) = await SendJsonWithBodyAsync(HttpMethod.Post, "/api/acquire/tasks", new { songs }, ct, TimeSpan.FromSeconds(35));
+            using var response = document;
+            if (!ok || response == null || !response.RootElement.TryGetProperty("tasks", out var tasks) ||
+                tasks.ValueKind != JsonValueKind.Array || tasks.GetArrayLength() != chunk.Length)
+                return new(false, $"已确认 {confirmed} 首，剩余 {pending.Count - confirmed} 首请核对队列后重试。{error}");
+            foreach (var task in tasks.EnumerateArray())
+            {
+                switch (GetString(task, "status"))
+                {
+                    case "existed": existing++; break;
+                    case "failed": failed++; break;
+                }
+            }
+            confirmed += chunk.Length;
+        }
+        return new(failed == 0, $"队列中 {confirmed - existing - failed} 首，曲库已有 {existing} 首，失败 {failed} 首");
+    }
+
     public async Task<ApiActionResult> AddTrackToServerPlaylistsAsync(IReadOnlyList<string> playlistIds, TrackItem track, CancellationToken ct = default)
     {
         if (!HomeControlAllowed)
@@ -2047,7 +2436,9 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
                 else if (GetBool(reply.RootElement, "queued")) pending++;
                 else if (GetBool(reply.RootElement, "changed")) added++;
             }
-            var summary = $"已加入 {added} 张歌单，排队 {pending} 张";
+            var summary = pending == 0 ? $"已加入 {added} 张歌单"
+                : added == 0 ? $"已提交转存，入库后自动加入 {pending} 张歌单"
+                : $"已加入 {added} 张歌单，另有 {pending} 张等待转存";
             return failed.Count == 0 ? new(true, added + pending > 0 ? summary : "歌单中已有这首歌")
                 : new(false, $"{summary}，失败 {failed.Count} 张。{failed[0]}");
         }
@@ -2061,7 +2452,8 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
         if (outcome.Error.Length > 0)
             return new(false, $"已加入 {outcome.Changed} 张，排队 {outcome.Queued} 张。{outcome.Error}");
         if (outcome.Queued > 0)
-            return new(true, $"已加入 {outcome.Changed} 张，另有 {outcome.Queued} 张等待转存");
+            return new(true, outcome.Changed == 0 ? $"已提交转存，入库后自动加入 {outcome.Queued} 张歌单"
+                : $"已加入 {outcome.Changed} 张，另有 {outcome.Queued} 张等待转存");
         return new(true, outcome.Changed > 0 ? $"已将《{track.Title}》加入 {outcome.Changed} 张歌单" : "歌单中已有这首歌");
     }
 
@@ -2121,6 +2513,18 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
         return doc is null ? Array.Empty<TrackItem>() : ParseRemoteQueueItems(doc.RootElement, "songs");
     }
 
+    public async Task<ListAboutModel?> GetListAboutAsync(string listId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(listId)) return null;
+        try
+        {
+            using var doc = await GetJsonAsync($"/api/client/v1/lists/{Uri.EscapeDataString(listId)}/about", ct);
+            return doc is null ? null : ListAboutModel.From(doc.RootElement);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch { return null; }
+    }
+
     public async Task<IReadOnlyList<TrackItem>> GetChartTracksAsync(string platform, string chartKey, CancellationToken ct = default)
     {
         var listId = $"chart:{platform}:{chartKey}";
@@ -2153,7 +2557,7 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
                     var album = GetString(e, "album") ?? "";
                     var rawSrc = GetString(e, "source") ?? platform;
                     var rawOrigin = GetString(e, "origin") ?? "";
-                    var src = state == "missing" ? "缺失" : SourceNames.DisplayName(rawSrc, rawOrigin);
+                    var src = state == "missing" ? "缺失" : GetBool(e, "by_name") ? "按歌名找" : SourceNames.DisplayName(rawSrc, rawOrigin);
                     list.Add(new TrackItem(key, title, artist, artist, album, album,
                         TimeSpan.FromMilliseconds(GetLong(e, "duration_ms")),
                         "", 0, 0, 0, ResolveAbsoluteCoverUrl(GetString(e, "cover")),
@@ -2363,6 +2767,7 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
         var folderEmpty = false;
         string? folderEmptySince = null;
         var librarySkippedCount = 0;
+        MusicFolderState? musicFolders = null;
         var feiniuEnabled = false;
 
         using (var doc = tLib.Result)
@@ -2446,6 +2851,8 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
                         }
                     }
                 }
+
+                musicFolders = ReadMusicFolderState(r, folderPath, folderWhy);
 
                 if (r.TryGetProperty("sources", out var srcArr) && srcArr.ValueKind == JsonValueKind.Array)
                 {
@@ -2559,8 +2966,8 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
                 var usedBytes = GetLong(r, "used_bytes");
                 cacheUsedGb = usedBytes / (1024.0 * 1024.0 * 1024.0);
                 var dataDir = r.TryGetProperty("data", out var dataEl) && dataEl.ValueKind == JsonValueKind.Object ? (GetString(dataEl, "dir") ?? "") : "";
-                long? dataFree = r.TryGetProperty("data", out dataEl) && dataEl.TryGetProperty("free_bytes", out var df) && df.TryGetInt64(out var dfv) ? dfv : null;
-                long? dataDisk = r.TryGetProperty("data", out dataEl) && dataEl.TryGetProperty("disk_bytes", out var dd) && dd.TryGetInt64(out var ddv) ? ddv : null;
+                long? dataFree = r.TryGetProperty("data", out dataEl) && dataEl.ValueKind == JsonValueKind.Object && dataEl.TryGetProperty("free_bytes", out var df) && df.ValueKind == JsonValueKind.Number && df.TryGetInt64(out var dfv) ? dfv : null;
+                long? dataDisk = r.TryGetProperty("data", out dataEl) && dataEl.ValueKind == JsonValueKind.Object && dataEl.TryGetProperty("disk_bytes", out var dd) && dd.ValueKind == JsonValueKind.Number && dd.TryGetInt64(out var ddv) ? ddv : null;
 
                 string? cacheDir = null;
                 string? cacheBy = null;
@@ -2570,8 +2977,8 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
                 {
                     cacheDir = GetString(cd, "dir");
                     cacheBy = GetString(cd, "by");
-                    if (cd.TryGetProperty("free_bytes", out var cf) && cf.TryGetInt64(out var cfv)) cacheFree = cfv;
-                    if (cd.TryGetProperty("disk_bytes", out var cdk) && cdk.TryGetInt64(out var cdkv)) cacheDisk = cdkv;
+                    if (cd.TryGetProperty("free_bytes", out var cf) && cf.ValueKind == JsonValueKind.Number && cf.TryGetInt64(out var cfv)) cacheFree = cfv;
+                    if (cd.TryGetProperty("disk_bytes", out var cdk) && cdk.ValueKind == JsonValueKind.Number && cdk.TryGetInt64(out var cdkv)) cacheDisk = cdkv;
                 }
 
                 long songsBytes = 0;
@@ -2661,9 +3068,9 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
         {
             if (doc is not null)
             {
-                publicBaseUrl = GetString(doc.RootElement, "url") ?? "";
+                publicBaseUrl = ResolveJsonUrlParts(doc.RootElement, "url", "url_parts");
                 publicUrlFrom = GetString(doc.RootElement, "from") ?? "";
-                publicUrlConfig = GetString(doc.RootElement, "config") ?? "";
+                publicUrlConfig = ResolveJsonUrlParts(doc.RootElement, "config", "config_parts");
             }
         }
 
@@ -2782,7 +3189,7 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
                             GetString(h, "keyword"),
                             GetBool(h, "has_signing_secret"),
                             GetString(h, "chat_id"),
-                            h.TryGetProperty("thread_id", out var tid) && tid.TryGetInt32(out var tv) ? tv : null,
+                            h.TryGetProperty("thread_id", out var tid) && tid.ValueKind == JsonValueKind.Number && tid.TryGetInt32(out var tv) ? tv : null,
                             GetString(h, "secret"),
                             history ?? new List<string>(),
                             rawUrl,
@@ -2796,9 +3203,9 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
         ListeningSettings? listening = null;
         using (var doc = tListen.Result)
         {
-            if (doc is not null)
+            if (doc?.RootElement is { ValueKind: JsonValueKind.Object } r && ValidBools(r, "listen", "idle", "sleep", "together") &&
+                ValidInts(r, "interval_ms", "idle_ms", "quiet_min") && ValidStrings(r, "sleep_from", "sleep_to"))
             {
-                var r = doc.RootElement;
                 string? clockZone = null;
                 int? clockOffset = null;
                 if (r.TryGetProperty("clock", out var ck) && ck.ValueKind == JsonValueKind.Object)
@@ -2807,15 +3214,15 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
                     clockOffset = GetInt(ck, "offset_min");
                 }
                 listening = new ListeningSettings(
-                    GetBool(r, "listen"),
+                    GetBool(r, "listen", true),
                     GetInt(r, "interval_ms", 1000),
-                    GetBool(r, "idle"),
-                    GetInt(r, "idle_ms", 5000),
-                    GetInt(r, "quiet_min", 5),
+                    GetBool(r, "idle", true),
+                    GetInt(r, "idle_ms", 6000),
+                    GetInt(r, "quiet_min", 10),
                     GetBool(r, "sleep"),
-                    GetString(r, "sleep_from") ?? "00:00",
+                    GetString(r, "sleep_from") ?? "01:00",
                     GetString(r, "sleep_to") ?? "07:00",
-                    GetBool(r, "together"),
+                    GetBool(r, "together", true),
                     clockZone,
                     clockOffset);
             }
@@ -2825,11 +3232,11 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
         PlayingSettings? playing = null;
         using (var doc = tPlaying.Result)
         {
-            if (doc is not null)
+            if (doc?.RootElement is { ValueKind: JsonValueKind.Object } r && ValidBools(r, "single") && ValidInts(r, "hours") &&
+                ValidStrings(r, "pool"))
             {
-                var r = doc.RootElement;
                 playing = new PlayingSettings(
-                    GetBool(r, "single"),
+                    GetBool(r, "single", true),
                     GetString(r, "pool") ?? "library",
                     GetInt(r, "hours", 3));
             }
@@ -2839,32 +3246,32 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
         AcquireOverviewModel? acquire = null;
         using (var doc = tAcquire.Result)
         {
-            if (doc is not null)
+            if (doc?.RootElement is { ValueKind: JsonValueKind.Object } r && r.TryGetProperty("settings", out var sEl) &&
+                ValidBools(sEl, "auto_favorite", "auto_playlist", "auto_scan", "embed_tags", "embed_cover", "embed_lyrics", "lrc", "save_album_cover") &&
+                ValidStrings(sEl, "place", "subdir", "layout", "prefer_quality", "duplicate_policy"))
             {
-                var r = doc.RootElement;
-                var sEl = r.TryGetProperty("settings", out var se) && se.ValueKind == JsonValueKind.Object ? se : default;
                 var stEl = r.TryGetProperty("status", out var ste) && ste.ValueKind == JsonValueKind.Object ? ste : default;
                 var setModel = new AcquireSettingsModel(
-                    sEl.ValueKind == JsonValueKind.Object && GetBool(sEl, "auto_favorite"),
-                    sEl.ValueKind == JsonValueKind.Object && GetBool(sEl, "auto_playlist"),
-                    sEl.ValueKind == JsonValueKind.Object && GetBool(sEl, "auto_scan"),
-                    sEl.ValueKind == JsonValueKind.Object ? (GetString(sEl, "place") ?? "") : "",
-                    sEl.ValueKind == JsonValueKind.Object ? (GetString(sEl, "subdir") ?? "") : "",
-                    sEl.ValueKind == JsonValueKind.Object ? (GetString(sEl, "layout") ?? "artist_dir") : "artist_dir",
-                    sEl.ValueKind == JsonValueKind.Object ? (GetString(sEl, "prefer_quality") ?? "lossless") : "lossless",
-                    sEl.ValueKind == JsonValueKind.Object ? (GetString(sEl, "duplicate_policy") ?? "skip") : "skip",
-                    sEl.ValueKind != JsonValueKind.Object || GetBool(sEl, "embed_tags"),
-                    sEl.ValueKind != JsonValueKind.Object || GetBool(sEl, "embed_cover"),
-                    sEl.ValueKind == JsonValueKind.Object && GetBool(sEl, "embed_lyrics"),
-                    sEl.ValueKind != JsonValueKind.Object || GetBool(sEl, "lrc"),
-                    sEl.ValueKind == JsonValueKind.Object && GetBool(sEl, "save_album_cover"));
+                    GetBool(sEl, "auto_favorite", true),
+                    GetBool(sEl, "auto_playlist", true),
+                    GetBool(sEl, "auto_scan", true),
+                    GetString(sEl, "place") ?? "",
+                    GetString(sEl, "subdir") ?? "",
+                    GetString(sEl, "layout") ?? "flat",
+                    GetString(sEl, "prefer_quality") ?? "lossless",
+                    GetString(sEl, "duplicate_policy") ?? "skip",
+                    GetBool(sEl, "embed_tags", true),
+                    GetBool(sEl, "embed_cover", true),
+                    GetBool(sEl, "embed_lyrics", true),
+                    GetBool(sEl, "lrc", true),
+                    GetBool(sEl, "save_album_cover"));
 
                 var places = new List<AcquirePlaceItem>();
                 if (stEl.ValueKind == JsonValueKind.Object && stEl.TryGetProperty("places", out var plArr) && plArr.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var pl in plArr.EnumerateArray())
                     {
-                        long? fb = pl.TryGetProperty("free_bytes", out var fbe) && fbe.TryGetInt64(out var fbv) ? fbv : null;
+                        long? fb = pl.TryGetProperty("free_bytes", out var fbe) && fbe.ValueKind == JsonValueKind.Number && fbe.TryGetInt64(out var fbv) ? fbv : null;
                         places.Add(new AcquirePlaceItem(
                             GetString(pl, "id") ?? "",
                             GetString(pl, "label") ?? "",
@@ -2894,9 +3301,9 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
         CommentsSettingsModel? comments = null;
         using (var doc = tComments.Result)
         {
-            if (doc is not null)
+            if (doc is not null && ValidBools(doc.RootElement, "on", "covers"))
             {
-                comments = new CommentsSettingsModel(GetBool(doc.RootElement, "on"), GetBool(doc.RootElement, "covers"));
+                comments = new CommentsSettingsModel(GetBool(doc.RootElement, "on", true), GetBool(doc.RootElement, "covers", true));
             }
         }
 
@@ -2958,13 +3365,15 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
         var neteaseLinked = false;
         string? neteaseName = null;
         var neteaseVip = false;
+        var neteasePreferVip = true;
         using (var doc = tNetease.Result)
         {
             if (doc is not null)
             {
                 neteaseLinked = GetBool(doc.RootElement, "linked");
                 neteaseName = GetString(doc.RootElement, "name");
-                neteaseVip = GetBool(doc.RootElement, "vip");
+                neteaseVip = GetBool(doc.RootElement, "vip") && !GetBool(doc.RootElement, "expired");
+                neteasePreferVip = !doc.RootElement.TryGetProperty("prefer_vip", out _) || GetBool(doc.RootElement, "prefer_vip");
             }
         }
 
@@ -2974,6 +3383,7 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
             Xiaomi: xiaomi,
             LibrarySources: libSources,
             LibraryReported: libraryReported,
+            MusicFolders: musicFolders,
             OnlineSources: onlineSources,
             Webhooks: webhooks,
             PublicBaseUrl: publicBaseUrl,
@@ -3014,6 +3424,7 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
             NeteaseLinked: neteaseLinked,
             NeteaseName: neteaseName,
             NeteaseVip: neteaseVip,
+            NeteasePreferVip: neteasePreferVip,
             UpdatePackaged: updatePackaged,
             UpdateEarly: updateEarly,
             UpdateInstallable: updateInstallable,
@@ -3057,6 +3468,44 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
 
     public Task<ApiActionResult> ForgetEmptyFolderAsync(CancellationToken ct = default)
         => SendJsonAsync(HttpMethod.Post, "/api/library/forget-empty", new { }, "已清掉音乐文件夹的曲目记录，重新扫描会再读进来。", ct);
+
+    public async Task<(MusicFolderBrowse? Folder, string Error)> BrowseMusicFoldersAsync(string dir, CancellationToken ct = default)
+    {
+        var query = dir.Length == 0 ? "" : "?dir=" + Uri.EscapeDataString(dir);
+        var (ok, doc, error) = await SendJsonWithBodyAsync(HttpMethod.Get, "/api/library/folder/browse" + query, null, ct);
+        using (doc)
+        {
+            if (!ok || doc is null) return (null, ok ? "文件夹列不出来，请重试" : error);
+            var r = doc.RootElement;
+            return (new MusicFolderBrowse(GetString(r, "dir") ?? "", GetString(r, "parent") ?? "",
+                ReadMusicFolders(r, "dirs", "path"), ReadMusicFolders(r, "authorized", "path")), "");
+        }
+    }
+
+    public Task<ApiActionResult> AddMusicFolderAsync(string dir, CancellationToken ct = default)
+        => SendJsonAsync(HttpMethod.Post, "/api/library/folder/extra", new { dir }, "已添加文件夹，正在扫描。", ct);
+
+    public Task<ApiActionResult> RemoveMusicFolderAsync(string name, CancellationToken ct = default)
+        => SendJsonAsync(HttpMethod.Delete, "/api/library/folder/extra/" + Uri.EscapeDataString(name), null, "已移出曲库，文件没有动。", ct);
+
+    private static IReadOnlyList<MusicFolder> ReadMusicFolders(JsonElement parent, string list, string path)
+    {
+        var folders = new List<MusicFolder>();
+        if (parent.TryGetProperty(list, out var rows) && rows.ValueKind == JsonValueKind.Array)
+            foreach (var row in rows.EnumerateArray())
+                folders.Add(new MusicFolder(GetString(row, "name") ?? "", GetString(row, path) ?? "", GetString(row, "error") ?? ""));
+        return folders;
+    }
+
+    private static MusicFolderState? ReadMusicFolderState(JsonElement library, string? inUse, string? why)
+    {
+        var packaged = GetBool(library, "packaged");
+        if (!library.TryGetProperty("folder_extra", out _) || !packaged && why == "not_docker") return null;
+        var main = GetString(library, "folder_main_dir") ?? "";
+        // 没挂 /music 时它只是个默认值，不是用户选的文件夹
+        if (main == "/music" && (packaged || why == "missing" || inUse != main)) main = "";
+        return new MusicFolderState(main, ReadMusicFolders(library, "folder_extra", "dir"), packaged);
+    }
 
     public async Task<IReadOnlyList<FeiniuDiscoveredServer>> DiscoverFeiniuAsync(CancellationToken ct = default)
     {
@@ -3258,7 +3707,7 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
         using (doc)
         {
             var r = doc.RootElement;
-            int? st = r.TryGetProperty("status", out var sEl) && sEl.TryGetInt32(out var sv) ? sv : null;
+            int? st = r.TryGetProperty("status", out var sEl) && sEl.ValueKind == JsonValueKind.Number && sEl.TryGetInt32(out var sv) ? sv : null;
             return new PublicUrlCheckResult(
                 GetBool(r, "ok"),
                 GetString(r, "url") ?? url,
@@ -3300,6 +3749,9 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
 
     public Task<ApiActionResult> LogoutNeteaseAsync(CancellationToken ct = default)
         => SendJsonAsync(HttpMethod.Delete, "/api/sources/netease/account", null, "已退出网易云账号。", ct);
+
+    public Task<ApiActionResult> SetNeteasePreferVipAsync(bool prefer, CancellationToken ct = default)
+        => SendJsonAsync(HttpMethod.Put, "/api/sources/netease/prefer", new { prefer_vip = prefer }, prefer ? "已打开会员优先。" : "已关闭会员优先。", ct);
 
     public Task<ApiActionResult> SaveSubsonicServerAsync(string name, string url, string user, string password, string? id = null, CancellationToken ct = default)
     {
@@ -3462,7 +3914,7 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
         }
     }
 
-    public Task<ApiActionResult> SaveWebhookAsync(string provider, string name, string url, string? keyword, string? signingSecret, string? botToken, string? chatId, int? threadId, IReadOnlyList<string> events, bool on = true, string? id = null, IReadOnlyDictionary<string, string>? templates = null, CancellationToken ct = default)
+    public Task<ApiActionResult> SaveWebhookAsync(string provider, string name, string url, string? keyword, string? signingSecret, string? botToken, string? chatId, int? threadId, IReadOnlyList<string> events, bool on = true, string? id = null, IReadOnlyDictionary<string, string>? templates = null, bool clearSigningSecret = false, CancellationToken ct = default)
     {
         var method = string.IsNullOrWhiteSpace(id) ? HttpMethod.Post : HttpMethod.Put;
         var path = string.IsNullOrWhiteSpace(id) ? "/api/hooks" : $"/api/hooks/{Uri.EscapeDataString(id)}";
@@ -3473,10 +3925,7 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
             ["events"] = events,
             ["on"] = on
         };
-        if (templates is { Count: > 0 })
-        {
-            dict["templates"] = templates;
-        }
+        if (templates is not null) dict["templates"] = templates;
         if (provider == "telegram")
         {
             if (!string.IsNullOrWhiteSpace(botToken)) dict["bot_token"] = botToken.Trim();
@@ -3488,7 +3937,9 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
             // 修改已有目标且未更换 URL 时传空字符串，由服务端保留原地址，严禁回传脱敏 target 残串
             dict["url"] = string.IsNullOrWhiteSpace(url) ? "" : url.Trim();
             if (!string.IsNullOrWhiteSpace(keyword)) dict["keyword"] = keyword.Trim();
-            if (!string.IsNullOrWhiteSpace(signingSecret)) dict["signing_secret"] = signingSecret.Trim();
+            if (clearSigningSecret && method == HttpMethod.Put && provider is "feishu" or "dingtalk")
+                dict["clear_signing_secret"] = true;
+            else if (!string.IsNullOrWhiteSpace(signingSecret)) dict["signing_secret"] = signingSecret.Trim();
         }
         return SendJsonAsync(method, path, dict, "事件推送目标已保存。", ct);
     }
@@ -3822,6 +4273,52 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
     public Task<ApiActionResult> ChangeAdminPasswordAsync(string currentPassword, string newPassword, CancellationToken ct = default)
         => SendJsonAsync(HttpMethod.Put, "/api/me/password", new { current = currentPassword, @new = newPassword }, "密码已修改，你的其他设备已退出登录。", ct);
 
+    private BrandConfigModel ParseBrandElement(JsonElement r)
+    {
+        var preset = GetString(r, "preset");
+        if (string.IsNullOrWhiteSpace(preset)) preset = "koi";
+        var custom = GetBool(r, "custom");
+        var version = GetLong(r, "version");
+        string? ResolveUrl(string? rel)
+        {
+            if (string.IsNullOrWhiteSpace(rel)) return null;
+            if (rel.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || rel.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                return rel;
+            return $"{BaseUrl.TrimEnd('/')}{rel}";
+        }
+        return new BrandConfigModel(
+            preset,
+            custom,
+            version,
+            ResolveUrl(GetString(r, "image_url")),
+            ResolveUrl(GetString(r, "mark_url")));
+    }
+
+    public async Task<BrandConfigModel?> GetBrandAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            using var doc = await GetJsonAsync("/api/brand", ct);
+            if (doc is null || doc.RootElement.ValueKind != JsonValueKind.Object) return null;
+            return ParseBrandElement(doc.RootElement);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public async Task<(ApiActionResult Result, BrandConfigModel? Brand)> SetBrandPresetAsync(string preset, CancellationToken ct = default)
+    {
+        var (ok, doc, err) = await SendJsonWithBodyAsync(HttpMethod.Put, "/api/brand", new { preset }, ct);
+        using (doc)
+        {
+            if (!ok || doc is null || doc.RootElement.ValueKind != JsonValueKind.Object)
+                return (new ApiActionResult(false, string.IsNullOrWhiteSpace(err) ? "切换界面形象失败" : err), null);
+            return (new ApiActionResult(true, "已更新界面形象，所有设备自动同步"), ParseBrandElement(doc.RootElement));
+        }
+    }
+
     public async Task<FundingInfo?> GetFundingAsync(CancellationToken ct = default)
     {
         try
@@ -3881,7 +4378,7 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
     }
 
     private static double Yuan(JsonElement el, string name)
-        => el.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetDouble(out var v) && double.IsFinite(v) && v > 0 ? v : 0;
+        => el.ValueKind == JsonValueKind.Object && el.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetDouble(out var v) && double.IsFinite(v) && v > 0 ? v : 0;
 
     public async Task<byte[]?> DownloadBytesAsync(string url, CancellationToken ct = default)
     {
@@ -4051,6 +4548,9 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
         using (doc)
         {
             var r = doc.RootElement;
+            var message = GetString(r, "message") ?? "检测完成";
+            if (GetString(r, "ipv6_hint") is { Length: > 0 } hint)
+                message += "\n" + hint; // 只在 IPv4 上监听，而这个地址只能走 IPv6
             return (
                 GetBool(r, "can_save"),
                 GetString(r, "url") ?? url,
@@ -4058,7 +4558,7 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
                 GetBool(r, "stream_ok"),
                 GetBool(r, "insecure_http"),
                 GetString(r, "status") ?? "unreachable",
-                GetString(r, "message") ?? "检测完成"
+                message
             );
         }
     }
@@ -4112,7 +4612,8 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
             if (r.TryGetProperty("devices", out var list) && list.ValueKind == JsonValueKind.Array)
                 foreach (var d in list.EnumerateArray()) devices.Add((GetString(d, "name") ?? "", GetString(d, "status") ?? ""));
             return new NetworkState(GetString(r, "away_url") ?? "", GetBool(r, "away_verified"), GetString(r, "away_in_use") ?? "",
-                !r.TryGetProperty("can_transcode", out var can) || can.ValueKind != JsonValueKind.False, devices);
+                !r.TryGetProperty("can_transcode", out var can) || can.ValueKind != JsonValueKind.False, devices,
+                GetString(r, "ipv6_hint") ?? "");
         }
         catch when (!ct.IsCancellationRequested) { return null; }
     }
@@ -4257,21 +4758,48 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
 
     public IReadOnlyList<VoiceCommandGuide> GetVoiceCommandGuides() => _guideProvider.GetVoiceCommandGuides();
 
-    private static string? GetString(JsonElement el, string name)
-        => el.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
+    private static string ResolveJsonUrlParts(JsonElement el, string rawName, string partsName)
+    {
+        if (el.TryGetProperty(partsName, out var parts) && parts.ValueKind == JsonValueKind.Object)
+        {
+            var scheme = (GetString(parts, "scheme") ?? "").Trim();
+            var host = (GetString(parts, "host") ?? "").Trim();
+            if (scheme.Length > 0 && host.Length > 0)
+            {
+                var port = (GetString(parts, "port") ?? "").Trim();
+                var path = (GetString(parts, "path") ?? "").Trim().TrimEnd('/');
+                var formattedHost = host.Contains(':') && !host.StartsWith('[') ? $"[{host}]" : host;
+                return $"{scheme}://{formattedHost}{(port.Length > 0 ? ":" + port : "")}{path}";
+            }
+        }
+        return (GetString(el, rawName) ?? "").Trim().TrimEnd('/');
+    }
 
-    private static bool GetBool(JsonElement el, string name)
-        => el.TryGetProperty(name, out var p) && (p.ValueKind == JsonValueKind.True || p.ValueKind == JsonValueKind.False) && p.GetBoolean();
+    // 旧服务端可省略设置字段，已返回的字段必须符合类型。
+    private static bool ValidBools(JsonElement el, params string[] names)
+        => el.ValueKind == JsonValueKind.Object && names.All(name => !el.TryGetProperty(name, out var p) || p.ValueKind is JsonValueKind.True or JsonValueKind.False);
+
+    private static bool ValidStrings(JsonElement el, params string[] names)
+        => el.ValueKind == JsonValueKind.Object && names.All(name => !el.TryGetProperty(name, out var p) || p.ValueKind == JsonValueKind.String);
+
+    private static bool ValidInts(JsonElement el, params string[] names)
+        => el.ValueKind == JsonValueKind.Object && names.All(name => !el.TryGetProperty(name, out var p) || (p.ValueKind == JsonValueKind.Number && p.TryGetInt32(out _)));
+
+    private static string? GetString(JsonElement el, string name)
+        => el.ValueKind == JsonValueKind.Object && el.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
+
+    private static bool GetBool(JsonElement el, string name, bool fallback = false)
+        => el.ValueKind == JsonValueKind.Object && el.TryGetProperty(name, out var p) && p.ValueKind is JsonValueKind.True or JsonValueKind.False ? p.GetBoolean() : fallback;
 
     private static int GetInt(JsonElement el, string name, int fallback = 0)
-        => el.TryGetProperty(name, out var p) && p.TryGetInt32(out var v) ? v : fallback;
+        => el.ValueKind == JsonValueKind.Object && el.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetInt32(out var v) ? v : fallback;
 
     private static long GetLong(JsonElement el, string name, long fallback = 0)
-        => el.TryGetProperty(name, out var p) && p.TryGetInt64(out var v) ? v : fallback;
+        => el.ValueKind == JsonValueKind.Object && el.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetInt64(out var v) ? v : fallback;
 
     private static IReadOnlyList<string> GetStringArray(JsonElement el, string name)
     {
-        if (!el.TryGetProperty(name, out var arr) || arr.ValueKind != JsonValueKind.Array) return Array.Empty<string>();
+        if (el.ValueKind != JsonValueKind.Object || !el.TryGetProperty(name, out var arr) || arr.ValueKind != JsonValueKind.Array) return Array.Empty<string>();
         var list = new List<string>();
         foreach (var item in arr.EnumerateArray())
         {

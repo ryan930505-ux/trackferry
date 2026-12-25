@@ -284,8 +284,13 @@ func (s *Server) alarmCreate(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusForbidden, "forbidden", "这台音箱没有授权给你管理闹钟")
 			return
 		}
-		if _, err := s.Store.Device(r.Context(), devID); err != nil {
+		d, err := s.Store.Device(r.Context(), devID)
+		if err != nil {
 			writeError(w, http.StatusNotFound, "no_device", "目标音箱不存在")
+			return
+		}
+		if !d.InAccount {
+			writeError(w, http.StatusConflict, "device_missing", "目标音箱已不在账号中，换一台再试")
 			return
 		}
 	}
@@ -349,9 +354,17 @@ func (s *Server) alarmUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// 目标集合没变时，允许修改或关闭留在已解绑音箱上的旧闹钟；重新启用、
+	// 增减音箱或把闹钟改到已不在账号中的音箱时，则要求重新选择有效设备。
+	sameTargets := strings.Join(existing.DeviceIDs, ",") == strings.Join(in.DeviceIDs, ",")
 	for _, devID := range in.DeviceIDs {
-		if _, err := s.Store.Device(r.Context(), devID); err != nil {
+		d, err := s.Store.Device(r.Context(), devID)
+		if err != nil {
 			writeError(w, http.StatusNotFound, "no_device", "目标音箱不存在")
+			return
+		}
+		if !d.InAccount && (!sameTargets || (in.Enabled && !existing.Enabled)) {
+			writeError(w, http.StatusConflict, "device_missing", "目标音箱已不在账号中，换一台再试")
 			return
 		}
 	}

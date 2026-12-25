@@ -1,8 +1,11 @@
 package library
 
 import (
+	"context"
 	"maps"
 	"slices"
+	"strconv"
+	"strings"
 
 	"trackferry/internal/store"
 )
@@ -30,12 +33,83 @@ func (l *Library) setMarks(paths map[string]bool, combined bool) {
 	l.idx = x.mark(paths, combined)
 }
 
+// ListPath references of a different music root must never match by relative path.
+func (x *index) listIndex(ref string) (int, bool) {
+	path := ref
+	if strings.HasPrefix(path, "/") {
+		// Whose folder it names is settled by comparing the whole reference below.
+		scope, inside, ok := strings.Cut(path[1:], "/")
+		if !ok {
+			return 0, false
+		}
+		path = inside
+		if name, extra := x.extraName(scope); extra {
+			path = name + "/" + inside
+		}
+	}
+	i, ok := x.byPath[path]
+	if !ok {
+		return 0, false
+	}
+	t := x.rows[i]
+	if t.ListPath() == ref {
+		return i, true
+	}
+	for _, twin := range x.twins[t.ID] {
+		if twin.ListPath() == ref {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+func (l *Library) OtherMusicRoot(ref string) bool {
+	x := l.index()
+	root := x.listRoot
+	if strings.HasPrefix(ref, "/") {
+		if scope, _, _ := strings.Cut(ref[1:], "/"); scope != "" {
+			if _, extra := x.extraName(scope); extra {
+				return false
+			}
+		}
+		return root == "" || !strings.HasPrefix(ref, "/"+root+"/")
+	}
+	return root != "" && l.ServerOf(ref) == nil && defaultSourceOf(store.TrackRow{GUID: "remote", Path: ref}) == ""
+}
+
+func (l *Library) ByListPath(ref string) (store.TrackRow, bool) {
+	x := l.index()
+	i, ok := x.listIndex(ref)
+	if !ok {
+		return store.TrackRow{}, false
+	}
+	return x.rows[i], true
+}
+
 // Mark marks one song of the library, or takes the mark off, while the marks are in use.
 func (l *Library) Mark(path string, on bool) {
+	if id, changed := l.mark(path, on); changed {
+		l.noteMark(id)
+	}
+}
+
+// noteMark tells the clients' sync that a song's heart changed: an online favourite that
+// is a song of the library lights it too, and only this says so.
+func (l *Library) noteMark(id int64) {
+	if l.st == nil {
+		return
+	}
+	version, err := l.st.RecordLibraryChange(context.Background(), store.EntityTrack, strconv.FormatInt(id, 10), store.ChangeUpsert)
+	if err == nil {
+		l.PublishFavorite(version)
+	}
+}
+
+func (l *Library) mark(path string, on bool) (int64, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.marks == nil {
-		return
+		return 0, false
 	}
 	l.marks = maps.Clone(l.marks)
 	if on {
@@ -44,14 +118,16 @@ func (l *Library) Mark(path string, on bool) {
 		delete(l.marks, path)
 	}
 	x := *l.idx
-	i, ok := x.byPath[path]
+	i, ok := x.listIndex(path)
 	if !ok {
-		return
+		return 0, false
 	}
+	was := x.rows[i].Favorite
 	x.rows = slices.Clone(x.rows)
 	x.stored = maps.Clone(x.stored)
 	x.markRow(i, x.marked(i, l.marks) || l.combinedMarks && x.originalMark(i, true))
 	l.idx = &x
+	return x.rows[i].ID, x.rows[i].Favorite != was
 }
 
 // mark shows marks on the index's rows; with nil, the rows as saved come back.
@@ -84,11 +160,11 @@ func (x *index) originalMark(i int, remoteOnly bool) bool {
 
 func (x *index) marked(i int, paths map[string]bool) bool {
 	row := x.rows[i]
-	if paths[row.Path] {
+	if paths[row.ListPath()] {
 		return true
 	}
 	for _, twin := range x.twins[row.ID] {
-		if paths[twin.Path] {
+		if paths[twin.ListPath()] {
 			return true
 		}
 	}

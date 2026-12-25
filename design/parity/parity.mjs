@@ -10,7 +10,7 @@
 // 不带 --write 是核对：有出入就列出来并以 1 退出；带 --write 是以网页为准重写基准。
 // spec / shots 默认先构建管理页，再在 18581 端口起一个演示服（不和开着的 18561 抢），用完关掉；
 // 已有服务时用 --base http://127.0.0.1:18561 --no-build 跳过。
-import { createRequire } from 'node:module';
+import { inPairs, launchBrowser } from '../../web/tests/browser.mjs';
 import { readFile, writeFile, mkdir, readdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
@@ -30,14 +30,6 @@ const cmd = args[0];
 const write = args.includes('--write');
 const noBuild = args.includes('--no-build');
 const baseArg = args.includes('--base') ? args[args.indexOf('--base') + 1] : '';
-
-let chromium;
-try {
-  ({ chromium } = createRequire(path.join(WEB, 'package.json'))('playwright'));
-} catch {
-  console.error('✗ 缺少 playwright：先运行 (cd web && npm ci)');
-  process.exit(2);
-}
 
 const readJSON = async (f) => JSON.parse(await readFile(f, 'utf8'));
 const writeJSON = (f, v) => writeFile(f, JSON.stringify(v, null, 2) + '\n');
@@ -150,7 +142,7 @@ async function withServer(fn) {
   console.log(`▸ 启动演示服 ${base}`);
   const child = spawn('go', ['run', './cmd/demo', 'preview'], {
     cwd: ROOT, detached: true, stdio: ['ignore', 'ignore', 'pipe'],
-    env: { ...process.env, TRACKFERRY_PREVIEW_PORT: port, TRACKFERRY_PREVIEW_PASSWORD: '123456', TRACKFERRY_PREVIEW_OFFLINE: '1' },
+    env: { ...process.env, TRACKFERRY_PREVIEW_PORT: port, TRACKFERRY_PREVIEW_PASSWORD: '123456', TRACKFERRY_PREVIEW_OFFLINE: '1', TRACKFERRY_PREVIEW_NO_MV: '1' },
   });
   let err = '';
   child.stderr.on('data', (d) => { err += d; });
@@ -304,7 +296,7 @@ async function shots(browser, base) {
   const made = new Set();
   const scratch = await browser.newPage();
   for (const shot of target.shots) {
-    for (const id of shot.presets) {
+    await inPairs(shot.presets, async (id) => {
       const preset = all.find((p) => p.id === id);
       const pg = target.pages.find((p) => p.id === shot.page);
       const ctx = await context(browser, base, target, preset, target.shotScale);
@@ -314,28 +306,59 @@ async function shots(browser, base) {
       const name = `${pg.id}-${preset.id}.png`;
       made.add(name);
       const file = path.join(REF, name);
-      if (write) { await writeFile(file, png); continue; }
-      if (!existsSync(file)) { problems.push(`${name}：还没有基准图`); continue; }
+      if (!existsSync(file)) { if (write) await writeFile(file, png); else problems.push(`${name}：还没有基准图`); return; }
       const ratio = await diffRatio(scratch, png, await readFile(file));
       if (ratio > target.shotTolerance) {
+        if (write) { await writeFile(file, png); console.log(`  ${name} 变了 ${(ratio * 100).toFixed(2)}%，已更新`); return; }
         const out = path.join(os.tmpdir(), 'trackferry-parity');
         await mkdir(out, { recursive: true });
         await writeFile(path.join(out, name), png);
         problems.push(`${name}：${(ratio * 100).toFixed(2)}% 像素不同（上限 ${(target.shotTolerance * 100).toFixed(2)}%），现在的截图在 ${path.join(out, name)}`);
       }
-    }
+    });
   }
   await scratch.close();
   for (const f of await readdir(REF)) if (f.endsWith('.png') && !made.has(f)) problems.push(`${f}：targets.json 里已经没有这张`);
-  if (write) { console.log(`✓ 已写 ${made.size} 张基准图到 design/parity/reference/`); return true; }
+  if (write) { console.log(`✓ ${made.size} 张基准图已是现在的样子`); return true; }
   if (problems.length) {
     console.error(`✗ 网页截图和基准图对不上：\n  ` + problems.join('\n  '));
-    console.error('  网页是有意改的：node design/parity/parity.mjs shots --write');
+    console.error('  网页是有意改的：scripts/verify.sh --accept-ui');
   } else console.log(`✓ 网页截图与 ${made.size} 张基准图一致`);
   return problems.length === 0;
 }
 
-const browser = await chromium.launch();
+// 只在本次启动的离线演示服上写入，保留正式服务端的图片安全策略。
+async function brandUpload(browser, base) {
+  const target = await readJSON(path.join(HERE, 'targets.json'));
+  const ctx = await context(browser, base, target, (await presets())[0], 2);
+  try {
+    const page = await ctx.newPage();
+    page.setDefaultTimeout(10000);
+    await page.goto(base + '/#/account');
+    const section = page.locator('#set-brand');
+    await section.locator('.st-toggle').click();
+    await section.locator('input[type=file]').setInputFiles(path.join(WEB, 'src/assets/brand/presets/kitten.webp'));
+    const preview = page.locator('.brand-crop-stage canvas');
+    await page.locator('.brand-crop-acts .btn-primary:enabled').waitFor();
+    const before = await preview.evaluate(c => c.toDataURL());
+    await page.locator('.brand-crop-zoom input').press('ArrowRight');
+    await page.waitForFunction(initial => document.querySelector('.brand-crop-stage canvas')?.toDataURL() !== initial, before);
+    await page.locator('.brand-crop-acts .btn-primary').click();
+    await section.locator('.brand-custom[aria-checked=true]').waitFor();
+    const config = await (await ctx.request.get(base + '/api/brand')).json();
+    if (config.preset !== 'custom') throw new Error('自定义形象未保存');
+    for (const [route, side] of [['image', 512], ['mark', 160]]) {
+      const png = await (await ctx.request.get(base + '/api/brand/' + route)).body();
+      if (png.readUInt32BE(16) !== side || png.readUInt32BE(20) !== side) throw new Error('形象尺寸不符');
+    }
+    await section.locator('.brand-actions .btn-quiet').click();
+    await section.locator('.brand-custom').waitFor({ state: 'detached' });
+    if ((await (await ctx.request.get(base + '/api/brand')).json()).preset !== 'koi') throw new Error('删除后没有恢复锦鲤');
+    console.log('✓ 界面形象裁切、上传、删除与回退通过');
+  } finally { await ctx.close(); }
+}
+
+const browser = await launchBrowser();
 let ok = true;
 try {
   if (!['tokens', 'spec', 'shots', 'all'].includes(cmd)) {
@@ -347,6 +370,7 @@ try {
     await withServer(async (base) => {
       if (cmd === 'spec' || cmd === 'all') ok = (await spec(browser, base)) && ok;
       if (cmd === 'shots' || cmd === 'all') ok = (await shots(browser, base)) && ok;
+      if (cmd === 'all' && !baseArg) await brandUpload(browser, base);
     });
   }
 } catch (e) {

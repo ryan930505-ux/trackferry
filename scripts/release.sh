@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 v="${1:?用法：scripts/release.sh x.y.z}"
 [[ "$v" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "版本号必须是 x.y.z" >&2; exit 2; }
 if git rev-parse -q --verify "refs/tags/v$v" >/dev/null; then echo "v$v 已经发布过，版本号不能重用" >&2; exit 2; fi
-bash scripts/check-native.sh
+scripts/verify.sh # 先测现在的内容；下面改完版本号，只会补测受影响的
 
 grep -Eq "^## \[${v//./\\.}\] " CHANGELOG.md || {
   [ -n "$(scripts/release-notes.sh 未发布)" ] || { echo "CHANGELOG.md 的“未发布”是空的，先写清楚这一版改了什么" >&2; exit 2; }
@@ -25,9 +25,7 @@ grep -q "^changelog=${v}：" fnos-app/manifest || {
 (cd web && npm version "$v" --no-git-tag-version --allow-same-version >/dev/null)
 
 scripts/check-release.sh
-(cd web && npm ci --no-audit --no-fund && npm test && npm run build)
-go vet ./...
-go test -race ./...
+scripts/verify.sh
 
 msg="$(git rev-parse --git-path RELEASE_MSG)"
 cat > "$msg" <<MSG
@@ -43,5 +41,5 @@ $v 准备好了。看过 git diff 后：
 
   git add -A && git commit -F $msg
   git push origin main
-  scripts/publish.sh            测试、构建并推送镜像、打标签、创建 Release
+  scripts/publish.sh            构建并推送镜像、打标签、创建 Release
 MSG

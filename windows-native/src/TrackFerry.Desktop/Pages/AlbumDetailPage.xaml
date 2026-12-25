@@ -47,6 +47,7 @@
                 <TextBlock x:Name="AlbumTitleText" Text="潮汐手记" FontSize="30" FontWeight="Bold" Foreground="{ThemeResource TfInkBrush}" />
                 <TextBlock x:Name="AlbumArtistText" Text="林渡舟" FontSize="15" Foreground="{ThemeResource TfInk2Brush}" />
                 <TextBlock x:Name="AlbumDescText" FontSize="13" Foreground="{ThemeResource TfInk3Brush}" TextWrapping="Wrap" MaxLines="2" />
+                <controls:ListAboutView x:Name="AboutView" />
 
                 <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,8,0,0">
                     <Button Style="{StaticResource TfPrimaryButtonStyle}" Click="OnPlayAlbumClick">

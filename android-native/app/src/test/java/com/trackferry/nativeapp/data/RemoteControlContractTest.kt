@@ -57,6 +57,62 @@ class RemoteControlContractTest {
     }
 
     @Test
+    fun longCastListIsShownButNotMoved() = runBlocking {
+        server.createContext("/api/client/v1/outputs/tv-1/snapshot") { exchange ->
+            val body = """{"playback":{"revision":"r0@5","entry":"e","index":0,"count":1,"phase":"playing"},
+                "items":[{"id":1,"title":"甲"}],"whole":false}""".toByteArray()
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        val base = "http://127.0.0.1:${server.address.port}"
+        val service = ClientApiService()
+        val repository = NetworkRepository(
+            filesDir = filesDir, apiService = service, routeSelector = RouteSelector(service),
+            serverConfigProvider = { ServerConfig(lanUrl = base, serverId = "srv", deviceToken = "demo") },
+            routeStatusProvider = { RouteStatus(RouteKind.Lan, base, serverId = "srv") },
+        )
+        assertEquals("甲", repository.tvSnapshot("tv-1").getOrThrow().tracks.single().title)
+        assertTrue(repository.takeTvSnapshot("tv-1").exceptionOrNull()?.message.orEmpty().contains("20,000"))
+    }
+
+    @Test
+    fun folderResumeUsesTrackIdentityAndRecursiveScope() = runBlocking {
+        val id = "fld:files:root"
+        server.createContext("/api/client/v1/folders/$id") { exchange ->
+            lastBody.set(exchange.requestURI.query)
+            val body = """{"folder":{"id":"$id"},"tracks":[{"id":2,"title":"乙"},{"id":1,"title":"甲"}],
+                "listening":{"ordered":true,"remember":true},"playback_id":"libfolder:$id:recursive",
+                "resume":{"recursive":true,"track_id":1,"index":0,"position_ms":3200}}""".toByteArray()
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        val queue = ClientApiService().getFolderDetail(
+            "http://127.0.0.1:${server.address.port}", "demo", id, recursive = true,
+        ).getOrThrow()
+        val resume = requireNotNull(queue.resume)
+        assertTrue(lastBody.get().contains("only=recursive"))
+        assertTrue(resume.recursive && queue.listening.ordered)
+        assertEquals("libfolder:$id:recursive", queue.playbackId)
+        assertEquals(1, queue.indexFor(resume))
+        assertEquals(-1, queue.indexFor(resume.copy(trackId = "missing")))
+        val client = ClientApiService()
+        val base = "http://127.0.0.1:${server.address.port}"
+        client.getFolderDetail(base, "demo", id, recursive = false).getOrThrow()
+        assertTrue(lastBody.get().contains("only=direct"))
+        client.getFolderDetail(base, "demo", id).getOrThrow()
+        assertFalse(lastBody.get().contains("only="))
+        server.createContext("/api/client/v1/folders/tree") { exchange ->
+            lastBody.set(exchange.requestURI.query)
+            val body = """{"enabled":true,"available":true}""".toByteArray()
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        val summary = client.getFoldersTree(base, "demo", summary = true).getOrThrow()
+        assertEquals("summary=1", lastBody.get())
+        assertTrue(summary.enabled && summary.available && summary.nodes.isEmpty())
+    }
+
+    @Test
     fun remoteSeekUsesTheProtocolFieldForEachTargetType() = runBlocking {
         val baseUrl = "http://127.0.0.1:${server.address.port}"
         val config = ServerConfig(

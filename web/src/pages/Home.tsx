@@ -14,8 +14,9 @@ import { TVButtons, useTVItems } from '../components/TVButtons';
 import { SwitchOutput } from '../components/SwitchOutput';
 import { activeTV, commandTV, tvPosition, tvTarget } from '../tv';
 import { Heart } from '../components/Heart';
-import { LyricSheet, Progress, useSeek, useWords } from '../components/Lyrics';
-import { Bubbles, BUBBLES, bubblesOn, TalkSheet, useTalk } from '../components/Comments';
+import { MVTag } from '../components/MV';
+import { FindLyricsButton, LyricSheet, Progress, useSeek, useWords } from '../components/Lyrics';
+import { Bubbles, TalkButton, TalkSheet, useBubbles, useTalk } from '../components/Comments';
 import { Notice } from '../components/Notice';
 import { Play, PlaybackTarget } from '../components/Play';
 import { useToast } from '../components/Toast';
@@ -36,7 +37,8 @@ import { Buttons, HereButtons, watchText } from '../components/Speaker';
 import { clock, day, deviceTitle, length, singer } from '../copy';
 import type { Place } from '../nav';
 import { isServer, learnSources, line, ms, onlineFrom, outcome, pushed, resolveOrigin, sourceDisplayName, stopLabel, tally } from '../route';
-import { fishPicture, playingPicture, useWater } from '../stage/Stage';
+import { brandPicture, playingPicture, useWater } from '../stage/Stage';
+import { useBrand } from '../brand';
 
 const PAGE = 50;
 /** Rows of the log shown at once. */
@@ -277,8 +279,9 @@ export function Home({ devices, navigate, onRelink }: HomeProps) {
   const isHere = local && !!scene && scene === locally;
   const kept = tv ? undefined : mine.find((x) => x.command?.intent_kind === 'favorite');
 
+  const brand = useBrand();
   const native = !scene?.route || scene.route.decision === 'native';
-  const pic = native ? fishPicture : playingPicture(scene.route!, 1024);
+  const pic = native ? brandPicture(brand.imageUrl) : playingPicture(scene.route!, 1024);
   const ready = homeReady({ listen, tv: !!tv, canSettings, observer: !!obs, commands: !!cmds });
   useEffect(() => { if (ready) water?.show(pic); }, [water, pic.src, ready]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -287,8 +290,7 @@ export function Home({ devices, navigate, onRelink }: HomeProps) {
   const sung = native ? null : scene?.route;
   const talkSong = useMemo(() => (sung?.title ? { title: sung.title, artist: singer(sung.artist) ?? '', online: onlineKey || undefined } : null), [sung?.title, sung?.artist, onlineKey]);
   const talk = useTalk(talkSong);
-  const [bubbles, setBubbles_] = useState(bubblesOn);
-  const setBubbles = (on: boolean) => { setBubbles_(on); try { localStorage.setItem(BUBBLES, on ? '1' : '0'); } catch { /* for this visit only */ } };
+  const bubbles = useBubbles();
   // The sheet of comments: closed, open, or open at one of them.
   const [reading, setReading] = useState<{ at?: number } | null>(null);
   useEffect(() => { setReading(null); }, [talkSong?.title, talkSong?.artist]);
@@ -440,7 +442,7 @@ export function Home({ devices, navigate, onRelink }: HomeProps) {
   const tail = <>
     {listen ? <TimerButton /> : tv ? <SwitchOutput key={ear} source={tvTarget(tv.id)} devices={devices} /> : isHere ? <SwitchOutput key={ear} source={HERE} devices={devices} /> : deck ? <SwitchOutput key={ear} source={deck.device_id} devices={devices} /> : null}
     {scene && !tv && !isHere && <button type="button" className="foot-btn foot-flow" onClick={() => navigate(flowOf)} aria-label="看它怎么走" title="流转">{sign('M4 7h7c3 0 3 10 6 10h3M4 17h5M16 7h4M17.5 4.5 20 7l-2.5 2.5M17.5 14.5 20 17l-2.5 2.5')}</button>}
-    {talk && <button type="button" className={`foot-btn foot-talk ${bubbles ? 'on' : ''}`} aria-pressed={bubbles} onClick={() => setBubbles(!bubbles)} aria-label={bubbles ? '收起热评气泡' : '飘出热评气泡'} title={bubbles ? '收起热评' : '热评'}>{sign('M5 5.5h14a1.5 1.5 0 0 1 1.5 1.5v8.5a1.5 1.5 0 0 1-1.5 1.5h-7.5L7 20.5V17H5a1.5 1.5 0 0 1-1.5-1.5V7A1.5 1.5 0 0 1 5 5.5ZM8 10h8M8 13h5')}</button>}
+    {talk && <TalkButton />}
     {listen ? <HistoryButton /> : phone && !tv && <button type="button" className="foot-btn" onClick={() => { setPage(0); setHistory(true); }} aria-haspopup="dialog" aria-label="点歌记录" title="点歌记录">{sign('M12 7.5V12l3 2M4.6 9.5A8 8 0 1 1 4 12M4 5.5v4.2h4.2')}</button>}
   </>;
   const chip = listen ? <SourceChip navigate={navigate} /> : <>
@@ -514,16 +516,19 @@ export function Home({ devices, navigate, onRelink }: HomeProps) {
           {r && !native && (r.track_id || r.online) ? <div className="acts">
             <Heart key={`h${r.track_id || r.online}/${kept?.key}`} trackID={r.track_id} online={r.online} title={t} />
             <AddTo song={r.track_id ? { track_id: r.track_id } : { key: r.online! }} title={t} />
+            {r.track_id ? <MVTag className="mv-tag-big" song={{ id: r.track_id, title: t, artist: r.artist ?? '', album: r.album, cover: r.cover }} /> : null}
+            {!words && <FindLyricsButton trackID={r.track_id} onlineKey={r.online} title={t} />}
             {!listen && !r.track_id && r.online && <AcquireButton song={{ key: r.online, title: t, artist: singer(r.artist), album: singer(r.album) }} />}
           </div> : null}
           </div>
-          {words && <LyricSheet key={`l${scene?.key}`} words={words} now={now} big={wide} seek={now ? seek : undefined} own={playedFrom} />}
+          {words && <LyricSheet key={`l${scene?.key}`} words={words} now={now} big={wide} seek={now ? seek : undefined} own={playedFrom} songTitle={t} />}
           {(now || words) && <div className="transport" key={`p${scene?.key}`}>
-            {now ? <Progress now={now} total={total} seek={seek} aim={isHere ? h.seeking : far.aim} buffered={isHere ? h.buffered : undefined} estimated={!tv && !isHere} waiting={isHere ? h.waiting : tv ? playback?.phase === 'buffering' : now.phase === 'resuming'} /> : <span />}
+            {now ? <Progress now={now} total={total} seek={seek} aim={isHere ? h.seeking : far.aim} buffered={isHere ? h.buffered : undefined} estimated={!tv && !isHere} waiting={isHere ? h.waiting : tv ? playback?.phase === 'buffering' : now.phase === 'resuming'}
+              unseekableReason={isHere ? (h.unseekable ? '当前音频流不支持拖动进度' : undefined) : tv ? (playback?.phase === 'buffering' ? '电视正在缓冲，稍候即可拖动' : '电视当前暂不支持拖动进度') : '这首歌在音箱上暂不支持拖动进度'} /> : <span />}
             {words && <button type="button" className="expand" aria-pressed={wide} aria-label={wide ? '收起歌词' : '放大歌词'} onClick={() => setBig(!big)}><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d={wide ? 'M9 4v5H4M15 20v-5h5M4 4l5 5M20 20l-5-5' : 'M4 9V4h5M20 15v5h-5M4 4l6 6M20 20l-6-6'} fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /></svg></button>}
           </div>}
           {/* Stays while songs change: its list may be open. */}
-          {tv ? <TVButtons key={tv.id} device={tv} items={tvItems} queueError={television?.error} onQueue={() => { if (!tvItems) setQueueRead((n) => n + 1); }} foot={chip} tail={tail} />
+          {tv ? <TVButtons key={tv.id} device={tv} items={tvItems} need={television?.need} queueError={television?.error} onQueue={() => { if (!tvItems) setQueueRead((n) => n + 1); }} foot={chip} tail={tail} />
             : local ? <HereButtons foot={chip} tail={tail} /> : deck ? <Buttons key={deck.device_id} device={deck} foot={chip} tail={tail} /> : <div className="deck-foot"><span className="foot-who">{chip}</span><span className="foot-acts">{tail}</span></div>}
         </div>
         {talk && bubbles && <Bubbles key={`b${talkSong?.title}/${talkSong?.artist}`} page={talk} paused={!!reading} onOpen={(id) => setReading({ at: id })} />}

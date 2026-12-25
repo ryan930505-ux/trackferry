@@ -5,10 +5,12 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"trackferry/internal/live"
 	"trackferry/internal/store"
 	"trackferry/internal/xiaomi"
 )
@@ -318,6 +320,31 @@ func TestCode999IsReadAgainAtOnce(t *testing.T) {
 	tick(o, clock, time.Second)
 	if s := o.Status().Devices[0]; s.State != StateError || s.Error == "" {
 		t.Fatalf("a third in a row says nothing: %+v", s)
+	}
+}
+
+func TestSpeakerOutOfTheAccountIsNotRead(t *testing.T) {
+	o, src, st, clock := setup(t)
+	ctx := t.Context()
+	o.Live = live.New()
+	o.Tick(ctx)
+	o.wg.Wait()
+	if src.callsDev["d1"] != 1 || len(o.Status().Devices) != 1 {
+		t.Fatalf("%v %v", src.callsDev, o.Status())
+	}
+	if _, err := st.SyncDevices(ctx, []store.DiscoveredDevice{{DeviceID: "d2", Name: "客厅"}}, *clock); err != nil {
+		t.Fatal(err)
+	}
+	*clock = clock.Add(time.Minute)
+	o.Tick(ctx)
+	o.wg.Wait()
+	if src.callsDev["d1"] != 1 || len(o.Status().Devices) != 0 {
+		t.Fatalf("still read: %v %v", src.callsDev, o.Status())
+	}
+	hello, stop := o.Live.Subscribe()
+	defer stop()
+	if m := string(<-hello); strings.Contains(m, `"d1"`) {
+		t.Fatalf("still shown as listening: %s", m)
 	}
 }
 

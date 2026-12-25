@@ -81,6 +81,19 @@ func TestEnvironmentWins(t *testing.T) {
 	}
 }
 
+func TestTakeoverAllowedMatchesAliasOrStableName(t *testing.T) {
+	c := Config{TakeoverSpeakers: []string{"Redmi小爱触屏音箱8"}}
+	if !c.TakeoverAllowed("Redmi小爱触屏音箱8", "") {
+		t.Fatal("alias-only speaker was not released")
+	}
+	if !c.TakeoverAllowed("客厅", "Redmi小爱触屏音箱8") {
+		t.Fatal("stable Xiaomi name should keep takeover released when an alias is present")
+	}
+	if c.TakeoverAllowed("客厅", "卧室音箱") {
+		t.Fatal("unreleased speaker was accepted")
+	}
+}
+
 func TestLocalURL(t *testing.T) {
 	for listen, want := range map[string]string{
 		":18561":             "http://127.0.0.1:18561",

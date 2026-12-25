@@ -81,6 +81,9 @@ class PlaybackController(
     private var clockJob: Job? = null
     private var remoteSyncJob: Job? = null
     private var tvSnapshot: NetworkRepository.TvSnapshot? = null
+
+    /** 选中的电视或投屏最近一次报来的状态。 */
+    internal val tvNow: NetworkRepository.TvSnapshot? get() = tvSnapshot
     private var activeTrackId: String? = null
     private var activeQualityKey: String = QualityTier.Original.key
     /** 放到一半线路断了：记下请求序号、位置和音质，选好新线路后从这里接着放。 */
@@ -375,9 +378,7 @@ class PlaybackController(
                 kotlinx.coroutines.withContext(Dispatchers.IO) { netRepo.getTrack(flow.trackId.toString()) }
             } else null
             val resolvedTrack = libMatch ?: run {
-                val srcKey = flow.source.ifBlank {
-                    if (flow.onlineKey.contains(':')) flow.onlineKey.substringBefore(':') else "library"
-                }
+                val srcKey = com.trackferry.nativeapp.core.SourceCatalog.sourceKeyOf(flow.onlineKey, flow.source)
                 val coverUrl = netRepo.resolveCoverUrlForLive(flow.cover)
                 val draftTrack = Track(
                     id = remoteId.ifBlank { "remote-${flow.id}" },
@@ -895,7 +896,7 @@ class PlaybackController(
         }
     }
 
-    fun playQueue(tracks: List<Track>, startIndex: Int = 0, startFromMs: Long = 0L, playlistId: String? = null, ordered: Boolean = false) {
+    fun playQueue(tracks: List<Track>, startIndex: Int = 0, startFromMs: Long = 0L, playlistId: String? = null, ordered: Boolean = false, shuffled: Boolean = false) {
         if (tracks.isEmpty()) return
         if (listening.active) driftJob?.cancel()
         playRequest++
@@ -906,6 +907,8 @@ class PlaybackController(
         // 列表设了“始终按顺序”：和音箱、网页一样换成顺序播放，放完就停，推到音箱和电视也带着这个模式
         if (ordered) {
             store.setPlayMode(PlayMode.Sequential)
+        } else if (shuffled) {
+            store.setPlayMode(PlayMode.Shuffle)
         } else if (store.state.value.playMode == PlayMode.Shuffle && (store.state.value.outputTargetId == "local" || isSandboxMode())) {
             store.arrange(true) // 随机模式下开一张列表：点的这首先放，其余真打乱
         }
@@ -1092,7 +1095,7 @@ class PlaybackController(
             netRepo.takeSpeakerSnapshot(prevTargetId, s.qualityTier.key).getOrElse { return Result.failure(it) }
             else null
         val sourceTv = if (moving && sourceSnap == null)
-            netRepo.tvSnapshot(prevTargetId).getOrElse { return Result.failure(it) }
+            netRepo.takeTvSnapshot(prevTargetId).getOrElse { return Result.failure(it) }
             else null
         if (stale()) return expired()
         val sourceTracks = sourceSnap?.tracks ?: sourceTv?.tracks ?: s.queue

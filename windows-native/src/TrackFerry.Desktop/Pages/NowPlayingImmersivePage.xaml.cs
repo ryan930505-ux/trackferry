@@ -54,19 +54,23 @@ public sealed partial class NowPlayingImmersivePage : Page
     private bool _showLyricTranslation = true;
     private double _lyricFontSize = 23;
     private TextBlock? _sungLine;
-    private int[] _textBoundaries = [];
+    private (int End, double Width)[] _sungStops = [];
+    private int _sungLength;
     private readonly TextHighlighter _sung = new() { Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
     private readonly SolidColorBrush _lyricInkBrush = new();
     private readonly SolidColorBrush _lyricInk2Brush = new();
     private readonly StageSpectrum _spectrum = new();
     private readonly Func<float[], bool> _readSpectrum; // 每帧都用，建一次
-    private bool _bubblesEnabled = true;
     private bool _bubblesHovered;
     private double _bubbleSpawnCooldown;
     private int _bubbleNextIdx;
     private int _bubbleMadeCount;
     private int _commentsLoadVersion;
     private CancellationTokenSource? _commentsCts;
+    private bool _acquireReady;
+    private bool _secondary;      // 别的屏幕上的歌词页，不放 MV
+    private bool _mvOpen;
+    private bool _fullBeforeMv;
 
     public event EventHandler? CollapseRequested;
 
@@ -75,6 +79,7 @@ public sealed partial class NowPlayingImmersivePage : Page
         InitializeComponent();
         _readSpectrum = buffer => _services.AudioEngine.TryCopySpectrum(buffer, out _, out _);
         SizeChanged += (_, _) => SizeStagePanel();
+        AcquireBtn.Visibility = Visibility.Collapsed;
         if (!_services.CanUseHomeControl)
         {
             ImmersiveHandoffBtn.Visibility = AcquireBtn.Visibility = ImmersiveLookAtBtn.Visibility = Visibility.Collapsed;
@@ -109,16 +114,33 @@ public sealed partial class NowPlayingImmersivePage : Page
 
         Controls.LyricScroll.KeepCentered(LyricsList, () => _lastLyricIdx);
 
-        Loaded += (_, _) =>
+        Loaded += async (_, _) =>
         {
             _ui.AnimationsEnabledChanged += OnMotionPreferenceChanged;
             _services.WaterStageEnabledChanged += OnWaterStageChanged;
             _services.ThemeManager.BackdropChanged += OnBackdropChanged;
             _services.StageChanged += OnStageChanged;
+            _services.HotComments.EnabledChanged += OnHotCommentsEnabledChanged;
+            _services.HotComments.CacheCleared += OnHotCommentsCacheCleared;
+            _services.Mv.Changed += OnMvChanged;
+            _services.MvTracks.Changed += UpdateMvButton;
+            MvLayer.CoverOpened += TintFromCover;
+            MvLayer.SetCommentsDrawerOpen(_services.MainWindow?.IsCommentsDrawerOpen == true);
             ApplyScrimForBackdrop();
             SetRenderPaused(_hostPaused);
             SyncTrackAndProgress(force: true);
             SelectViewMode(_viewMode);
+            OnMvChanged();
+            if (_services.CanUseHomeControl && !_services.IsSandboxMode && _services.LiveApiClient is { } api)
+            {
+                _acquireReady = await api.IsAcquireReadyAsync();
+                if (IsLoaded) UpdateAcquireButton(_services.PlaybackStore.CurrentTrack);
+            }
+            else
+            {
+                _acquireReady = _services.CanUseHomeControl && _services.IsSandboxMode;
+                UpdateAcquireButton(_services.PlaybackStore.CurrentTrack);
+            }
         };
         Unloaded += (_, _) =>
         {
@@ -128,6 +150,11 @@ public sealed partial class NowPlayingImmersivePage : Page
             _services.ThemeManager.BackdropChanged -= OnBackdropChanged;
             _syncTimer.Stop();
             _services.StageChanged -= OnStageChanged;
+            _services.HotComments.EnabledChanged -= OnHotCommentsEnabledChanged;
+            _services.HotComments.CacheCleared -= OnHotCommentsCacheCleared;
+            _services.Mv.Changed -= OnMvChanged;
+            _services.MvTracks.Changed -= UpdateMvButton;
+            MvLayer.CoverOpened -= TintFromCover;
             SetFrameUpdates(false);
             _commentsCts?.Cancel();
             _commentsCts?.Dispose();
@@ -163,15 +190,21 @@ public sealed partial class NowPlayingImmersivePage : Page
             (byte)Math.Round(first.G + (second.G - first.G) * ratio),
             (byte)Math.Round(first.B + (second.B - first.B) * ratio));
 
-    private async void OnAlbumArtOpened(object sender, RoutedEventArgs args)
+    private void OnAlbumArtOpened(object sender, RoutedEventArgs args)
     {
-        var source = AlbumArtImage.Source;
+        if (!_mvOpen) TintFromCover(AlbumArtImage);
+    }
+
+    /// <summary>背景跟着封面的颜色走；看 MV 时用 MV 那首歌的。</summary>
+    private async void TintFromCover(Image cover)
+    {
+        var source = cover.Source;
         try
         {
             var sample = new RenderTargetBitmap();
-            await sample.RenderAsync(AlbumArtImage, 32, 32);
+            await sample.RenderAsync(cover, 32, 32);
             using var reader = DataReader.FromBuffer(await sample.GetPixelsAsync());
-            if (!IsLoaded || source != AlbumArtImage.Source) return;
+            if (!IsLoaded || source != cover.Source || _mvOpen == (cover == AlbumArtImage)) return;
             var pixels = new List<Color>(1024);
             while (reader.UnconsumedBufferLength >= 4)
             {
@@ -233,7 +266,9 @@ public sealed partial class NowPlayingImmersivePage : Page
         }
         ImmersiveScrim.Background = scrim;
         ImmersiveScrim.Visibility = scene == "paper" ? Visibility.Collapsed : Visibility.Visible;
-        _sung.Foreground = new SolidColorBrush(Mix(coverAccent, pal.Ink, pal.IsDark ? 0.53 : 0.62));
+        // 和网页一样用主墨色：掺进封面颜色的话，深色封面会让唱过的字比没唱的还暗
+        _sung.Foreground = new SolidColorBrush(pal.Ink);
+        ShowSung(_sungLength);
         PrimarySwatch.Fill = new SolidColorBrush(coverColor);
         AccentSwatch.Fill = new SolidColorBrush(coverAccent);
         RefreshStagePanel();
@@ -305,7 +340,7 @@ public sealed partial class NowPlayingImmersivePage : Page
         _viewMode = mode == "pure" ? "pure" : "split";
         var isPure = _viewMode == "pure";
         StageBody.ColumnSpacing = isPure ? 0 : 48;
-        BubblesCanvas.Visibility = isPure ? Visibility.Collapsed : Visibility.Visible;
+        BubblesCanvas.Visibility = isPure || _mvOpen ? Visibility.Collapsed : Visibility.Visible;
 
         LeftStageHost.Visibility = isPure ? Visibility.Collapsed : Visibility.Visible;
         LeftStageCol.Width = isPure ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
@@ -332,16 +367,81 @@ public sealed partial class NowPlayingImmersivePage : Page
         ModeTabWell.Background = Segmented.WellBrush(p);
         Segmented.StyleSegment(ModeSplitBtn, _viewMode == "split", p, 13);
         Segmented.StyleSegment(ModePureLyricsBtn, _viewMode == "pure", p, 13);
+        Segmented.StyleSegment(ModeMvBtn, false, p, 13);
+        MvLayer.Restyle();
 
         var enabled = _animate;
-        var bubbleBrush = new SolidColorBrush(enabled && _bubblesEnabled ? p.Stone : p.Ink3);
-        BubbleToggleIcon.SetActive(enabled && _bubblesEnabled);
+        var bubblesOn = _services.HotComments.Enabled;
+        var bubbleBrush = new SolidColorBrush(enabled && bubblesOn ? p.Stone : p.Ink3);
+        BubbleToggleIcon.SetActive(enabled && bubblesOn);
         BubbleToggleIcon.Foreground = bubbleBrush;
         BubbleToggleText.Foreground = bubbleBrush;
         var bubbleAction = !enabled ? "系统动画已关闭，点击查看热评" :
-            _bubblesEnabled ? "关闭热评气泡" : "开启热评气泡";
+            bubblesOn ? "关闭热评气泡" : "开启热评气泡";
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(BubbleToggleBtn, bubbleAction);
         ToolTipService.SetToolTip(BubbleToggleBtn, bubbleAction);
+    }
+
+    private void OnHotCommentsEnabledChanged(bool enabled) => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (!IsLoaded) return;
+        if (!enabled) ClearAllBubbles();
+        UpdateModeTabsVisual();
+    });
+
+    private void OnHotCommentsCacheCleared() => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (!IsLoaded || _services.PlaybackStore.CurrentTrack is not { } track) return;
+        _ = LoadCommentsAsync(track);
+    });
+
+    internal bool DismissMvPopup() => _mvOpen && MvLayer.DismissPopup();
+
+    internal void SetCommentsDrawerOpen(bool open) => MvLayer.SetCommentsDrawerOpen(open);
+
+    private void OnModeMvClick(object sender, RoutedEventArgs args)
+    {
+        if (_services.PlaybackStore.CurrentTrack is { } track) _services.MainWindow?.OpenMv(track);
+    }
+
+    /// <summary>有 MV 的歌才有这个按钮，其余时候和没有这个功能一样。</summary>
+    private void UpdateMvButton()
+    {
+        var wanted = !_secondary && _services.MvTracks.Has(_services.PlaybackStore.CurrentTrack?.Id) ? Visibility.Visible : Visibility.Collapsed;
+        if (ModeMvBtn.Visibility != wanted) ModeMvBtn.Visibility = wanted;
+    }
+
+    /// <summary>MV 开着时歌曲那几层整个收起，看不见也按不到；关掉再摆回来。</summary>
+    private void OnMvChanged()
+    {
+        if (_secondary) return;
+        var open = _services.Mv.Show is not null;
+        if (open != _mvOpen)
+        {
+            _mvOpen = open;
+            var window = _services.MainWindow;
+            CloseStagePanel();
+            StageLayout.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
+            MvLayer.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            BubblesCanvas.Visibility = open || _viewMode == "pure" ? Visibility.Collapsed : Visibility.Visible;
+            if (open) _fullBeforeMv = window?.IsStageFullScreen == true;
+            else
+            {
+                if (!_fullBeforeMv && window?.IsStageFullScreen == true) window.ToggleImmersiveFullScreen();
+                _dominant = _accent = null;
+                ApplyScrimForBackdrop();
+                SyncTrackAndProgress(force: false);
+                ApplyLyricRowsStyle(Math.Max(0, _lastLyricIdx), LyricsList.Items.Count);
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (!IsLoaded || _mvOpen) return;
+                    TintFromCover(AlbumArtImage);
+                    if (ModeMvBtn.Visibility == Visibility.Visible) ModeMvBtn.Focus(FocusState.Programmatic);
+                    else ModeSplitBtn.Focus(FocusState.Programmatic);
+                });
+            }
+        }
+        MvLayer.Refresh();
     }
 
     private void SyncTrackAndProgress(bool force)
@@ -383,14 +483,19 @@ public sealed partial class NowPlayingImmersivePage : Page
             PureSubtitleText.Text = SubtitleText.Text;
 
             AlbumArtImage.Source = BrandAssets.CoverFor(track.CoverUri, track.AlbumTitle ?? track.Title);
-            _dominant = _accent = null;
-            ApplyScrimForBackdrop();
+            if (!_mvOpen)
+            {
+                _dominant = _accent = null;
+                ApplyScrimForBackdrop();
+            }
 
             _ = LoadCommentsAsync(track);
             _lastLyricIdx = -1;
         }
 
+        UpdateMvButton();
         FavIcon.SetActive(track?.IsFavorite == true);
+        UpdateAcquireButton(track);
         PlayPauseIcon.SetActive(store.IsPlaying);
         ModeIcon.SetPlaybackMode(store.PlaybackMode);
         StageOutputIcon.Kind = MorphIcon.Output(store.ActiveOutputTarget.Kind);
@@ -430,6 +535,7 @@ public sealed partial class NowPlayingImmersivePage : Page
         {
             if (!ReferenceEquals(LyricsList.ItemsSource, doc.Lines))
             {
+                ReleaseSungLine();
                 LyricsList.ItemsSource = doc.Lines;
                 _lastLyricIdx = -1;
             }
@@ -452,6 +558,7 @@ public sealed partial class NowPlayingImmersivePage : Page
                 existing.Count != 1 ||
                 existing[0].Text != hintText)
             {
+                ReleaseSungLine();
                 LyricsList.ItemsSource = new[]
                 {
                     new LyricLine(TimeSpan.Zero, TimeSpan.FromMinutes(10), hintText, null, Array.Empty<LyricWord>())
@@ -466,8 +573,9 @@ public sealed partial class NowPlayingImmersivePage : Page
     {
         if (args.InRecycleQueue)
         {
-            if (args.ItemContainer.ContentTemplateRoot is Border { Child: StackPanel stack } && stack.Children[0] is TextBlock text)
-                text.TextHighlighters.Clear();
+            // 滚出屏幕的控件会拿去显示别的行，不能再往上面画
+            if (args.ItemContainer.ContentTemplateRoot is Border { Child: StackPanel stack } && stack.Children[0] == _sungLine)
+                ReleaseSungLine();
             return;
         }
         if (args.Phase == 0) args.RegisterUpdateCallback(OnLyricContainerChanging);
@@ -521,25 +629,44 @@ public sealed partial class NowPlayingImmersivePage : Page
         translation.Visibility = _showLyricTranslation && !string.IsNullOrWhiteSpace(translation.Text)
             ? Visibility.Visible : Visibility.Collapsed;
         translation.FontSize = Math.Max(13, baseSize - 7);
-        main.TextHighlighters.Clear();
-        if (!active || _lastLyricIdx < 0) return;
-        if (_sungLine != main) _sungLine?.TextHighlighters.Clear();
+        if (!active || _lastLyricIdx < 0)
+        {
+            if (_sungLine == main) ReleaseSungLine();
+            return;
+        }
+        ReleaseSungLine();
         _sungLine = main;
-        _textBoundaries = System.Globalization.StringInfo.ParseCombiningCharacters(main.Text);
-        _sung.Ranges.Clear();
-        main.TextHighlighters.Add(_sung);
+        _sungStops = StageStyles.SweepStops(main.Text);
         UpdateLyricSweep();
+    }
+
+    private void ReleaseSungLine()
+    {
+        _sungLine?.TextHighlighters.Clear();
+        _sungLine = null;
+        _sungLength = 0;
     }
 
     private void UpdateLyricSweep()
     {
-        var store = _services.PlaybackStore;
-        if (_lastLyricIdx < 0 || _sungLine is null || _sungLine.TextHighlighters.Count == 0) return;
-        var text = _sungLine.Text;
-        var length = StageStyles.HighlightLength(_textBoundaries, text.Length, store.ActiveLyricLineProgress);
-        if ((_sung.Ranges.Count == 0 ? 0 : _sung.Ranges[0].Length) == length) return;
+        if (_lastLyricIdx < 0 || _sungLine is null) return;
+        var length = StageStyles.HighlightLength(_sungStops, _services.PlaybackStore.ActiveLyricLineProgress);
+        if (length != _sungLength) ShowSung(length);
+    }
+
+    /// <summary>
+    /// 点亮当前行的前几个字符。WinUI 不会因为已挂上的高亮改了范围或颜色就重画，
+    /// 必须取下来改好再挂回去；只在多亮一个字时才做，不跟着每次计时刷新。
+    /// </summary>
+    private void ShowSung(int length)
+    {
+        _sungLength = length;
+        if (_sungLine is null) return;
+        _sungLine.TextHighlighters.Clear();
         _sung.Ranges.Clear();
-        if (length > 0) _sung.Ranges.Add(new TextRange { StartIndex = 0, Length = length });
+        if (length == 0) return;
+        _sung.Ranges.Add(new TextRange { StartIndex = 0, Length = length });
+        _sungLine.TextHighlighters.Add(_sung);
     }
 
     private async Task LoadCommentsAsync(TrackItem track)
@@ -554,11 +681,10 @@ public sealed partial class NowPlayingImmersivePage : Page
         _comments.Clear();
         CommentsBadgeText.Visibility = Visibility.Collapsed;
 
-        CommentPage page;
+        TrackFerry.CoreBridge.Mv.HotCommentsSnapshot snapshot;
         try
         {
-            page = await _services.ActiveRepository.GetCommentsAsync(
-                track.Id, track.Title, track.ArtistName, "hot", 0, cts.Token);
+            snapshot = await _services.HotComments.LoadAsync(_services.ActiveRepository, track, cts.Token);
         }
         catch (OperationCanceledException)
         {
@@ -574,11 +700,10 @@ public sealed partial class NowPlayingImmersivePage : Page
             return;
         }
 
-        // 对齐 Web Comments.tsx：短热评优先浮起，长热评靠后
-        var shorts = page.Items.Where(c => c.Content.Length <= 100);
-        var longs = page.Items.Where(c => c.Content.Length > 100);
-        _comments.AddRange(shorts);
-        _comments.AddRange(longs);
+        if (snapshot.HasComments)
+        {
+            _comments.AddRange(snapshot.Items);
+        }
 
         _bubbleNextIdx = 0;
         _bubbleMadeCount = 0;
@@ -610,7 +735,7 @@ public sealed partial class NowPlayingImmersivePage : Page
 
     private void TickFloatingBubbles(double dt)
     {
-        if (!_bubblesEnabled || _comments.Count == 0 || BubblesCanvas.ActualWidth < 120 || BubblesCanvas.ActualHeight < 120)
+        if (!_services.HotComments.Enabled || _comments.Count == 0 || BubblesCanvas.ActualWidth < 120 || BubblesCanvas.ActualHeight < 120)
         {
             return;
         }
@@ -834,10 +959,10 @@ public sealed partial class NowPlayingImmersivePage : Page
             OpenCommentsDrawer();
             return;
         }
-        _bubblesEnabled = !_bubblesEnabled;
-        if (!_bubblesEnabled) ClearAllBubbles();
+        var on = _services.HotComments.Toggle();
+        if (!on) ClearAllBubbles();
         UpdateModeTabsVisual();
-        _services.MainWindow?.ShowToast(_bubblesEnabled ? "水面热评气泡已开启" : "水面热评气泡已关闭");
+        _services.MainWindow?.ShowToast(on ? "水面热评气泡已开启" : "水面热评气泡已关闭");
     }
 
     private void OnToggleLyricTranslationClick(object sender, RoutedEventArgs e)
@@ -1142,6 +1267,8 @@ public sealed partial class NowPlayingImmersivePage : Page
         StageLayout.Padding = new Thickness(36, active ? 22 : 40, 36, 18);
         SizeStagePanel();
         ToolTipService.SetToolTip(FullScreenButton, active ? "退出全屏 (Esc)" : "全屏播放");
+        MvLayer.SetFullScreen(active);
+        _secondary = secondary;
         if (!secondary) return;
         StageHeader.Visibility = StageFooter.Visibility = BubblesCanvas.Visibility = Visibility.Collapsed;
         SelectViewMode("pure");
@@ -1266,7 +1393,7 @@ public sealed partial class NowPlayingImmersivePage : Page
             item.Click += async (_, _) =>
             {
                 var ok = await _services.PlaybackStore.HandoffCurrentToTargetAsync(t);
-                _services.MainWindow?.ShowToast(ok ? $"已接力推送至 {t.Name}" : $"推送至 {t.Name} 失败");
+                _services.MainWindow?.ShowToast(ok ? $"已接力推送至 {t.Name}" : _services.PlaybackStore.HandoffRefusal(t) ?? $"推送至 {t.Name} 失败");
             };
             flyout.Items.Add(item);
         }
@@ -1275,21 +1402,19 @@ public sealed partial class NowPlayingImmersivePage : Page
 
     private async void OnLyricOffsetMinusClick(object sender, RoutedEventArgs e)
     {
-        await _services.PlaybackStore.AdjustLyricOffsetAsync(-500);
-        var ms = _services.PlaybackStore.CurrentLyrics?.OffsetMs ?? 0;
-        _services.MainWindow?.ShowToast($"歌词偏移：{ms / 1000.0:+0.0;-0.0;0.0} 秒");
+        var result = await _services.PlaybackStore.AdjustLyricOffsetAsync(-500);
+        _services.MainWindow?.ShowToast(result.Message);
     }
 
     private async void OnLyricOffsetPlusClick(object sender, RoutedEventArgs e)
     {
-        await _services.PlaybackStore.AdjustLyricOffsetAsync(500);
-        var ms = _services.PlaybackStore.CurrentLyrics?.OffsetMs ?? 0;
-        _services.MainWindow?.ShowToast($"歌词偏移：{ms / 1000.0:+0.0;-0.0;0.0} 秒");
+        var result = await _services.PlaybackStore.AdjustLyricOffsetAsync(500);
+        _services.MainWindow?.ShowToast(result.Message);
     }
 
-    private async void OnPlayPauseClick(object sender, RoutedEventArgs e) => await _services.PlaybackStore.TogglePlayPauseAsync();
-    private async void OnPrevClick(object sender, RoutedEventArgs e) => await _services.PlaybackStore.PreviousAsync();
-    private async void OnNextClick(object sender, RoutedEventArgs e) => await _services.PlaybackStore.NextAsync();
+    private async void OnPlayPauseClick(object sender, RoutedEventArgs e) => await _services.TogglePlayAsync();
+    private async void OnPrevClick(object sender, RoutedEventArgs e) => await _services.PreviousTrackAsync();
+    private async void OnNextClick(object sender, RoutedEventArgs e) => await _services.NextTrackAsync();
     private async void OnFavoriteClick(object sender, RoutedEventArgs e)
     {
         if (_services.MainWindow is { } main) await main.ToggleFavoriteWithToastAsync();
@@ -1339,10 +1464,14 @@ public sealed partial class NowPlayingImmersivePage : Page
         await _services.MainWindow.OpenAddToPlaylistSheetAsync(track);
     }
 
+    private void UpdateAcquireButton(TrackItem? track) =>
+        AcquireBtn.Visibility = _services.CanUseHomeControl && (_services.IsSandboxMode || _acquireReady) && track is { CanPlay: true, IsOnlineSource: true }
+            ? Visibility.Visible : Visibility.Collapsed;
+
     private async void OnAcquireClick(object sender, RoutedEventArgs e)
     {
         var track = _services.PlaybackStore.CurrentTrack;
-        if (track is null) return;
+        if (track is not { CanPlay: true }) return;
         if (!track.IsOnlineSource)
         {
             _services.MainWindow?.ShowToast($"《{track.Title}》已在本地曲库中，无需重复转存。");

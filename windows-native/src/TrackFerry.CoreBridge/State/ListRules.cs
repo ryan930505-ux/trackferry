@@ -11,7 +11,7 @@ public static class ListRules
     public const int Follow = 500;
     /// <summary>把不在曲库里的一串在线歌推到音箱或电视时，从选中那首起最多带多少首</summary>
     public const int PushMost = 200;
-    /// <summary>一个播放列表最多多少首</summary>
+    /// <summary>把整份列表发给设备自己放时最多多少首；网页本机、音箱和投屏的列表留在服务端，不受它限制</summary>
     public const int MaxQueue = 20000;
     /// <summary>「接下来」先列当前之后的歌；只有列表循环时，才把当前之前的歌接在后面。随机放完一轮会重新打乱，所以不接。</summary>
     public static readonly IReadOnlyList<string> WrapModes = ["loop"];

@@ -15,6 +15,7 @@ public sealed partial class AlbumDetailPage : Page
     private string? _albumPlaylistId;
     private bool _rememberProgress;
     private bool _ordered;
+    private ListAboutModel? _about;
     private int _resumeIndex = -1;
     private TimeSpan _resumePosition = TimeSpan.Zero;
 
@@ -50,6 +51,7 @@ public sealed partial class AlbumDetailPage : Page
                 _tracks = detail.Tracks;
                 _rememberProgress = detail.Remember;
                 _ordered = detail.Ordered;
+                _about = detail.About;
                 _resumeIndex = detail.Index;
                 _resumePosition = detail.Position;
             }
@@ -65,6 +67,7 @@ public sealed partial class AlbumDetailPage : Page
             AlbumTitleText.Text = _album.Title;
             AlbumArtistText.Text = _album.ArtistName;
             AlbumDescText.Text = _album.Description;
+            AboutView.Show(_about, _services.ThemeManager.CurrentPalette);
             AlbumCoverImage.Source = BrandAssets.CoverFor(_album.CoverUri, _album.Title);
         }
 

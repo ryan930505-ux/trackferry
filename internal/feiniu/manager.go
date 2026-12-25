@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"trackferry/internal/audio"
 )
 
 // Status is what the management page shows. It never contains the token.
@@ -45,7 +47,6 @@ type Manager struct {
 	expired bool
 	lastErr string
 
-	lyrMu  sync.Mutex
 	lyrics map[string]string
 }
 
@@ -243,6 +244,7 @@ func (m *Manager) Login(ctx context.Context, base, user, password, code string) 
 	}
 	m.mu.Lock()
 	m.ses, m.cl, m.expired, m.lastErr = &s, cl, false, ""
+	clear(m.lyrics)
 	m.mu.Unlock()
 	return nil
 }
@@ -252,6 +254,7 @@ func (m *Manager) Logout(ctx context.Context) error {
 	m.mu.Lock()
 	cl := m.cl
 	m.ses, m.cl, m.expired, m.lastErr = nil, nil, false, ""
+	clear(m.lyrics)
 	m.mu.Unlock()
 	if cl != nil {
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -413,27 +416,37 @@ func (m *Manager) Cover(ctx context.Context, id string, size string) (*http.Resp
 
 // Lyrics returns a track's lyrics, usually LRC ("" = none).
 func (m *Manager) Lyrics(ctx context.Context, guid string) (string, error) {
-	m.lyrMu.Lock()
-	if l, ok := m.lyrics[guid]; ok {
-		m.lyrMu.Unlock()
+	m.mu.RLock()
+	c, l := m.cl, m.lyrics[guid]
+	m.mu.RUnlock()
+	if c == nil {
+		return "", ErrNotLinked
+	}
+	if l != "" {
 		return l, nil
 	}
-	m.lyrMu.Unlock()
-	c, err := m.client()
-	if err != nil {
-		return "", err
-	}
-	l, err := c.lyrics(ctx, guid)
+	l, preferred, err := c.lyrics(ctx, guid)
 	m.note(c, err)
 	if err != nil {
 		return "", err
 	}
-	m.lyrMu.Lock()
-	if len(m.lyrics) > 200 {
-		clear(m.lyrics)
+	cacheable := true
+	if !preferred {
+		l, cacheable = audio.LyricsWithRemoteTags(ctx, l, "", 0, func(ctx context.Context, rng string) (*http.Response, error) {
+			return c.media(ctx, c.audio, "/track/stream", url.Values{"guid": {guid}}, rng)
+		})
 	}
-	m.lyrics[guid] = l
-	m.lyrMu.Unlock()
+	if l == "" || !cacheable {
+		return l, nil
+	}
+	m.mu.Lock()
+	if m.cl == c {
+		if len(m.lyrics) >= 200 {
+			clear(m.lyrics)
+		}
+		m.lyrics[guid] = l
+	}
+	m.mu.Unlock()
 	return l, nil
 }
 

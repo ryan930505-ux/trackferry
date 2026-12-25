@@ -273,6 +273,44 @@ object DesignTokens {
         val announceTileLowDp = 82.dp
         val announceRowDp = 60.dp
         val announceListDp = 246.dp
+        val folderBarDp = 3.dp
+        val folderChipPadDp = 5.dp
+        val folderTagRadiusDp = 7.dp
+        val folderIndentDp = 9.dp
+        val folderPillRadiusDp = 11.dp
+        val folderGlyphSmallDp = 13.dp
+        val folderGlyphDp = 15.dp
+        val folderPanelRadiusDp = 18.dp
+        val folderToolbarRadiusDp = 19.dp
+        val folderTreeToggleDp = 20.dp
+        val folderEmptyPadDp = 24.dp
+        val folderRowIconDp = 34.dp
+        val folderGlyphLargeDp = 36.dp
+        val folderToolbarHeightDp = 38.dp
+        val folderSearchHeightDp = 40.dp
+        val folderTouchDp = 44.dp
+        val folderRowIndentDp = 60.dp
+        val folderCardWidthDp = 88.dp
+        val folderListMinDp = 240.dp
+        val folderListMaxDp = 500.dp
+        val folderWideDp = 760.dp
+        val folderStrokeDp = 0.75.dp
+        val folderDividerDp = 0.5.dp
+        val folderLineThinDp = 0.7.dp
+        val folderLineDp = 0.9.dp
+        val folderGlyphStrokeDp = 1.4.dp
+        val folderArtGapDp = 1.5.dp
+        val folderGlyphStrokeBoldDp = 1.6.dp
+        val folderSideWidthDp = 288.dp
+        val folderResumeHeightDp = 32.dp
+        val folderChildArtDp = 46.dp
+        val flowStageDp = 456.dp
+        val flowSpeakerDp = 54.dp
+        val flowFishDp = 58.dp
+        val flowPortDp = 26.dp
+        val flowRailDp = 22.dp
+        val flowNameDropDp = 36.dp
+        val flowAsideDp = 58.dp
     }
 
     object Glass {
@@ -333,5 +371,34 @@ object DesignTokens {
         val versionNumberLineHeight = 26.sp
         val tag = 10.sp
         val tagLineHeight = 12.sp
+        val folderTitle = 14.5.sp
+        val folderTitleLineHeight = 20.sp
+        val folderNote = 14.sp
+        val folderNoteLineHeight = 20.sp
+        val folderBody = 13.5.sp
+        val folderBodyLineHeight = 19.sp
+        val folderSmall = 12.5.sp
+        val folderSmallLineHeight = 17.sp
+        val folderTiny = 11.5.sp
+        val folderTinyLineHeight = 15.sp
+        val folderHeading = 21.sp
+        val folderHeadingLineHeight = 27.sp
+        val folderMicro = 11.sp
+        val folderMicroLineHeight = 14.sp
+    }
+
+    object FolderArt {
+        val fallbackTop = Color(0xFF1F4D53)
+        val fallbackBottom = Color(0xFF0E252B)
+        val fallbackAccent = Color(0xFF9AD9D8)
+        val metal0 = Color(0xFF141518)
+        val metal1 = Color(0xFF2E313A)
+        val metal2 = Color(0xFF101114)
+        val metal3 = Color(0xFF1E2026)
+        val metal4 = Color(0xFF363A45)
+        val metal5 = Color(0xFF111215)
+        val metal6 = Color(0xFF252830)
+        val plate = Color(0xFF101114)
+        val darkGlass = Color(0xBD121318)
     }
 }

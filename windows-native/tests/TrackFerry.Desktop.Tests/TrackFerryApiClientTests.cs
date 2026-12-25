@@ -10,6 +10,410 @@ namespace TrackFerry.Desktop.Tests;
 public sealed class TrackFerryApiClientTests
 {
     [Fact]
+    public async Task BatchPlaylist_PreservesOrderAndShowsPartialFailureInListeningMode()
+    {
+        using var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        var url = $"http://127.0.0.1:{((IPEndPoint)probe.LocalEndpoint).Port}";
+        probe.Stop();
+        using var listener = new HttpListener();
+        listener.Prefixes.Add(url + "/");
+        listener.Start();
+        using var api = new HttpTrackFerryApiClient(url) { HomeControlAllowed = false };
+        TrackItem Song(string id) => new(id, "模拟歌曲", "", "歌手", "", "专辑", TimeSpan.Zero, "", 0, 0, 0, null, 0, 0, false, false, false, "曲库", "");
+        var request = api.AddTracksToPlaylistAsync("local:1", [Song("3"), Song("2"), Song("3")]);
+        var context = await listener.GetContextAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        using var body = await System.Text.Json.JsonDocument.ParseAsync(context.Request.InputStream);
+        var data = Encoding.UTF8.GetBytes("""{"targets":[{"id":"local:1","status":"failed","message":"新增 1 首，1 首未加入"}]}""");
+        context.Response.Close(data, false);
+        Assert.Equal("/api/lists/playlist-writes/batch", context.Request.Url?.AbsolutePath);
+        Assert.Equal(new[] {3,2}, body.RootElement.GetProperty("songs").EnumerateArray().Select(x => x.GetProperty("track_id").GetInt32()));
+        var result = await request;
+        Assert.False(result.Ok);
+        Assert.Contains("新增 1 首", result.Message);
+        Assert.False((await api.AddTracksToPlaylistAsync("local:1", Enumerable.Repeat(Song("3"), 2001).ToList())).Ok);
+        Assert.False((await api.AcquireTracksAsync([Song("demo:1")])).Ok);
+        api.HomeControlAllowed = true;
+        var acquisition = api.AcquireTracksAsync(Enumerable.Range(1, 51).Select(i => Song($"demo:{i}")).ToList());
+        foreach (var count in new[] { 50, 1 })
+        {
+            var req = await listener.GetContextAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal("/api/acquire/tasks", req.Request.Url?.AbsolutePath);
+            using var json = await System.Text.Json.JsonDocument.ParseAsync(req.Request.InputStream);
+            Assert.Equal(count, json.RootElement.GetProperty("songs").GetArrayLength());
+            req.Response.StatusCode = count == 1 ? 409 : 202;
+            req.Response.Close(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new { tasks = Enumerable.Repeat(new { status = "queued" }, count) }), false);
+        }
+        var partial = await acquisition;
+        Assert.False(partial.Ok);
+        Assert.Contains("已确认 50 首", partial.Message);
+    }
+
+    [Fact]
+    public async Task MusicFolders_BrowseAddAndRemove()
+    {
+        using var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        var url = $"http://127.0.0.1:{((IPEndPoint)probe.LocalEndpoint).Port}";
+        probe.Stop();
+        using var listener = new HttpListener();
+        listener.Prefixes.Add(url + "/");
+        listener.Start();
+        var calls = new List<string>();
+        var library = """{"folder_main_dir":"/music","folder":{"path":"/music"},"folder_extra":[{"name":"现场","dir":"/music-live","readable":false,"error":"missing"}]}""";
+        _ = Task.Run(async () =>
+        {
+            while (listener.IsListening)
+            {
+                HttpListenerContext ctx;
+                try { ctx = await listener.GetContextAsync(); } catch { return; }
+                var path = ctx.Request.RawUrl!;
+                using var reader = new StreamReader(ctx.Request.InputStream);
+                var body = await reader.ReadToEndAsync();
+                if (path.Contains("/folder/")) lock (calls) calls.Add($"{ctx.Request.HttpMethod} {path} {body}".Trim());
+                if (body.Contains("/etc")) ctx.Response.StatusCode = 400;
+                var json = path == "/api/library" ? library
+                    : path.Contains("/browse") ? """{"dir":"/music live","parent":"","authorized":[],"dirs":[{"name":"A","path":"/music live/A"}]}"""
+                    : body.Contains("/etc") ? """{"error":"bad_dir","message":"系统目录里不放音乐"}""" : "{}";
+                ctx.Response.Close(Encoding.UTF8.GetBytes(json), false);
+            }
+        });
+        using var api = new HttpTrackFerryApiClient(url);
+
+        var state = (await api.GetServerSettingsAsync()).MusicFolders;
+        Assert.Equal("/music", state!.Main);
+        Assert.Equal("现在找不到，歌先留着", Assert.Single(state.Extras).Trouble);
+        var (at, _) = await api.BrowseMusicFoldersAsync("/music live");
+        Assert.Equal("/music live/A", Assert.Single(at!.Dirs).Path);
+        Assert.True((await api.AddMusicFolderAsync("/music live")).Ok);
+        Assert.Equal("系统目录里不放音乐", (await api.AddMusicFolderAsync("/etc")).Message);
+        Assert.True((await api.RemoveMusicFolderAsync("现场 1")).Ok);
+        Assert.Equal(new[]
+        {
+            "GET /api/library/folder/browse?dir=%2Fmusic%20live",
+            "POST /api/library/folder/extra {\"dir\":\"/music live\"}",
+            "POST /api/library/folder/extra {\"dir\":\"/etc\"}",
+            "DELETE /api/library/folder/extra/%E7%8E%B0%E5%9C%BA%201"
+        }, calls);
+
+        library = """{"use":{"folder":true}}"""; // 旧服务端没有这一项
+        Assert.Null((await api.GetServerSettingsAsync()).MusicFolders);
+    }
+
+    [Fact]
+    public async Task ServerAnswers_KeepSourceOutcomeAndTranslatedTitle()
+    {
+        using var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        var url = $"http://127.0.0.1:{((IPEndPoint)probe.LocalEndpoint).Port}";
+        probe.Stop();
+        using var listener = new HttpListener();
+        listener.Prefixes.Add(url + "/");
+        listener.Start();
+        var ready = "false";
+        string? prefer = null, asked = null;
+        _ = Task.Run(async () =>
+        {
+            while (listener.IsListening)
+            {
+                HttpListenerContext ctx;
+                try { ctx = await listener.GetContextAsync(); } catch { return; }
+                if (ctx.Request.HttpMethod == "PUT") using (var reader = new StreamReader(ctx.Request.InputStream)) prefer = ctx.Request.Url!.AbsolutePath + await reader.ReadToEndAsync();
+                var json = Uri.UnescapeDataString(ctx.Request.Url!.AbsolutePath) switch
+                {
+                    "/api/acquire" => "{\"status\":{\"ready\":" + ready + "}}",
+                    "/api/commands" => """
+                        {"commands":[
+                        {"id":5,"device_id":"d1","query":"播放夜航船","upstream_ms":1000,"seen_ms":2000,"stage":"taken_over","route":{"decision":"online","source":"netease","title":"Night Ferry","artist":"灯塔","ms":300,"layers":[{"name":"netease","state":"hit","ms":90,"candidates":[{"title":"Night Ferry (Live)","artist":"灯塔","detail":"版本不对"},{"title":"Night Ferry","also":"夜航船","artist":"灯塔"}]}]}},
+                        {"id":6,"device_id":"d1","query":"播放别的歌","upstream_ms":900,"seen_ms":950,"stage":"observed","route":{"decision":"online","title":"别的歌","ms":10}}]}
+                        """,
+                    "/api/takeover/runs" when (asked ??= ctx.Request.Url!.Query) is not null => """
+                        {"runs":[
+                        {"id":7,"kind":"command","command_id":5,"started_ms":2100,"finished_ms":3000,"outcome":"failed"},
+                        {"id":8,"kind":"push","device_id":"d1","started_ms":500,"finished_ms":900,"outcome":"dispatched","song":{"track_id":0,"title":"外部节目"}},
+                        {"id":9,"kind":"push","device_id":"d1","started_ms":400,"finished_ms":600,"outcome":"confirmed","song":{"track_id":0,"title":"夜航船","online":"name:夜航船","list":"歌单“夜航”","auto":true}}]}
+                        """,
+                    "/api/lists/chart:qq:hot" => """{"entries":[{"ref":"on:qq:1","state":"online","by_name":true,"key":"name:夜航船","source":"qq","title":"夜航船","artist":"灯塔"}]}""",
+                    _ => "{}",
+                };
+                ctx.Response.Close(Encoding.UTF8.GetBytes(json), false);
+            }
+        });
+        using var api = new HttpTrackFerryApiClient(url) { HomeControlAllowed = true };
+        Assert.False(await api.IsAcquireReadyAsync());
+        ready = "true";
+        Assert.True(await api.IsAcquireReadyAsync());
+        api.HomeControlAllowed = false;
+        Assert.False(await api.IsAcquireReadyAsync());
+        api.HomeControlAllowed = true;
+
+        Assert.True((await api.SetNeteasePreferVipAsync(false)).Ok);
+        Assert.Equal("""/api/sources/netease/prefer{"prefer_vip":false}""", prefer);
+
+        var read = await api.GetRecentFlowsAsync();
+        Assert.Equal((true, true), (read.Runs, read.Said));
+        var flows = read.Items.ToDictionary(f => f.Id);
+        Assert.Equal("播放失败", flows["5"].Outcome);
+        Assert.Contains("Night Ferry（夜航船） · 灯塔", flows["5"].Stages[^1].Detail);
+        Assert.Equal("仅观察记录", flows["6"].Outcome);
+        var heard = flows["5"].Progress!;
+        Assert.Equal((1000, 300, true, false), (heard.HeardMs, heard.LookupMs, heard.Taking, heard.Landed));
+        Assert.True(flows["5"].Stages[^1].Asked);
+        Assert.False(flows["6"].Progress!.Taking);
+        Assert.True(flows["run-9"].Progress is { Pushed: true, Landed: true, Decided: true });
+        Assert.Equal("online", flows["6"].MatchedSource);
+        Assert.Equal("link", flows["run-8"].MatchedSource);
+        Assert.Equal("已下发，待确认", flows["run-8"].Outcome);
+        Assert.Equal("online", flows["run-9"].MatchedSource);
+        Assert.Equal(("推送到音箱", "歌单“夜航”", true), (flows["run-8"].From, flows["run-9"].ListName, flows["run-9"].Auto));
+        Assert.Equal(2000, flows["5"].Timestamp.ToUnixTimeMilliseconds());
+        Assert.Equal([("5", true), ("run-8", false), ("run-9", false)], (await api.GetSpeakerSongsAsync("d1"))!.Select(f => (f.Id, f.Cut)));
+        Assert.DoesNotContain(flows.Values, f => f.Cut); // 口令读到了，不用再靠接管记录断开
+        Assert.Equal("?limit=120&keep_requests=1", asked);
+        Assert.Equal("外部音频", SourceNames.DisplayName("link"));
+        Assert.Equal("在线音源", SourceNames.DisplayName("online"));
+
+        var named = Assert.Single(await api.GetChartTracksAsync("qq", "hot"));
+        Assert.True(named.IsByName);
+        Assert.True(named.IsOnlineSource);
+        Assert.Equal("按歌名找", named.SourceTag);
+        Assert.Equal("", named.EffectiveSourceKey);
+        Assert.Equal("Night Ferry（夜航船）", (named with { Title = "Night Ferry", Also = "夜航船" }).DisplayTitle);
+        listener.Stop();
+    }
+
+    [Fact]
+    public async Task LiveStream_TellsEveryConnectionAndSetsTheClock()
+    {
+        using var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        var url = $"http://127.0.0.1:{((IPEndPoint)probe.LocalEndpoint).Port}";
+        probe.Stop();
+        using var listener = new HttpListener();
+        listener.Prefixes.Add(url + "/");
+        listener.Start();
+        var ahead = TimeSpan.FromMinutes(10);
+        var connections = 0;
+        _ = Task.Run(async () =>
+        {
+            while (listener.IsListening)
+            {
+                HttpListenerContext ctx;
+                try { ctx = await listener.GetContextAsync(); }
+                catch { break; }
+                var path = ctx.Request.Url!.AbsolutePath;
+                if (path == "/api/client/v1/live")
+                {
+                    var now = (DateTimeOffset.UtcNow + ahead).ToUnixTimeMilliseconds();
+                    var hello = "event: hello\ndata: {\"now_ms\":" + now + ",\"flows\":[{\"id\":3,\"kind\":\"push\",\"device_id\":\"d1\",\"said\":\"夜航船\",\"seen_ms\":" + now + "}]}\n\n";
+                    await ctx.Response.OutputStream.WriteAsync(Encoding.UTF8.GetBytes(hello));
+                    await ctx.Response.OutputStream.FlushAsync();
+                    if (++connections == 1) ctx.Response.Close(); // 第一次断开，第二次留着
+                    continue;
+                }
+                if (path != "/api/route/try") ctx.Response.StatusCode = 500;
+                ctx.Response.Close(Encoding.UTF8.GetBytes("""{"route":{"decision":"native"}}"""), false);
+            }
+        });
+        using var api = new HttpTrackFerryApiClient(url) { HomeControlAllowed = true };
+        var heard = new List<string>();
+        var twice = new TaskCompletionSource();
+        api.LiveConnected += (_, _) => { lock (heard) heard.Add("connected"); };
+        api.LiveFlowReceived += (_, flow) => { lock (heard) { heard.Add(flow.Id); if (heard.Count(id => id == "live-3") == 2) twice.TrySetResult(); } };
+        await api.StartLiveStreamAsync();
+        await twice.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        lock (heard) Assert.Equal(["connected", "live-3", "connected", "live-3"], heard);
+        var tried = await api.SimulateVoiceCommandAsync("", "播放夜航船");
+        Assert.InRange((tried.Timestamp - DateTimeOffset.Now - ahead).TotalSeconds, -20, 20);
+        Assert.Null(await api.GetSpeakerSongsAsync("d1")); // 没读到，不是没有
+        api.StopLiveStream();
+        listener.Stop();
+    }
+
+    /// <summary>只连本机的假服务：按路径回答，/live 先送 hello，再送 push 里的每一条。</summary>
+    private sealed class FlowServer : IDisposable
+    {
+        private readonly HttpListener _listener = new();
+        private readonly System.Threading.Channels.Channel<string> _push = System.Threading.Channels.Channel.CreateUnbounded<string>();
+        public readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> Answers = new();
+        public string Url { get; }
+
+        public FlowServer(string hello = """{"flows":[]}""")
+        {
+            using var probe = new TcpListener(IPAddress.Loopback, 0);
+            probe.Start();
+            Url = $"http://127.0.0.1:{((IPEndPoint)probe.LocalEndpoint).Port}";
+            probe.Stop();
+            _listener.Prefixes.Add(Url + "/");
+            _listener.Start();
+            _push.Writer.TryWrite("event: hello\ndata: " + hello + "\n\n");
+            _ = Task.Run(async () =>
+            {
+                while (_listener.IsListening)
+                {
+                    HttpListenerContext ctx;
+                    try { ctx = await _listener.GetContextAsync(); } catch { return; }
+                    var path = ctx.Request.Url!.AbsolutePath;
+                    if (path == "/api/client/v1/live")
+                    {
+                        _ = Task.Run(async () =>
+                        {
+                            await foreach (var message in _push.Reader.ReadAllAsync())
+                            {
+                                await ctx.Response.OutputStream.WriteAsync(Encoding.UTF8.GetBytes(message));
+                                await ctx.Response.OutputStream.FlushAsync();
+                            }
+                        });
+                        continue;
+                    }
+                    if (!Answers.TryGetValue(path, out var json)) ctx.Response.StatusCode = 500;
+                    ctx.Response.Close(Encoding.UTF8.GetBytes(json ?? "{}"), false);
+                }
+            });
+        }
+
+        public void Push(string flow) => _push.Writer.TryWrite("event: flow\ndata: " + flow + "\n\n");
+        public void Dispose() { _push.Writer.TryComplete(); _listener.Close(); }
+    }
+
+    /// <summary>照页面的做法把实时消息并进记录，等到 until 成立。</summary>
+    private static async Task Hear(HttpTrackFerryApiClient api, FlowHistory history, Func<FlowHistory, bool> until, Action act)
+    {
+        var there = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void On(object? sender, CommandFlowRecord flow) { lock (history) { history.Merge(flow); if (until(history)) there.TrySetResult(); } }
+        api.LiveFlowReceived += On;
+        act();
+        await there.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        api.LiveFlowReceived -= On;
+    }
+
+    [Fact]
+    public async Task Flows_ReadingHistoryAfterReconnectingKeepsTheRowsInPlace()
+    {
+        using var server = new FlowServer("""{"flows":[{"id":1,"kind":"command","command_id":5,"device_id":"d1","said":"放歌单夜航","seen_ms":2000,"updated_ms":2400,"run":{"id":7,"started_ms":2100,"outcome":"running"}},{"id":2,"kind":"push","device_id":"d1","said":"歌2","auto":true,"seen_ms":3000,"updated_ms":3100,"run":{"id":8,"started_ms":3000,"outcome":"running","song":{"track_id":2,"title":"歌2","list":"歌单“夜航”","auto":true}}}]}""");
+        const string runs = """{"runs":[{"id":8,"kind":"push","device_id":"d1","started_ms":3000,"finished_ms":3500,"outcome":"confirmed","song":{"track_id":2,"title":"歌2","list":"歌单“夜航”","auto":true}},{"id":7,"kind":"command","command_id":5,"device_id":"d1","started_ms":2100,"finished_ms":2500,"outcome":"confirmed","song":{"track_id":1,"title":"歌1"}}]}""";
+        using var api = new HttpTrackFerryApiClient(server.Url) { HomeControlAllowed = true };
+        var history = new FlowHistory();
+        await Hear(api, history, h => h.Items.Count == 2, () => _ = api.StartLiveStreamAsync());
+        Assert.Equal(["+5", "5"], FlowRow.Gather(history.Items).Select(row => row.Key));
+        Assert.All(history.Items, flow => Assert.Equal("正在接管", flow.Outcome));
+
+        // 口令已经排到读取范围之外，只剩接管记录
+        server.Answers["/api/commands"] = """{"commands":[]}""";
+        server.Answers["/api/takeover/runs"] = runs;
+        history.Reload(await api.GetRecentFlowsAsync());
+        Assert.Equal(["+5", "5"], FlowRow.Gather(history.Items).Select(row => row.Key));
+        Assert.Equal([("run-8", "已确认播放"), ("5", "已确认播放")], history.Items.Select(flow => (flow.Id, flow.Outcome)));
+        Assert.Equal("放歌单夜航", history.Items[1].SpokenText);
+
+        // 两边都读到，还是一条，带着接管结果
+        server.Answers["/api/commands"] = """{"commands":[{"id":5,"device_id":"d1","query":"放歌单夜航","seen_ms":2000,"stage":"taken_over","route":{"decision":"local","source":"library","title":"歌1","ms":50}}]}""";
+        var read = await api.GetRecentFlowsAsync();
+        Assert.Equal(["run-8", "5"], read.Items.Select(flow => flow.Id));
+        Assert.True(read.Items[1].Progress is { Landed: true, Open: false });
+        api.StopLiveStream();
+    }
+
+    [Fact]
+    public async Task Flows_HistoryTellsWhatHasEndedFromWhatIsStillUnderWay()
+    {
+        using var server = new FlowServer();
+        server.Answers["/api/takeover/runs"] = """{"runs":[{"id":1,"kind":"command","command_id":1,"started_ms":1000,"finished_ms":0,"outcome":"running","steps":[{"step":"mute","at_ms":80,"ok":true}]},{"id":2,"kind":"command","command_id":2,"started_ms":1000,"finished_ms":1500,"outcome":"confirmed","steps":[{"step":"confirmed","at_ms":500,"ok":true},{"step":"ended","at_ms":9000,"ok":true}]}]}""";
+        server.Answers["/api/commands"] = """
+            {"commands":[
+            {"id":1,"seen_ms":900,"stage":"taken_over","route":{"decision":"local","title":"歌"}},
+            {"id":2,"seen_ms":900,"stage":"taken_over","route":{"decision":"local","title":"歌"}},
+            {"id":3,"seen_ms":900,"stage":"observed","route":null},
+            {"id":4,"seen_ms":900,"stage":"observed","route":{"decision":"local","title":"歌","preview":false}},
+            {"id":5,"seen_ms":900,"stage":"observed","route":{"decision":"local","title":"歌","preview":true}},
+            {"id":6,"seen_ms":900,"stage":"native","route":{"decision":"local","title":"歌"}},
+            {"id":7,"seen_ms":900,"stage":"observed","route":{"decision":"native"}}]}
+            """;
+        using var api = new HttpTrackFerryApiClient(server.Url) { HomeControlAllowed = true };
+        var read = await api.GetRecentFlowsAsync();
+        Assert.Equal([true, false, false, false, false, false, false], read.Items.Select(flow => flow.Progress!.Open));
+        // 还没定下来的（3、4）不知道是什么时候的情况，不能拿去盖掉实时消息；没有人接管的（5、6、7）不会再变
+        Assert.Equal([1080, 10_000, 0, 0, long.MaxValue, long.MaxValue, long.MaxValue], read.Items.Select(flow => flow.AtMs));
+
+        server.Answers.TryRemove("/api/takeover/runs", out _);
+        read = await api.GetRecentFlowsAsync();
+        Assert.Equal((false, true), (read.Runs, read.Said));
+    }
+
+    [Fact]
+    public async Task Flows_TryingALineShowsOnceAndOthersCanSeeIt()
+    {
+        const string route = """{"decision":"online","source":"netease","title":"夜航船","artist":"灯塔","ms":120,"layers":[{"name":"library","state":"skipped"},{"name":"netease","state":"hit","ms":90}]}""";
+        using var server = new FlowServer("""{"flows":[{"id":1,"kind":"try","said":"别的设备试的","seen_ms":9000,"done":true,"route":""" + route + "}]}");
+        server.Answers["/api/route/try"] = "{\"route\":" + route + "}";
+        server.Answers["/api/commands"] = """{"commands":[]}""";
+        server.Answers["/api/takeover/runs"] = """{"runs":[]}""";
+        using var api = new HttpTrackFerryApiClient(server.Url) { HomeControlAllowed = true };
+        var history = new FlowHistory();
+        await Hear(api, history, h => h.Items.Count == 1, () => _ = api.StartLiveStreamAsync());
+        Assert.Equal(("live-1", "试一句", "", "别的设备试的"), (history.Items[0].Id, history.Items[0].DeviceName, history.Items[0].DeviceId, history.Items[0].SpokenText));
+
+        await Hear(api, history, h => h.Items[0].Progress is { Open: false } && h.Items[0].Id == "live-2", () =>
+        {
+            server.Push("""{"id":2,"kind":"try","said":"播放夜航船","seen_ms":9500,"layers":{"netease":{"name":"netease","state":"asking"}}}""");
+            server.Push("""{"id":2,"kind":"try","said":"播放夜航船","seen_ms":9500,"route":""" + route + "}");
+            server.Push("""{"id":2,"kind":"try","said":"播放夜航船","seen_ms":9500,"done":true,"route":""" + route + "}");
+        });
+        var tried = await api.SimulateVoiceCommandAsync("", "播放夜航船");
+        lock (history) Assert.False(history.MergeTry(tried, api.IsSandbox));
+        Assert.Equal(["live-2", "live-1"], history.Items.Select(flow => flow.Id));
+        // 从哪边来都是一个样子
+        var live = history.Items[0];
+        Assert.Equal((tried.IntentSummary, tried.Outcome, tried.DeviceName, tried.MatchedSource, tried.MatchedTitle, tried.TotalMs), (live.IntentSummary, live.Outcome, live.DeviceName, live.MatchedSource, live.MatchedTitle, live.TotalMs));
+        Assert.Equal(tried.Stages, live.Stages);
+        Assert.Equal(tried.Progress, live.Progress);
+
+        // 离开流转页再回来，试过的还在
+        Assert.Equal(["live-1", "live-2"], (await api.GetRecentFlowsAsync()).Items.Select(flow => flow.Id));
+
+        server.Answers.TryRemove("/api/route/try", out _);
+        var failed = await api.SimulateVoiceCommandAsync("", "播放潮声");
+        lock (history) Assert.True(history.MergeTry(failed, api.IsSandbox)); // 没送到，由本机说明
+        Assert.Equal("播放潮声", history.Items.Single(flow => flow.Id.StartsWith("try-", StringComparison.Ordinal)).SpokenText);
+        api.StopLiveStream();
+    }
+
+    [Fact]
+    public async Task Flows_SandboxTryShowsOnce()
+    {
+        using var api = new SandboxTrackFerryApiClient();
+        var history = new FlowHistory();
+        api.LiveFlowReceived += (_, flow) => history.Merge(flow);
+        history.MergeTry(await api.SimulateVoiceCommandAsync("", "播放夜航船"), api.IsSandbox);
+        Assert.Equal("播放夜航船", Assert.Single(history.Items).SpokenText);
+    }
+
+    [Fact]
+    public void FlowHistory_ReplacesTheEntryThatHadNoRunYet()
+    {
+        var history = new FlowHistory();
+        var early = new CommandFlowRecord("live-3", "demo", "示例音箱", "示例歌", "", "takeover", "library", "示例歌", "", "正在接管", 0,
+            DateTimeOffset.UnixEpoch, [new FlowStageNode("live", "播放", "arrived", 0, "")]);
+        history.Merge(early);
+        history.Merge(early with { Id = "run-9", Replaces = "live-3" });
+        Assert.Equal("run-9", Assert.Single(history.Items).Id);
+    }
+
+    [Fact]
+    public void FlowHistory_LongListsDoNotPushOutRequests()
+    {
+        var history = new FlowHistory();
+        var asked = new CommandFlowRecord("5", "demo", "示例音箱", "播放夜渡潮声", "", "takeover", "library", "夜渡潮声", "", "已确认播放", 0,
+            DateTimeOffset.UnixEpoch, [new FlowStageNode("live", "播放", "arrived", 0, "")]);
+        history.Merge(asked);
+        for (var n = 1; n <= 600; n++)
+            history.Merge(asked with { Id = $"run-{n}", Auto = true, Timestamp = asked.Timestamp.AddMinutes(n) });
+        Assert.Equal(501, history.Items.Count);
+        Assert.Equal("run-600", history.Items[0].Id);
+        Assert.Equal("5", history.Items[^1].Id);
+    }
+
+    [Fact]
     public void FlowHistory_MergesRepeatedSnapshotsWithoutCollapsingSeparatePlays()
     {
         var history = new FlowHistory();
@@ -160,7 +564,7 @@ public sealed class TrackFerryApiClientTests
                         ("GET", "/api/alarms") => "{\"alarms\":[{\"id\":7,\"name\":\"早起\",\"enabled\":false,\"device_id\":\"d1\",\"hour\":7,\"minute\":30,\"repeat_kind\":\"cn_workday\",\"weekdays_mask\":62}]}",
                         ("GET", "/api/session") => "{\"authenticated\":true,\"setup_required\":false,\"build\":{\"version\":\"v1.20.0\",\"commit\":\"abc1234\"}}",
                         ("GET", "/api/library/missing") => "{\"songs\":[{\"title\":\"青石巷\",\"artist\":\"林渡\",\"plays\":3,\"last_ms\":1700000000000,\"owned\":false}]}",
-                        ("GET", "/api/ai-mode") => "{\"stream_ready\":true,\"config\":{\"enabled\":true,\"phrase\":\"问渡口\",\"identity\":\"助手\",\"prompt\":\"简洁\",\"wait_cue\":true,\"music_skill\":true,\"chat\":{\"kind\":\"chat\",\"url\":\"https://api.deepseek.com/v1\",\"model\":\"deepseek-chat\",\"has_key\":true},\"speech\":{\"kind\":\"xiaoai\",\"url\":\"\",\"model\":\"\",\"voice\":\"\",\"style\":\"\"},\"fallback\":\"xiaoai\",\"devices\":[{\"id\":\"d1\",\"continuous\":true}]}}",
+                        ("GET", "/api/ai-mode") => "{\"stream_ready\":true,\"config\":{\"enabled\":true,\"phrase\":\"问渡口\",\"triggers\":[\"请问\"],\"identity\":\"助手\",\"prompt\":\"简洁\",\"wait_cue\":true,\"music_skill\":true,\"chat\":{\"kind\":\"chat\",\"url\":\"https://api.deepseek.com/v1\",\"model\":\"deepseek-chat\",\"has_key\":true},\"speech\":{\"kind\":\"xiaoai\",\"url\":\"\",\"model\":\"\",\"voice\":\"\",\"style\":\"\"},\"fallback\":\"xiaoai\",\"devices\":[{\"id\":\"d1\",\"continuous\":true}]}}",
                         ("POST", "/api/ai-mode/test") => "{\"text\":\"黑胶底噪源于机械摩擦。\",\"ms\":420}",
                         ("POST", "/api/home/token") => "{\"token\":\"real_server_ha_token_999\"}",
                         ("GET", "/api/tv/devices") => "{\"devices\":[{\"id\":\"tv1\",\"name\":\"客厅电视\",\"paired_at\":\"2026-12-10\"}]}",
@@ -189,7 +593,8 @@ public sealed class TrackFerryApiClientTests
 
         using var api = new HttpTrackFerryApiClient($"http://127.0.0.1:{port}", bearerToken: "tok-member");
         Assert.True((await api.LoginAsync("secret")).Ok);
-        Assert.True((await api.UpdateSpeakerOptionsAsync("spk1", "normal", true)).Ok);
+        Assert.True((await api.UpdateSpeakerHushAsync("spk1", "normal")).Ok);
+        Assert.True((await api.UpdateSpeakerMp3Async("spk1", true)).Ok);
         Assert.True((await api.TestSpeakerTakeoverAsync("spk1")).Ok);
         Assert.True((await api.SendSpeakerControlAsync("spk1", "prev")).Ok);
 
@@ -212,9 +617,11 @@ public sealed class TrackFerryApiClientTests
         Assert.True((await api.SendTvCommandAsync("tv-1", "pause")).Ok);
 
         // A6: AI config unpack + save + test with chat object
-        var aiCfg = await api.GetAiConfigAsync();
+        var (aiCfg, _) = await api.GetAiConfigAsync();
+        Assert.NotNull(aiCfg);
         Assert.True(aiCfg.Enabled);
         Assert.Equal("问渡口", aiCfg.TriggerPhrase);
+        Assert.Equal(new[] { "请问" }, aiCfg.Triggers);
         Assert.Equal("chat", aiCfg.Provider);
         Assert.Equal("deepseek-chat", aiCfg.Model);
         Assert.True((await api.SaveAiConfigAsync(aiCfg, "sk-test")).Ok);
@@ -269,6 +676,7 @@ public sealed class TrackFerryApiClientTests
         Assert.Contains(recorded, r => r.Method == "GET" && r.Path == "/api/client/v1/outputs/tv1/snapshot");
         Assert.Contains(recorded, r => r.Method == "PUT" && r.Path == "/api/ai-mode" &&
             System.Text.Json.JsonDocument.Parse(r.Body).RootElement.GetProperty("phrase").GetString() == "问渡口" &&
+            System.Text.Json.JsonDocument.Parse(r.Body).RootElement.GetProperty("triggers")[0].GetString() == "请问" &&
             System.Text.Json.JsonDocument.Parse(r.Body).RootElement.GetProperty("chat").GetProperty("kind").GetString() == "chat" &&
             System.Text.Json.JsonDocument.Parse(r.Body).RootElement.GetProperty("chat").GetProperty("key").GetString() == "sk-test");
         Assert.Contains(recorded, r => r.Method == "POST" && r.Path == "/api/ai-mode/test" && r.Body.Contains("\"chat\"") && r.Body.Contains("\"text\""));
@@ -336,7 +744,8 @@ public sealed class TrackFerryApiClientTests
                         ("GET", var pathValue) when pathValue.StartsWith("/api/client/v1/library/sync?since=0&") && pathValue.Split('&').Contains("cursor=1") => """{"version":2,"full_sync":true,"has_more":false,"next_cursor":0,"tracks":[{"id":2,"title":"第二首","artist":"林渡","album":"集","duration_ms":200000,"favorite":false}]}""",
                         ("GET", "/api/client/v1/outputs") => "{\"speakers\":[{\"id\":\"spk-1\",\"name\":\"客厅音箱\",\"kind\":\"oh2p\",\"online\":true}],\"tvs\":[{\"id\":\"tv-1\",\"name\":\"客厅电视\",\"kind\":\"tv\",\"online\":true}]}",
                         ("GET", var p) when p.StartsWith("/api/client/v1/comments?") => "{\"on\":true,\"total\":25,\"more\":true,\"items\":[{\"id\":99,\"user\":\"渡客\",\"text\":\"太好听了\",\"likes\":88,\"at\":1700000000000}]}",
-                        ("GET", var p) when p.StartsWith("/api/client/v1/search?") => "{\"tracks\":[],\"online\":[{\"key\":\"netease:123\",\"source\":\"netease\",\"title\":\"晴天\",\"artist\":\"周杰伦\",\"duration_ms\":269000}],\"albums\":[{\"id\":\"a1\",\"name\":\"叶惠美\",\"artist\":\"周杰伦\"}],\"artists\":[{\"name\":\"周杰伦\"}]}",
+                        ("GET", var p) when p.StartsWith("/api/client/v1/search?") => """{"tracks":[],"albums":[{"id":"a1","name":"叶惠美","artist":"周杰伦"}],"artists":[{"name":"周杰伦"}]}""",
+                        ("GET", var p) when p.StartsWith("/api/library/online?") => """{"songs":[{"key":"netease:123","source":"netease","title":"晴天","artist":"周杰伦","duration_ms":269000}],"sources":[]}""",
                         ("POST", "/api/client/v1/handoff") when body.Contains("\"target_id\":\"unconfirmed\"") => "{\"command\":{\"state\":\"pending\"}}",
                         ("POST", "/api/client/v1/handoff") => "{\"confirmed\":true}",
                         ("DELETE", "/api/client/v1/favorites") => "{\"favorite\":false}",
@@ -345,6 +754,11 @@ public sealed class TrackFerryApiClientTests
                         ("GET", "/api/client/v1/playlists/pl-guid-1") => """{"tracks":[{"id":2}],"entries":[{"track":{"id":2}},{"key":"demo:3","state":"online"},{"state":"missing"},{"track":{"id":2}}],"resume":{"index":3,"position_ms":42000}}""",
                         ("GET", "/api/client/v1/playlists?source=all") => """{"playlists":[{"guid":"pl-guid-1","name":"深夜","trackCount":12,"local":true},{"guid":"feiniu~demo","from":"示例音乐","name":"航线","trackCount":0}]}""",
                         ("GET", "/api/client/v1/playlists?source=local") => """{"playlists":[],"sources":[{"id":"local","name":"本地","can_create":true},{"id":"navidrome","name":"示例曲库","can_create":true},{"id":"folder","name":"只读"}]}""",
+                        ("GET", "/api/client/v1/folders/tree?summary=1") => """{"enabled":true,"available":true}""",
+                        ("GET", var p) when p.StartsWith("/api/client/v1/folders/") && p.Contains("only=direct") =>
+                            """{"folder":{"id":"fld:files:root"},"tracks":[{"id":2,"title":"乙"}],"playback_id":"libfolder:fld:files:root"}""",
+                        ("GET", var p) when p.StartsWith("/api/client/v1/folders/") && p.Contains("only=recursive") =>
+                            """{"folder":{"id":"fld:files:root"},"tracks":[{"id":2,"title":"乙"},{"id":1,"title":"甲"}],"list_id":"libfolder:fld:files:root","playback_id":"libfolder:fld:files:root:recursive","listening":{"ordered":true,"remember":true},"resume":{"recursive":true,"track_id":1,"index":0,"position_ms":3100}}""",
                         ("GET", "/api/here?source=library_random") => """{"songs":[{"id":2,"title":"晚风"},{"id":1,"title":"微光"}]}""",
                         ("GET", var pathValue) when pathValue.StartsWith("/api/lists/chart") => """{"entries":[{"state":"online","key":"subsonic-test:disc:7/track+2","title":"潮汐来信","source":"subsonic-test"},{"state":"online","key":"name:示例歌\t示例歌手","title":"示例歌","by_name":true}]}""",
                         _ => "{\"ok\":true}"
@@ -364,6 +778,23 @@ public sealed class TrackFerryApiClientTests
         using var repo = new CoreMusicRepository(testDataDir, "test-pc", router);
         repo.ConfigureServer(new ServerEndpointConfig("srv-1", "Mock", baseUrl, "", "tok-1"));
         await router.EvaluateRouteAsync(forceWan: false);
+
+        using var folderClient = new HttpTrackFerryApiClient(baseUrl, bearerToken: "tok-1");
+        repo.AttachApiClient(folderClient);
+        var summary = await repo.GetFoldersTreeAsync(summary: true);
+        Assert.True(summary.Enabled && summary.Available);
+        Assert.Empty(summary.Nodes);
+        var direct = await repo.GetFolderDetailAsync("fld:files:root", recursive: false);
+        Assert.NotNull(direct);
+        Assert.Equal("2", Assert.Single(direct.Tracks).Id);
+        Assert.Equal("libfolder:fld:files:root", direct.PlaybackId);
+        var folder = await repo.GetFolderDetailAsync("fld:files:root", recursive: true);
+        Assert.NotNull(folder);
+        Assert.True(folder.Listening.Ordered);
+        Assert.True(folder.Resume?.Recursive);
+        Assert.Equal("libfolder:fld:files:root:recursive", folder.PlaybackId);
+        Assert.Equal(1, folder.IndexFor(folder.Resume));
+        Assert.Equal(-1, folder.IndexFor(folder.Resume! with { TrackId = "missing" }));
 
         // P9: 两页分页同步合并
         var tracks = await repo.GetLibraryTracksAsync();
@@ -387,7 +818,7 @@ public sealed class TrackFerryApiClientTests
         // P5: 已收藏曲目取消收藏发 DELETE
         var favAfter = await repo.ToggleFavoriteAsync("1");
         Assert.False(favAfter);
-        // P6: search 完整解析 online/albums/artists
+        // 曲库和在线搜索结果一起展示
         var srch = await repo.SearchAsync("晴天");
         Assert.Single(srch.OnlineTracks);
         Assert.Single(srch.Albums);
@@ -594,5 +1025,49 @@ public sealed class TrackFerryApiClientTests
         cts.Cancel();
         l2.Stop();
         await Task.WhenAny(srv2, Task.Delay(300));
+    }
+
+    [Fact]
+    public async Task HttpClient_GetBrandAllowedInLocalOnlyModeAndResolvesUrls()
+    {
+        using var l = new TcpListener(IPAddress.Loopback, 0);
+        l.Start();
+        var port = ((IPEndPoint)l.LocalEndpoint).Port;
+        l.Stop();
+        var url = $"http://127.0.0.1:{port}";
+
+        using var listener = new HttpListener();
+        listener.Prefixes.Add(url + "/");
+        listener.Start();
+        var cts = new CancellationTokenSource();
+        var server = Task.Run(async () =>
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                HttpListenerContext ctx;
+                try { ctx = await listener.GetContextAsync(); }
+                catch { break; }
+                var bytes = Encoding.UTF8.GetBytes("""{"preset":"custom","custom":true,"version":42,"image_url":"/api/brand/image?v=42","mark_url":"/api/brand/mark?v=42"}""");
+                ctx.Response.StatusCode = 200;
+                ctx.Response.ContentType = "application/json";
+                ctx.Response.ContentLength64 = bytes.Length;
+                await ctx.Response.OutputStream.WriteAsync(bytes);
+                ctx.Response.Close();
+            }
+        });
+
+        using var client = new HttpTrackFerryApiClient(url, bearerToken: "tok");
+        client.HomeControlAllowed = false; // 纯听模式也必须允许读取界面形象
+        var brand = await client.GetBrandAsync();
+        Assert.NotNull(brand);
+        Assert.Equal("custom", brand!.Preset);
+        Assert.True(brand.Custom);
+        Assert.Equal(42, brand.Version);
+        Assert.Equal($"{url}/api/brand/image?v=42", brand.ImageUrl);
+        Assert.Equal($"{url}/api/brand/mark?v=42", brand.MarkUrl);
+
+        cts.Cancel();
+        listener.Stop();
+        await Task.WhenAny(server, Task.Delay(300));
     }
 }

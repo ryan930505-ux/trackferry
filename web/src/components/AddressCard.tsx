@@ -1,8 +1,8 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError, type PublicURL, type PublicURLCheck } from '../api';
 import { LinkIcon, Setting, type Light } from './Setting';
 
-import { localURL as local, mobileAddressUI } from '../publicurl';
+import { lanQuickOptions, localURL as local, mobileAddressUI, relayLabel, usableOriginURL } from '../publicurl';
 
 /**
  * 音箱从哪里取歌：TrackFerry 交给音箱的取歌链接都以这个地址开头。
@@ -19,9 +19,10 @@ export function AddressCard({ onLight }: { onLight?: (l: Light) => void }) {
   const [error, setError] = useState<string | null>(null);
   const [kept, setKept] = useState(false); // saved just now, and read back the same
   const here = typeof window !== 'undefined' ? window.location.origin : '';
-  const hereUsable = !!here && !local(here);
+  const hereRelay = relayLabel(here);
+  const hereUsable = usableOriginURL(here);
   const phone = mobileAddressUI();
-  const readAddress = () => api.publicURL(phone);
+  const readAddress = () => api.publicURL(true);
 
   useEffect(() => {
     readAddress().then((r) => {
@@ -31,7 +32,11 @@ export function AddressCard({ onLight }: { onLight?: (l: Light) => void }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const light: Light = !cur ? 'off' : !cur.url ? 'warn' : check && !check.ok && check.url === cur.url ? 'warn' : 'ok';
+  const saved = cur?.url ?? '';
+  const savedRelay = relayLabel(saved);
+  const draftLocal = local(draft);
+  const draftRelay = relayLabel(draft);
+  const light: Light = !cur ? 'off' : !saved || !!savedRelay ? 'warn' : check && !check.ok && check.url === saved ? 'warn' : 'ok';
   useEffect(() => { if (cur) onLight?.(light); }, [cur, light, onLight]);
 
   const test = async (u: string) => {
@@ -49,12 +54,12 @@ export function AddressCard({ onLight }: { onLight?: (l: Light) => void }) {
       const r = await api.setPublicURL(u);
       const back = await readAddress();
       setCur(back);
-      setDraft(back.url);
-      if (back.from !== 'page' || back.url !== r.url) {
+      if (back.from !== 'page' || !back.url || back.url !== r.url) {
         setError(`没存上：服务器现在用的还是 ${back.url || '空的'}。再点一次保存，还不行就看看服务器日志。`);
         setBusy(null);
         return;
       }
+      setDraft(back.url);
       setKept(true);
       setBusy(null);
       await test(back.url);
@@ -77,15 +82,39 @@ export function AddressCard({ onLight }: { onLight?: (l: Light) => void }) {
       setBusy(null);
     }
   };
-  const submit = (e: FormEvent) => { e.preventDefault(); if (local(draft) || !draft.trim() || busy) return; save(draft); };
+  const submit = (e: FormEvent) => { e.preventDefault(); if (draftLocal || draftRelay || !draft.trim() || busy) return; save(draft); };
 
-  const saved = cur?.url ?? '';
   const dirty = !!draft.trim() && draft.trim().replace(/\/+$/, '') !== saved;
-  const state = !cur ? undefined : !saved ? '还没设置' : cur.from === 'config' ? '安装时填的' : '已设置';
+  const holdRef = useRef(false);
+  holdRef.current = !!busy || dirty;
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible' || holdRef.current) return;
+      readAddress().then((r) => {
+        if (holdRef.current) return;
+        setCur(r);
+        setDraft(r.url || (!phone && hereUsable ? here : ''));
+      }).catch(() => {});
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const state = !cur ? undefined : !saved ? '还没设置' : savedRelay ? '需修改' : cur.from === 'config' ? '安装时填的' : '已设置';
   const says = saved ? <span className="mono">{saved}</span> : '音箱靠这个地址拿音频。没设好时，音箱会答应了却一直不出声';
+  const showHerePill = hereUsable && here !== saved && here !== draft;
+  const showConfigPill = cur?.from === 'page' && !!cur.config && cur.config !== saved && !relayLabel(cur.config);
+  const lanOptions = lanQuickOptions({
+    lanURLs: cur?.lan_urls,
+    saved,
+    draft,
+    exclude: [showHerePill ? here : '', showConfigPill ? cur?.config ?? '' : ''],
+  });
+  const showDraftWarn = dirty && (draftLocal || !!draftRelay);
+  const showSavedRelayWarn = !error && !check && !kept && !dirty && !!savedRelay;
 
   return (
-    <Setting id="address" icon={<LinkIcon />} title="音箱取歌地址" light={light} state={state} says={says} force={!!cur && !saved}>
+    <Setting id="address" icon={<LinkIcon />} title="音箱取歌地址" light={light} state={state} says={says} force={!!cur && (!saved || !!savedRelay)}>
       <form className="addr" onSubmit={submit}>
         <div className="addr-field">
           <input
@@ -93,36 +122,46 @@ export function AddressCard({ onLight }: { onLight?: (l: Light) => void }) {
             onChange={(e) => { setDraft(e.target.value); setError(null); setCheck(null); setKept(false); }}
             placeholder="http://192.168.1.10:18561"
             spellCheck={false} autoCapitalize="off" autoComplete="off" inputMode="url"
-            aria-label="音箱能打开的地址" aria-invalid={!!error || undefined}
+            aria-label="音箱能打开的地址" aria-invalid={!!error || showDraftWarn || showSavedRelayWarn || undefined}
           />
-          <button className={`btn ${dirty || !saved ? 'btn-primary' : ''}`} disabled={!!busy || !draft.trim() || local(draft)}>
+          <button className={`btn ${dirty || !saved ? 'btn-primary' : ''}`} disabled={!!busy || !draft.trim() || draftLocal || !!draftRelay}>
             {busy === 'save' ? <><span className="spinner spinner-tiny" />保存中</> : busy === 'check' ? <><span className="spinner spinner-tiny" />正在试</> : '保存并试一下'}
           </button>
         </div>
 
         {!saved && !dirty && draft.trim() && !busy && !error && <p className="addr-note muted">这是当前访问的地址，还没保存，点「保存并试一下」才生效。</p>}
-        {(error || check || kept || (dirty && local(draft))) && (
-          <div className={`addr-result ${error || (check && !check.ok) || local(draft) ? 'bad' : 'ok'}`} role="status">
+        {(error || check || kept || showDraftWarn || showSavedRelayWarn) && (
+          <div className={`addr-result ${error || (check && !check.ok) || showDraftWarn || showSavedRelayWarn ? 'bad' : 'ok'}`} role="status">
             {error ? error
-              : dirty && local(draft) ? '127.0.0.1 和 localhost 指的是音箱自己，要填这台 NAS 在局域网里的地址。'
+              : dirty && draftLocal ? '127.0.0.1 和 localhost 指的是音箱自己，要填这台 NAS 在局域网里的地址。'
+              : dirty && draftRelay ? `${draftRelay}地址会变动，音箱无法直接取歌，请填 NAS 的局域网地址或固定反向代理网址。`
+              : showSavedRelayWarn ? `当前保存的是${savedRelay}地址，地址会变动且音箱无法直接取歌，请改成 NAS 的局域网地址或固定反向代理网址。`
               : <>{kept && <>已保存。</>}{check ? <Verdict c={check} /> : kept && busy === 'check' ? '正在试…' : null}</>}
           </div>
         )}
 
-        {(hereUsable && here !== saved && here !== draft) || (cur?.from === 'page' && !!cur.config && cur.config !== saved) ? (
+        {(showHerePill || lanOptions.length > 0 || showConfigPill) ? (
           <div className="addr-quick">
-            {hereUsable && here !== saved && here !== draft && (
-              <button type="button" className="addr-pill" onClick={() => { setDraft(here); setCheck(null); setError(null); }} disabled={!!busy}>
+            {showHerePill && (
+              <button type="button" className="addr-pill" onClick={() => { setDraft(here); setCheck(null); setError(null); setKept(false); }} disabled={!!busy}>
                 填入当前访问地址<code>{here.replace(/^https?:\/\//, '')}</code>
               </button>
             )}
-            {cur?.from === 'page' && cur.config && cur.config !== saved && (
+            {lanOptions.map((u) => (
+              <button key={u} type="button" className="addr-pill" onClick={() => { setDraft(u); setCheck(null); setError(null); setKept(false); }} disabled={!!busy}>
+                填入本机局域网地址<code>{u.replace(/^https?:\/\//, '')}</code>
+              </button>
+            ))}
+            {showConfigPill && cur?.config && (
               <button type="button" className="addr-pill addr-pill-quiet" onClick={clear} disabled={!!busy}>
                 恢复成安装时的地址<code>{cur.config.replace(/^https?:\/\//, '')}</code>
               </button>
             )}
           </div>
         ) : null}
+        {hereRelay && (
+          <p className="addr-note muted">当前经由{hereRelay}访问，中继地址会变动且音箱连不上，已跳过填入当前访问地址。</p>
+        )}
       </form>
 
       <div className="addr-cases">

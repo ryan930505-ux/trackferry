@@ -101,10 +101,10 @@
 }
 
 @media (max-width: 760px) {
-  .sheet.ai-sheet { width: auto; max-height: min(90svh, calc(100svh - env(safe-area-inset-top) - 12px)); }
+  .sheet.ai-sheet { width: auto; max-height: min(90svh, calc(100svh - var(--safe-top) - 12px)); }
   .ai-sheet .sheet-head { padding-inline: 24px 14px; }
   .ai-sheet .sheet-body { padding-bottom: 0; }
-  .ai-mode { border-radius: 24px; scroll-margin-top: calc(env(safe-area-inset-top) + 72px); }
+  .ai-mode { border-radius: 24px; scroll-margin-top: calc(var(--safe-top) + 72px); }
   .ai-entry { grid-template-columns: 42px minmax(0, 1fr); gap: 12px; padding: 16px; }
   .ai-entry .btn { grid-column: 1 / -1; justify-self: stretch; min-height: 44px; }
   .ai-wave { width: 42px; height: 42px; gap: 2px; }

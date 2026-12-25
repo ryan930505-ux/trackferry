@@ -108,7 +108,7 @@ func (l *Library) coverSource(id string) (string, error) {
 	if !safeRel(rel) {
 		return "", ErrNoCover
 	}
-	return filepath.Join(l.dir, filepath.FromSlash(rel)), nil
+	return l.File(rel), nil
 }
 
 // shrink re-encodes a picture at most size pixels on its long side.

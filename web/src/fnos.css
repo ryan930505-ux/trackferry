@@ -1,0 +1,97 @@
+/* ---- 飞牛 App 里手机竖着：顶栏和它的按钮组同一行 ----
+   按钮组在右上角：状态栏下面 44 高、右边 112 宽（按真机截图量的，没有接口能取）。
+   fnos-row 时 --safe-top 只剩状态栏，各页照平常的手机样子排；--row-* 是和按钮组并排的那一行，
+   这一行里的东西都停在 --row-right 左边，弹出的内容都从 --row-end 以下开始。类名由 fnos.ts 给。 */
+:root.fnos-row { --safe-top: var(--fnos-bar); --row-top: calc(var(--fnos-bar) + 2px); --row-end: calc(var(--row-top) + 44px); --row-right: 112px; }
+
+/* 网页是浅色、飞牛 App 是深色时，白色的状态栏和按钮组要看得清：从上往下、从右上角淡淡暗下来，黑色的照样清楚 */
+:root.fnos-row[data-theme=light] body::before { content: ''; position: fixed; z-index: 0; inset: 0 0 auto; height: calc(var(--row-end) + 64px); pointer-events: none; background: var(--fnos-shade); }
+:root.fnos-row { --fnos-shade: radial-gradient(210px 90px at calc(100% - 58px) calc(var(--row-top) + 20px), rgb(var(--lyric-ink-rgb) / .26), rgb(var(--lyric-ink-rgb) / .17) 45%, rgb(var(--lyric-ink-rgb) / .05) 78%, transparent), linear-gradient(rgb(var(--lyric-ink-rgb) / .3), rgb(var(--lyric-ink-rgb) / .2) 40%, rgb(var(--lyric-ink-rgb) / .06) 76%, transparent); }
+
+/* 往下翻以后，内容在这一行后面化开；首页不滚动，不需要这一层 */
+:root.fnos-row.fnos-scrolled .shell:not(.at-home)::after { content: ''; position: fixed; z-index: 19; inset: 0 0 auto; height: calc(var(--row-end) + 26px); pointer-events: none; animation: fade .2s both;
+  background: linear-gradient(rgb(var(--bg-rgb) / .82), rgb(var(--bg-rgb) / .7) var(--row-end), rgb(var(--bg-rgb) / .4)); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); -webkit-mask: linear-gradient(#000 calc(var(--row-end) - 6px), transparent); mask: linear-gradient(#000 calc(var(--row-end) - 6px), transparent); }
+:root.fnos-row.fnos-scrolled[data-theme=light] .shell:not(.at-home)::after { background: var(--fnos-shade), linear-gradient(rgb(var(--bg-rgb) / .62), rgb(var(--bg-rgb) / .56) var(--row-end), rgb(var(--bg-rgb) / .4)); -webkit-backdrop-filter: blur(22px) saturate(1.3); backdrop-filter: blur(22px) saturate(1.3); }
+
+/* ---- 这一行 ---- */
+:root.fnos-row .shell .topbar { height: 44px; box-sizing: content-box; padding: var(--row-top) var(--row-right) 0 var(--gut); }
+:root.fnos-row .topbar.solid:has(.crumb)::before, :root.fnos-row .search-top::before { display: none; }
+:root.fnos-row :is(.library-output.is-front, .bd-plats, .more-head, .speakers .page-head-side, .tv-settings > header:first-child, .search-box, .listen-library-title) { position: fixed; z-index: 21; top: var(--row-top); right: var(--row-right); height: 44px; margin: 0; }
+:root.fnos-row :is(.library-output.is-front, .bd-plats, .more-head, .search-box, .listen-library-title) { left: var(--gut); width: auto; }
+
+:root.fnos-row .library-output.is-front { padding: 0; }
+
+/* 返回：各页都是同一个圆钮，字只留给读屏 */
+:root.fnos-row :is(.crumb, .back, .folders-back, .listen-about .page-head .chip, .listen .pt-back) { position: fixed; z-index: 21; top: var(--row-top); left: var(--gut); display: grid; grid-template-rows: 100%; place-items: center; width: 44px; height: 44px; min-height: 0; margin: 0; padding: 0; border-radius: 50%; color: var(--ink); font-size: 0; background: rgb(var(--ink-rgb) / .1); box-shadow: inset 0 0 0 .5px rgb(var(--ink-rgb) / .16); -webkit-backdrop-filter: none; backdrop-filter: none; }
+:root.fnos-row :is(.crumb, .back, .folders-back, .listen-about .page-head .chip, .listen .pt-back) > svg { display: none; }
+:root.fnos-row :is(.crumb, .back, .folders-back, .listen-about .page-head .chip, .listen .pt-back) > :not(svg) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+:root.fnos-row :is(.crumb, .back, .folders-back, .listen-about .page-head .chip, .listen .pt-back)::before { content: ''; position: static; width: 9px; height: 9px; margin-left: 4px; padding: 0; border: solid currentColor; border-width: 0 0 2px 2px; border-radius: 1px; background: none; opacity: 1; transform: rotate(45deg); -webkit-mask: none; mask: none; }
+:root.fnos-row :is(.crumb, .back, .folders-back, .listen-about .page-head .chip, .listen .pt-back):active { transform: scale(.94); }
+
+/* 标题：二级页在返回右边，大小、位置都一样；页面里原来那个只留给读屏 */
+.row-title { display: none; }
+:root.fnos-row :is(.row-title, .topbar-sub-title, .listen-about .page-head h1) { position: fixed; z-index: 21; top: var(--row-top); left: calc(var(--gut) + 54px); display: block; max-width: calc(100vw - var(--gut) - 54px - var(--row-right) - 8px); height: 44px; padding: 0; color: var(--ink); font-size: 20px; font-weight: 600; line-height: 44px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 1; transform: none; pointer-events: auto; transition: opacity .22s var(--out); }
+:root.fnos-row :is(.settings:not(.listen-about) .page-head h1, .speakers .page-head h1, .tv-settings > header:first-child h1, .catalog-head h1, .search-top h1, .list-head-bar h1, .lack-head h1, .fav-head h1) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+:root.fnos-row :is(.speakers .page-head, .settings .page-head) { margin: 0; }
+:root.fnos-row .speakers .page-head-side .btn, :root.fnos-row .tv-settings > header:first-child .btn { min-height: 44px; border-radius: 22px; }
+
+:root.fnos-row .shell .brand { height: 44px; }
+:root.fnos-row .more-head h1, :root.fnos-row .listen-library-title h1, :root.fnos-row .listen-library-title h1 .num { font-size: 26px; line-height: 44px; white-space: nowrap; }
+:root.fnos-row .theme-pill { min-height: 44px; }
+
+/* ---- 各页正文从这一行下面开始 ---- */
+:root.fnos-row .shell:not(.at-home, .at-flow, .at-say) .content { padding-top: calc(var(--row-end) + 12px); }
+:root.fnos-row .flow-scene { padding-top: calc(var(--row-end) + 12px); }
+:root.fnos-row .at-flow .content > .empty { padding: calc(var(--row-end) + 12px) var(--gut) 60px; }
+:root.fnos-row .at-home .content:has(> .notice) { padding: calc(var(--row-end) + 12px) var(--gut) 20px; }
+:root.fnos-row :is(.more-page, .st-group-bar-wrap) { padding-top: 0; }
+:root.fnos-row .more-page > ul { margin-top: 0; }
+
+:root.fnos-row .st-group-bar-wrap { z-index: 20; } /* 分组条吸在这一行下面，两条中间不露内容 */
+:root.fnos-row.fnos-scrolled .at-account.shell::after { height: calc(var(--row-end) + 66px); -webkit-mask: linear-gradient(#000 calc(100% - 26px), transparent); mask: linear-gradient(#000 calc(100% - 26px), transparent); }
+
+/* 搜索：框在这一行，播放到在下面跟着翻走 */
+:root.fnos-row .search-top { display: contents; transition: none; }
+:root.fnos-row .search-top header { justify-content: flex-start; margin: 0; }
+:root.fnos-row .search-box { min-height: 0; padding-left: 14px; border-radius: 22px; } :root.fnos-row .search-box input { height: 44px; }
+
+/* 榜单：选中的平台写名字，别的只留图标，名字留给读屏 */
+:root.fnos-row .bd-plats { display: flex; box-sizing: border-box; max-width: none; padding: 0; border-radius: 22px; font-size: 14px !important; }
+:root.fnos-row .bd-plats button { flex: 1 1 0; min-width: 36px; height: 44px; padding: 0; border-radius: 22px; }
+:root.fnos-row .bd-plats button[aria-pressed=true] { flex: 0 1 auto; padding: 0 14px 0 11px; }
+:root.fnos-row .bd-plats button[aria-pressed=true] .bd-plat-name { overflow: hidden; text-overflow: ellipsis; }
+:root.fnos-row .bd-plats button[aria-pressed=false] .bd-plat-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+:root.fnos-row .bd-plats .src-icon { width: 20px; height: 20px; }
+
+/* 歌曲、歌手、专辑目录：播放到和首数同一行，放不下再换行 */
+:root.fnos-row .catalog { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; } :root.fnos-row .catalog > * { flex: 0 0 100%; min-width: 0; }
+:root.fnos-row .catalog > .catalog-top { flex: 0 1 auto; } :root.fnos-row .catalog > .catalog-head { flex: 0 1 auto; margin: 0;  align-items: center; gap: 4px 12px; } :root.fnos-row .catalog-top:has(> :nth-child(3)) + .catalog-head { margin-left: auto; } :root.fnos-row .catalog > .catalog-bar { margin-top: 8px; }
+:root.fnos-row .folders-topbar { justify-content: flex-start; } :root.fnos-row .folders-topbar-left { display: contents; } :root.fnos-row .folders-topbar-right { flex-direction: row-reverse; } :root.fnos-row .folders-mobile-tree-btn { width: auto; height: 44px; padding: 0 14px; border-radius: 22px; } :root.fnos-row .folders-mobile-tree-btn span { display: inline; }
+:root.fnos-row .listen .pt { isolation: auto; } :root.fnos-row .listen :is(.pt-orbit, .pt-halo, .pt-ticket) { isolation: isolate; }
+:root.fnos-row .listen .pt-top { padding: 0; } :root.fnos-row .listen-about .page-head { margin: 0; }
+
+/* ---- 弹出的内容 ---- */
+/* 电视上线：返回和标题那种页在这一行里，标题先让开；这一行有东西的页放到下面一行，正文慢慢让出 40 */
+:root.fnos-row .shell:not(.at-speakers, .at-tv) .topbar:has(.tv-arrival) .topbar-sub-title, :root.fnos-row .shell:not(.at-speakers, .at-tv):has(.tv-arrival) .row-title { opacity: 0; pointer-events: none; }
+:root.fnos-row .at-home .topbar:has(.tv-arrival) .brand-word, :root.fnos-row .at-welcome .topbar:has(.tv-arrival) .brand-word { display: none; }
+:root.fnos-row .shell:is(.at-search, .at-speakers, .at-tv)::before { content: ''; display: block; height: 0; transition: height .35s var(--out); }
+:root.fnos-row .shell:is(.at-search, .at-speakers, .at-tv, .at-more, .at-charts):has(.tv-arrival)::before { height: 40px; }
+:root.fnos-row .shell:is(.at-library):has(.tv-arrival):not(:has(.library-output.is-front, .listen-library-title))::before { height: 0; }
+:root.fnos-row .shell:is(.at-search, .at-speakers, .at-tv, .at-more, .at-charts) .tv-arrival, :root.fnos-row .shell:has(.library-output.is-front) .tv-arrival { position: fixed; top: calc(var(--row-end) + 7px); right: var(--gut); }
+
+/* 抽屉、弹层：最高到这一行下面 */
+:root.fnos-row:not([data-turned]) .sheet.sheet.sheet { max-height: min(78svh, calc(100svh - var(--row-end) - 8px - max(8px, env(safe-area-inset-bottom) - 12px))); }
+:root.fnos-row:not([data-turned]) :is(.device-pair.sheet.sheet, .pt-pass-dlg, .ne-login) { top: calc(var(--row-end) + 8px); bottom: 12px; max-height: calc(100dvh - var(--row-end) - 20px); }
+:root.fnos-row .choose .pick-menu:not(.menu-down) { max-height: min(320px, max(144px, calc(50svh - var(--row-end) - 12px))); }
+
+/* ---- 看 MV：关闭在最左边，往下收，离飞牛自己的 × 远远的 ---- */
+.mv-x-down { display: none; }
+:root.fnos-row .mv-tall .mv-top { height: 44px; box-sizing: content-box; padding: var(--row-top) var(--row-right) 10px 10px; justify-content: flex-start; gap: 6px; }
+:root.fnos-row .mv-tall .mv-x { order: -1; margin: 0; }
+:root.fnos-row .mv-tall .mv-x svg { display: none; } :root.fnos-row .mv-tall .mv-x .mv-x-down { display: block; }
+:root.fnos-row .mv-tall .mv-top .brand { animation: fade .22s both; }
+:root.fnos-row[data-theme=light] .mv-tall .mv-in::before { content: ''; position: absolute; z-index: 2; inset: 0 0 auto; height: calc(var(--row-end) + 64px); pointer-events: none; background: var(--fnos-shade); }
+@media (max-width: 380px) {
+  :root.fnos-row .catalog-top .chip-purpose { display: none; } /* 和首数挤进同一行 */
+  :root.fnos-row .bd-plats { gap: 0; } :root.fnos-row .bd-plats button { gap: 5px; min-width: 32px; } :root.fnos-row .bd-plats button[aria-pressed=true] { flex-shrink: 0; padding: 0 10px 0 8px; }
+}

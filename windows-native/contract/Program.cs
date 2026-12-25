@@ -54,6 +54,31 @@ try
             throw new InvalidDataException("歌词时间或内容不符 " + line);
         count++;
     }
+    foreach (var line in File.ReadLines(Path.Combine(args[1], "lyrics_normalized.tsv")))
+    {
+        var fields = line.Split('\t');
+        var lyrics = LrcParser.Parse("id", fields[1].Replace("\\n", "\n"));
+        var actual = string.Join("|", lyrics.Lines.Select(l => $"{(long)l.StartTime.TotalMilliseconds}:{l.Text}"));
+        if (lyrics.OffsetMs != 0 || actual != fields[2])
+            throw new InvalidDataException($"整理后的歌词 {fields[0]} 显示为 {actual}");
+        if (fields.Length == 4 && string.Join("|", lyrics.Lines.SelectMany(l => l.Words)
+                .Select(w => $"{(long)w.StartTime.TotalMilliseconds}:{w.Text}")) != fields[3])
+            throw new InvalidDataException($"逐字歌词时间或文字不符 {fields[0]}");
+        count++;
+    }
+    foreach (var line in File.ReadLines(Path.Combine(args[1], "lyrics_progress.tsv")))
+    {
+        var fields = line.Split('\t');
+        var lyrics = LrcParser.Parse("id", fields[1].Replace("\\n", "\n"));
+        var sung = lyrics.Lines[int.Parse(fields[2])];
+        foreach (var probe in fields[3].Split('|').Select(value => value.Split('=')))
+        {
+            var actual = LrcParser.ComputeLineProgress(sung, TimeSpan.FromMilliseconds(int.Parse(probe[0])), lyrics.OffsetMs);
+            if (Math.Abs(actual - double.Parse(probe[1], System.Globalization.CultureInfo.InvariantCulture)) >= 0.001)
+                throw new InvalidDataException($"歌词进度不符 {fields[0]}@{probe[0]}：{actual:F4}，应为 {probe[1]}");
+        }
+        count++;
+    }
     foreach (var line in File.ReadLines(Path.Combine(args[1], "playback.tsv")))
     {
         var fields = line.Split('\t');

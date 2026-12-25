@@ -98,6 +98,7 @@ android {
                 it.binaryResultsDirectory.set(layout.buildDirectory.dir("native-contract/${it.name}/binary"))
             }
             it.inputs.dir(rootProject.file("../native-core/testdata"))
+            it.systemProperty("trackferry.flow.fixtures", rootProject.file("../native-core/testdata/flow_chains.json").absolutePath)
             it.systemProperty("trackferry.policy.fixtures", rootProject.file("../native-core/testdata/policy_cases.json").absolutePath)
         }
     }

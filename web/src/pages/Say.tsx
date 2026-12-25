@@ -3,7 +3,7 @@ import { api, type Guide, type Example, type Reading, type Route, type Shelf, ty
 import type { Place } from '../nav';
 import { Cover } from '../components/Cover';
 import { SourceIcon } from '../components/SourceIcon';
-import { fishPicture, playingPicture, useWater } from '../stage/Stage';
+import { useBrandPicture, playingPicture, useWater } from '../stage/Stage';
 import { Fish } from '../components/Fish';
 import { stopLabel } from '../route';
 
@@ -273,12 +273,18 @@ function Kept({ guide }: { guide: Guide }) {
           </li>
         );
       })}</ul>
+      {guide.custom_not_music && guide.custom_not_music.length > 0 && (
+        <p className="hint" style={{ marginTop: 10 }}>
+          已自定义放行词：{guide.custom_not_music.join('、')}（可在「设置 → 语音与点歌 → 非音乐放行」调整）
+        </p>
+      )}
     </section>
   );
 }
 
 export function Say({ navigate }: { navigate: (p: Place) => void }) {
   const water = useWater();
+  const fishPicture = useBrandPicture();
   const songs = useSongs();
   const list = useMemo(() => (songs ? ways(songs) : []), [songs]);
   const [i, setI] = useState(0);

@@ -24,7 +24,7 @@ public sealed class TrayIconManager : IDisposable
     private const int WM_LBUTTONUP = 0x0202;
 
     private readonly IntPtr _hwnd;
-    private readonly PlaybackStore _store;
+    private readonly AppServices _services;
     private readonly Action _showMainWindow;
     private readonly Action _toggleMiniPlayer;
     private readonly Action _toggleDesktopLyrics;
@@ -42,7 +42,7 @@ public sealed class TrayIconManager : IDisposable
 
     public TrayIconManager(
         IntPtr hwnd,
-        PlaybackStore store,
+        AppServices services,
         Action showMainWindow,
         Action toggleMiniPlayer,
         Action toggleDesktopLyrics,
@@ -52,7 +52,7 @@ public sealed class TrayIconManager : IDisposable
     {
         _openSettings = openSettings;
         _hwnd = hwnd;
-        _store = store;
+        _services = services;
         _showMainWindow = showMainWindow;
         _toggleMiniPlayer = toggleMiniPlayer;
         _toggleDesktopLyrics = toggleDesktopLyrics;
@@ -186,7 +186,7 @@ public sealed class TrayIconManager : IDisposable
         {
             Win32Interop.AppendMenuW(hMenu, Win32Interop.MF_STRING, new UIntPtr(CmdShowMain), "打开主窗口");
             Win32Interop.AppendMenuW(hMenu, Win32Interop.MF_SEPARATOR, UIntPtr.Zero, null);
-            Win32Interop.AppendMenuW(hMenu, Win32Interop.MF_STRING, new UIntPtr(CmdPlayPause), _store.IsPlaying ? "暂停" : "播放");
+            Win32Interop.AppendMenuW(hMenu, Win32Interop.MF_STRING, new UIntPtr(CmdPlayPause), _services.ShowsPlaying ? "暂停" : "播放");
             Win32Interop.AppendMenuW(hMenu, Win32Interop.MF_STRING, new UIntPtr(CmdPrev), "上一首");
             Win32Interop.AppendMenuW(hMenu, Win32Interop.MF_STRING, new UIntPtr(CmdNext), "下一首");
             Win32Interop.AppendMenuW(hMenu, Win32Interop.MF_SEPARATOR, UIntPtr.Zero, null);
@@ -223,13 +223,13 @@ public sealed class TrayIconManager : IDisposable
                 _showMainWindow();
                 break;
             case CmdPlayPause:
-                _ = _store.TogglePlayPauseAsync();
+                _ = _services.TogglePlayAsync();
                 break;
             case CmdPrev:
-                _ = _store.PreviousAsync();
+                _ = _services.PreviousTrackAsync();
                 break;
             case CmdNext:
-                _ = _store.NextAsync();
+                _ = _services.NextTrackAsync();
                 break;
             case CmdMiniPlayer:
                 _toggleMiniPlayer();

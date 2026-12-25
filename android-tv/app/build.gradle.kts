@@ -25,6 +25,8 @@ android {
         val fixtures = rootProject.file("../native-core/testdata/lyrics.tsv")
         it.systemProperty("trackferry.lyrics.fixtures", fixtures.absolutePath)
         it.inputs.file(fixtures)
+        it.inputs.file(fixtures.resolveSibling("lyrics_normalized.tsv"))
+        it.inputs.file(fixtures.resolveSibling("lyrics_progress.tsv"))
     }
 
     defaultConfig {

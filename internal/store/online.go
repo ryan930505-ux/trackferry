@@ -34,6 +34,20 @@ func (s *Store) RememberOnline(ctx context.Context, songs map[string]string) err
 	return tx.Commit()
 }
 
+// ListedOnline is an online song a list holds, as JSON, found by its key (source:id): the songs
+// of a list synced from a platform were never searched, so nothing else knows them.
+func (s *Store) ListedOnline(ctx context.Context, key string) (string, bool, error) {
+	var song string
+	err := s.rd.QueryRowContext(ctx, `SELECT song FROM list_items WHERE ref = ? AND song <> '' LIMIT 1`, "on:"+key).Scan(&song)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return song, true, nil
+}
+
 // RecallOnline is a remembered online song, as JSON; false when it is not known.
 func (s *Store) RecallOnline(ctx context.Context, key string) (string, bool, error) {
 	var song string

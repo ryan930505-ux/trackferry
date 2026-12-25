@@ -30,12 +30,22 @@ public sealed partial class CommentsDrawerControl : UserControl
 
     public bool IsOpen => Visibility == Visibility.Visible;
 
+    /// <summary>抽屉打开或收起时通知外面（例如 MV 页用来停/续弹幕和取消淡出）。</summary>
+    public event EventHandler<bool>? IsOpenChanged;
+
     public CommentsDrawerControl()
     {
         InitializeComponent();
         var shadow = new ThemeShadow();
         DrawerCard.Shadow = shadow;
         DrawerCard.Translation = new Vector3(0, 0, 16);
+        SizeChanged += (_, _) => UpdateDrawerWidth();
+    }
+
+    private void UpdateDrawerWidth()
+    {
+        if (ActualWidth <= 0) return;
+        DrawerCard.Width = Math.Min(440, Math.Max(260, ActualWidth - 30));
     }
 
     public async Task OpenForTrackAsync(TrackItem track, string? highlightCommentId = null)
@@ -46,14 +56,17 @@ public sealed partial class CommentsDrawerControl : UserControl
 
         SongTitleText.Text = track.Title;
         SongArtistText.Text = track.ArtistName;
+        var wasOpen = IsOpen;
         Visibility = Visibility.Visible;
+        UpdateDrawerWidth();
         UpdateTabVisual();
-        await LoadCommentsPageAsync(reset: true);
+        if (!wasOpen) IsOpenChanged?.Invoke(this, true);
+        await LoadCommentsPageAsync(reset: true, locateId: highlightCommentId);
     }
 
     private int _nextOffset;
 
-    private async Task LoadCommentsPageAsync(bool reset)
+    private async Task LoadCommentsPageAsync(bool reset, string? locateId = null)
     {
         if (_currentTrack is null) return;
         if (reset)
@@ -89,12 +102,25 @@ public sealed partial class CommentsDrawerControl : UserControl
         SourceSummaryText.Text = _totalCount > 0 ? $"网易云　共 {_totalCount:N0} 条" : "网易云";
 
         RenderList();
-        if (reset) CommentsScroller.ChangeView(null, 0, null, true);
+        if (!reset) return;
+        // 从气泡点进来的停在那一条（对齐 Comments.tsx 的 start），其余从第一条开始
+        var target = string.IsNullOrEmpty(locateId)
+            ? null
+            : CommentsListStack.Children.OfType<StackPanel>().FirstOrDefault(b => b.Tag as string == locateId);
+        if (target is null)
+        {
+            CommentsScroller.ChangeView(null, 0, null, true);
+            return;
+        }
+        CommentsScroller.UpdateLayout();
+        target.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0.5 });
     }
 
     public void Close()
     {
+        if (!IsOpen) return;
         Visibility = Visibility.Collapsed;
+        IsOpenChanged?.Invoke(this, false);
     }
 
     public void RefreshTheme()
@@ -163,6 +189,7 @@ public sealed partial class CommentsDrawerControl : UserControl
             var item = ordered[idx];
             var box = new StackPanel
             {
+                Tag = item.Id,
                 Spacing = 7,
                 Padding = new Thickness(2, 16, 2, 15)
             };

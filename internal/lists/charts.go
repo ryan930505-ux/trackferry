@@ -174,7 +174,7 @@ func (s *Service) saveAs(ctx context.Context, name string, es []Entry) (List, in
 	for _, e := range es {
 		it := store.ListItem{Ref: e.Ref, Title: e.Title, Artist: e.Artist, Album: e.Album, DurationMS: e.DurationMS, Song: e.saved}
 		if e.Track != nil && !strings.HasPrefix(e.Ref, refLibrary) {
-			it.Ref, it.Song = refLibrary+e.Track.Path, ""
+			it.Ref, it.Song = refLibrary+e.Track.ListPath(), ""
 		}
 		items = append(items, it)
 	}
@@ -206,7 +206,7 @@ func (s *Service) Import(ctx context.Context, name string, songs []Song) (List, 
 		// A song named only: the library's own, when it has it.
 		if it.Ref == "" {
 			if t, ok := s.Lib.Locate(it.Title, it.Artist); ok {
-				it = store.ListItem{Ref: refLibrary + t.Path, Title: t.Title, Artist: t.Artist, Album: t.Album, DurationMS: t.DurationMS}
+				it = store.ListItem{Ref: refLibrary + t.ListPath(), Title: t.Title, Artist: t.Artist, Album: t.Album, DurationMS: t.DurationMS}
 			}
 		}
 		items = append(items, it)

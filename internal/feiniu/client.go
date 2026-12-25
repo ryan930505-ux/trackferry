@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"trackferry/internal/audio"
 	"trackferry/internal/relay"
 )
 
@@ -313,28 +314,33 @@ func (c *client) recentSongs(ctx context.Context, size int) (songPage, error) {
 	return out, err
 }
 
-func (c *client) lyrics(ctx context.Context, guid string) (string, error) {
+func (c *client) lyrics(ctx context.Context, guid string) (string, bool, error) {
 	var out struct {
 		List []struct {
 			GUID    string `json:"guid"`
 			Content string `json:"content"`
-			LRC     bool   `json:"isLRC"`
 		} `json:"list"`
 		Preferred string `json:"preferred"`
 	}
 	if err := c.call(ctx, http.MethodGet, "/lyric/list", url.Values{"trackGUID": {guid}}, nil, &out); err != nil {
-		return "", err
+		return "", false, err
 	}
-	best := ""
+	best, timed := "", false
 	for _, l := range out.List {
-		if l.GUID == out.Preferred && l.Content != "" {
-			return l.Content, nil
+		if strings.TrimSpace(l.Content) == "" {
+			continue
 		}
-		if best == "" || l.LRC && !strings.Contains(best, "[0") {
-			best = l.Content
+		if out.Preferred != "" && l.GUID == out.Preferred {
+			return l.Content, true, nil
+		}
+		if !timed {
+			timed = audio.HasTimedLyrics(l.Content)
+			if best == "" || timed {
+				best = l.Content
+			}
 		}
 	}
-	return best, nil
+	return best, false, nil
 }
 
 // login exchanges the account's password for a token. Like the official web client, only

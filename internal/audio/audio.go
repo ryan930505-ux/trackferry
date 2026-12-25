@@ -23,6 +23,7 @@ import (
 type Meta struct {
 	Title, Artist, Album string
 	AlbumArtist          string
+	TrackNo, DiscNo      int
 	Duration             time.Duration
 	SampleRate, Bits     int
 	Picture              bool // the file carries a cover of its own
@@ -183,6 +184,14 @@ func vorbis(b []byte, m *Meta) {
 			if m.AlbumArtist == "" {
 				m.AlbumArtist = v
 			}
+		case "TRACKNUMBER":
+			if m.TrackNo == 0 {
+				m.TrackNo = parseSlashInt(v)
+			}
+		case "DISCNUMBER":
+			if m.DiscNo == 0 {
+				m.DiscNo = parseSlashInt(v)
+			}
 		}
 	}
 	if len(artists) > 0 {
@@ -246,6 +255,14 @@ func id3v2(ver, flags byte, b []byte, m *Meta) {
 			m.Album = id3text(body)
 		case "TPE2", "TP2":
 			m.AlbumArtist = id3text(body)
+		case "TRCK", "TRK":
+			if m.TrackNo == 0 {
+				m.TrackNo = parseSlashInt(id3text(body))
+			}
+		case "TPOS", "TPA":
+			if m.DiscNo == 0 {
+				m.DiscNo = parseSlashInt(id3text(body))
+			}
 		case "APIC", "PIC":
 			m.Picture = true
 		}
@@ -298,8 +315,13 @@ func id3text(b []byte) string {
 	if len(b) < 2 {
 		return ""
 	}
-	enc, b := b[0], b[1:]
-	var s string
+	s := strings.Trim(decodeID3Text(b[0], b[1:]), "\x00\ufeff ")
+	// Several values are separated by NUL.
+	return strings.ReplaceAll(s, "\x00", "/")
+}
+
+// SYLT 的空格和换行属于歌词，解码时保留，普通标签由 id3text 清理。
+func decodeID3Text(enc byte, b []byte) string {
 	switch enc {
 	case 1, 2:
 		be := enc == 2
@@ -318,13 +340,10 @@ func id3text(b []byte) string {
 				u[i] = binary.LittleEndian.Uint16(b[2*i:])
 			}
 		}
-		s = string(utf16.Decode(u))
+		return string(utf16.Decode(u))
 	default: // 0 says latin1, 3 says UTF-8; neither is reliable in Chinese files
-		s = legacyText(b)
+		return legacyText(b)
 	}
-	s = strings.Trim(s, "\x00\ufeff ")
-	// Several values are separated by NUL.
-	return strings.ReplaceAll(s, "\x00", "/")
 }
 
 // legacyText decodes text of unknown 8-bit encoding: UTF-8, then GBK, then latin1.
@@ -510,6 +529,19 @@ func mp4Walk(f io.ReadSeeker, off, n int64, m *Meta, depth int) error {
 			}
 		case "covr":
 			m.Picture = true
+		case "trkn", "disk":
+			b, err := readAt(f, off, n, 256)
+			if err != nil || len(b) < 20 || string(b[4:8]) != "data" {
+				return nil
+			}
+			v := int(binary.BigEndian.Uint16(b[18:20]))
+			if v > 0 {
+				if kind == "trkn" {
+					m.TrackNo = v
+				} else {
+					m.DiscNo = v
+				}
+			}
 		case "\xa9nam", "\xa9ART", "\xa9alb", "aART":
 			b, err := readAt(f, off, n, 64<<10)
 			if err != nil || len(b) < 16 || string(b[4:8]) != "data" {
@@ -590,15 +622,8 @@ var trackNo = regexp.MustCompile(`^(?:CD\s*\d+\s*)?\d{1,3}(?:\s*[-._、]\s*|\s+)
 // artist may be empty.
 func FromName(rel string) (title, artist string) {
 	base := path.Base(rel)
-	base = strings.TrimSuffix(base, path.Ext(base))
-	if loc := trackNo.FindStringIndex(base); loc != nil && loc[1] < len(base) {
-		// "1874.mp3" or "7 Years.mp3" are titles, not numbers: only strip when a
-		// separator other than a space follows, or the number has a leading zero.
-		num := base[:loc[1]]
-		if strings.ContainsAny(num, "-._、") || strings.HasPrefix(num, "0") {
-			base = strings.TrimSpace(base[loc[1]:])
-		}
-	}
+	base = StripMediaExt(base)
+	base = StripTrackNo(base)
 	for _, sep := range []string{" - ", " – ", " — ", "－", "-", "_"} {
 		if a, b, ok := strings.Cut(base, sep); ok {
 			a, b = strings.TrimSpace(a), strings.TrimSpace(b)
@@ -611,4 +636,29 @@ func FromName(rel string) (title, artist string) {
 		}
 	}
 	return strings.TrimSpace(base), ""
+}
+
+// StripTrackNo drops the track number a file name starts with ("01. 歌名" → "歌名").
+func StripTrackNo(base string) string {
+	if loc := trackNo.FindStringIndex(base); loc != nil && loc[1] < len(base) {
+		// "1874.mp3" or "7 Years.mp3" are titles, not numbers: only strip when a
+		// separator other than a space follows, or the number has a leading zero.
+		num := base[:loc[1]]
+		if strings.ContainsAny(num, "-._、") || strings.HasPrefix(num, "0") {
+			return strings.TrimSpace(base[loc[1]:])
+		}
+	}
+	return base
+}
+
+func parseSlashInt(s string) int {
+	s = strings.TrimSpace(s)
+	if head, _, ok := strings.Cut(s, "/"); ok {
+		s = strings.TrimSpace(head)
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
 }

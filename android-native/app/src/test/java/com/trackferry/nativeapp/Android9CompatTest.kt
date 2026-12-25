@@ -30,6 +30,7 @@ import com.trackferry.nativeapp.ui.HomeScreen
 import com.trackferry.nativeapp.ui.LibraryMissingPill
 import com.trackferry.nativeapp.ui.LibraryScreen
 import com.trackferry.nativeapp.ui.LocalTabActive
+import kotlinx.coroutines.cancel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Rule
@@ -188,5 +189,42 @@ class Android9CompatTest {
             }
         }
         rule.waitForIdle()
+    }
+
+    @Test
+    fun android9MvScreenRendersPortraitAndLandscapeCleanly() {
+        rule.mainClock.autoAdvance = false
+        val repo = SandboxRepository()
+        val host = com.trackferry.nativeapp.player.FakeMvHost()
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate)
+        val mv = com.trackferry.nativeapp.player.MvController(host, scope, kotlinx.coroutines.Dispatchers.Main.immediate)
+        val comments = repo.getComments(repo.library.value.tracks.first().id)
+        try {
+            rule.setContent {
+                TrackFerryTheme(preset = ThemePreset.Night) {
+                    CompositionLocalProvider(
+                        LocalHazeState provides null,
+                        LocalGlassBlurEnabled provides false,
+                        LocalTabActive provides true,
+                    ) {
+                        Box(Modifier.fillMaxSize()) {
+                            com.trackferry.nativeapp.ui.MvHostLayer(
+                                mv = mv,
+                                showComments = true,
+                                commentsFor = { comments },
+                            )
+                        }
+                    }
+                }
+            }
+            rule.runOnIdle {
+                mv.open(com.trackferry.nativeapp.player.FakeMvHost.track(), 7)
+                host.player.listener.onFrame()
+            }
+            rule.mainClock.advanceTimeBy(500L)
+            rule.onNodeWithText("灯塔").assertIsDisplayed()
+        } finally {
+            scope.cancel()
+        }
     }
 }

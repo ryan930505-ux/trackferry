@@ -6,6 +6,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"trackferry/internal/xiaomi"
 )
 
 // clipFor is an announcement whose push the fake speaker comes for at once.
@@ -255,4 +257,30 @@ func TestCancelledClipStopsWaiting(t *testing.T) {
 		t.Fatalf("waited %v for the clip before", waited)
 	}
 	e.Press(ctx, "d1", ControlStop)
+}
+
+func TestAClipOnAnIdleSpeakerEndsStoppedThoughAStopIsIgnored(t *testing.T) {
+	e, sp, _ := quick(t)
+	sp.playing = ""
+	c := clipFor(50*time.Millisecond, 25)
+	c.Started = func() { sp.mu.Lock(); sp.stubborn = 1; sp.mu.Unlock() }
+	if _, err := e.Interject(context.Background(), "d1", "LX06", c); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := sp.PlayStatus(context.Background(), "d1"); p.Playing() {
+		t.Fatalf("still going after the clip: %+v", p)
+	}
+}
+
+func TestEndStrayStopsOnlyOurClip(t *testing.T) {
+	e, sp, _ := quick(t)
+	ctx := context.Background()
+	sp.playing = "native-qq"
+	if e.EndStray(ctx, "d1", "") || sp.playing != "native-qq" {
+		t.Fatal("stopped Xiao AI's own song")
+	}
+	sp.playing = xiaomi.OurAudioID
+	if !e.EndStray(ctx, "d1", "") || sp.playing != "" {
+		t.Fatal("left the clip going")
+	}
 }

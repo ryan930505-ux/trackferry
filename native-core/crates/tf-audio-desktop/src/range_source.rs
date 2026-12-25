@@ -13,12 +13,21 @@ use url::Url;
 
 const READ_BYTES: usize = 64 * 1024;
 const AHEAD_BYTES: u64 = 8 * 1024 * 1024;
+/// 声明的长度比实际音频长时，最多容许少这么多（且不超过整首的 5%），与服务端 `tail.go` 一致。
+const TAIL_BYTES: u64 = 512 * 1024;
+
+/// 不支持 Range 的歌问结尾时，服务端要先把前面的部分重读一遍才能回答。
+const TAIL_ANSWER: Duration = Duration::from_secs(60);
 
 pub(crate) fn audio_http_agent() -> ureq::Agent {
+    audio_agent(Duration::from_secs(3))
+}
+
+fn audio_agent(read: Duration) -> ureq::Agent {
     ureq::AgentBuilder::new()
         .redirects(0)
         .timeout_connect(Duration::from_secs(3))
-        .timeout_read(Duration::from_secs(3))
+        .timeout_read(read)
         .timeout_write(Duration::from_secs(3))
         .build()
 }
@@ -54,6 +63,8 @@ struct DownloadState {
     file: File,
     ranges: Vec<Range<u64>>,
     representation: Option<Representation>,
+    /// 声明的长度偏大时，实际读到的结尾。数据比声明的短，只用于播放，不存成缓存。
+    short_end: Option<u64>,
     target: u64,
     fault: Option<String>,
     closed: bool,
@@ -83,11 +94,38 @@ impl DownloadState {
             .splice(first..last, std::iter::once(merged_start..merged_end));
     }
 
+    fn end(&self) -> Option<u64> {
+        self.short_end
+            .or_else(|| self.representation.as_ref().and_then(|rep| rep.length))
+    }
+
+    /// 音频已读到 `offset`，离声明的结尾只差一点。
+    fn near_end(&self, offset: u64) -> bool {
+        let missing = self
+            .representation
+            .as_ref()
+            .and_then(|rep| rep.length)
+            .and_then(|length| Some((length, length.checked_sub(offset)?)));
+        let near = missing.is_some_and(|(length, missing)| {
+            missing > 0 && missing <= TAIL_BYTES && missing <= length / 20
+        });
+        near && self.ranges.iter().any(|range| range.end == offset)
+    }
+
+    /// 来源确认 `offset` 之后没有数据：在结尾附近就以这里为终点。
+    fn finish_short(&mut self, offset: u64) -> bool {
+        let near = self.near_end(offset);
+        if near {
+            self.short_end = Some(offset);
+        }
+        near
+    }
+
     fn next_offset(&self) -> Option<u64> {
         let Some(rep) = &self.representation else {
             return Some(0);
         };
-        let limit = rep.length.unwrap_or(u64::MAX);
+        let limit = self.end().unwrap_or(u64::MAX);
         let from_start = self.covered_to(0);
         if !rep.seekable {
             return (from_start < limit.min(self.target.saturating_add(AHEAD_BYTES)))
@@ -138,7 +176,7 @@ impl RemoteAudio {
             .header("ETag")
             .filter(|tag| tag.starts_with('"') && tag.ends_with('"'))
             .map(str::to_owned);
-        let (length, end, seekable) = match response.status() {
+        let (length, start, end, seekable) = match response.status() {
             206 => {
                 let (start, end, length) =
                     parse_range(response.header("Content-Range")).ok_or_else(invalid_range)?;
@@ -149,11 +187,10 @@ impl RemoteAudio {
                 {
                     return Err(invalid_range());
                 }
-                (Some(length), Some(end + 1), true)
+                (Some(length), offset, Some(end + 1), true)
             }
-            200 if offset == 0 && known.is_none_or(|rep| !rep.seekable) => {
-                (declared, declared, false)
-            }
+            // 不支持 Range 的来源总是从头发
+            200 if known.map_or(offset == 0, |rep| !rep.seekable) => (declared, 0, declared, false),
             _ => return Err(invalid_range()),
         };
         if let Some(previous) = known {
@@ -179,7 +216,7 @@ impl RemoteAudio {
             representation,
             ActiveStream {
                 reader: response.into_reader(),
-                offset,
+                offset: start,
                 end,
             },
         ))
@@ -189,13 +226,16 @@ impl RemoteAudio {
         let mut url = Url::parse(&self.uri).map_err(|_| invalid_redirect())?;
         let original_origin = url.origin();
         let range = format!("bytes={offset}-");
+        let asks_end = offset > 0 && known.is_some_and(|rep| !rep.seekable);
+        let agent = if asks_end {
+            audio_agent(TAIL_ANSWER)
+        } else {
+            self.agent.clone()
+        };
         let mut may_send_bearer = true;
         for hop in 0..=5 {
-            let mut request = self
-                .agent
-                .get(url.as_str())
-                .set("Accept-Encoding", "identity");
-            if known.is_none_or(|rep| rep.seekable) {
+            let mut request = agent.get(url.as_str()).set("Accept-Encoding", "identity");
+            if asks_end || known.is_none_or(|rep| rep.seekable) {
                 request = request.set("Range", &range);
             }
             if may_send_bearer {
@@ -207,6 +247,12 @@ impl RemoteAudio {
                 request = request.set("If-Range", tag);
             }
             let response = request.call().map_err(|error| match error {
+                // 来源说全文正好到 offset 为止
+                ureq::Error::Status(416, response)
+                    if response.header("Content-Range") == Some(&format!("bytes */{offset}")) =>
+                {
+                    io::Error::new(io::ErrorKind::UnexpectedEof, "音频到此为止")
+                }
                 ureq::Error::Status(status, _) => {
                     io::Error::other(format!("音频请求返回 {status}"))
                 }
@@ -269,19 +315,28 @@ fn download(
     loop {
         let mut state = shared.state.lock().unwrap();
         let wanted = loop {
-            if state
-                .representation
-                .as_ref()
-                .and_then(|rep| rep.length)
-                .is_some_and(|length| state.covered_to(0) == length)
-            {
+            let covered = state.covered_to(0);
+            let length = state.representation.as_ref().and_then(|rep| rep.length);
+            // 重发时没说长度，发的比先前声明的还多：能播，但对不上，不存成缓存。
+            if length.is_some_and(|length| covered > length) {
+                return Ok(());
+            }
+            if length == Some(covered) {
+                // 没说长度的应答还没结束，再读一次才知道后面有没有多的。
+                if active.as_ref().is_some_and(|stream| stream.end.is_none()) {
+                    break covered;
+                }
                 drop(state);
                 if let Some(path) = destination {
                     let _ = temporary.persist_noclobber(path);
                 }
                 return Ok(());
             }
-            if state.closed {
+            if state.closed
+                || state
+                    .short_end
+                    .is_some_and(|end| state.covered_to(0) == end)
+            {
                 return Ok(());
             }
             if let Some(offset) = state.next_offset() {
@@ -291,14 +346,20 @@ fn download(
         };
         let known = state.representation.clone();
         let seekable = known.as_ref().is_none_or(|rep| rep.seekable);
+        // 不支持 Range 的歌断了只能从头重发。断在结尾附近时，先问服务端后面还有没有：
+        // 停在同一字节也可能是来源出错，只有服务端知道是哪一种（见 `tail.go`）。
+        let from = if seekable || state.near_end(wanted) {
+            wanted
+        } else {
+            0
+        };
         drop(state);
 
         if active.as_ref().is_none_or(|stream| {
             (seekable && stream.offset != wanted) || stream.end == Some(stream.offset)
         }) {
             active = None;
-            let offset = if seekable { wanted } else { 0 };
-            match remote.connect(offset, known.as_ref()) {
+            match remote.connect(from, known.as_ref()) {
                 Ok((representation, stream)) => {
                     let mut state = shared.state.lock().unwrap();
                     state.representation.get_or_insert(representation);
@@ -306,6 +367,12 @@ fn download(
                     active = Some(stream);
                 }
                 Err(error) => {
+                    if error.kind() == io::ErrorKind::UnexpectedEof
+                        && shared.state.lock().unwrap().finish_short(from)
+                    {
+                        shared.ready.notify_all();
+                        continue;
+                    }
                     wait_to_retry(error, &mut retries)?;
                     continue;
                 }
@@ -317,21 +384,21 @@ fn download(
             (end - stream.offset).min(READ_BYTES as u64) as usize
         });
         match stream.reader.read(&mut buffer[..span]) {
-            Ok(0) if stream.end.is_none() => {
+            Ok(0)
+                if stream.end.is_none()
+                    && known
+                        .as_ref()
+                        .and_then(|rep| rep.length)
+                        .is_none_or(|length| stream.offset >= length) =>
+            {
                 let mut state = shared.state.lock().unwrap();
                 if let Some(rep) = state.representation.as_mut() {
                     rep.length = Some(stream.offset);
                 }
                 shared.ready.notify_all();
-            }
-            Ok(0) => {
                 active = None;
-                wait_to_retry(
-                    io::Error::new(io::ErrorKind::UnexpectedEof, "音频连接提前结束"),
-                    &mut retries,
-                )?;
             }
-            Ok(count) => {
+            Ok(count) if count > 0 => {
                 let start = stream.offset;
                 stream.offset += count as u64;
                 let mut state = shared.state.lock().unwrap();
@@ -343,7 +410,18 @@ fn download(
                 state.record(start, stream.offset);
                 shared.ready.notify_all();
             }
-            Err(error) => {
+            result => {
+                // 没说长度的应答正常结束，却比先前声明的短：不能当成完整的歌存下来。
+                if matches!(result, Ok(0))
+                    && stream.end.is_none()
+                    && shared.state.lock().unwrap().finish_short(stream.offset)
+                {
+                    shared.ready.notify_all();
+                    continue;
+                }
+                let error = result.err().unwrap_or_else(|| {
+                    io::Error::new(io::ErrorKind::UnexpectedEof, "音频连接提前结束")
+                });
                 active = None;
                 wait_to_retry(error, &mut retries)?;
             }
@@ -389,6 +467,7 @@ impl HttpRangeSource {
                 file: temporary.reopen()?,
                 ranges: Vec::new(),
                 representation: None,
+                short_end: None,
                 target: 0,
                 fault: None,
                 closed: false,
@@ -451,12 +530,7 @@ impl Read for HttpRangeSource {
             if available > self.position {
                 break available;
             }
-            if state
-                .representation
-                .as_ref()
-                .and_then(|rep| rep.length)
-                .is_some_and(|length| self.position >= length)
-            {
+            if state.end().is_some_and(|end| self.position >= end) {
                 return Ok(0);
             }
             if let Some(error) = &state.fault {
@@ -605,6 +679,226 @@ mod tests {
             thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(std::fs::read(destination).unwrap(), fixture);
+    }
+
+    #[test]
+    fn range_retry_confirms_end_only_at_the_contiguous_tail() {
+        for (sent, actual, complete) in [(980, 980, true), (980, 995, false), (500, 500, false)] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let worker = thread::spawn(move || {
+                let (mut first, _) = listener.accept().unwrap();
+                assert!(request_headers(&first).contains("range: bytes=0-"));
+                first.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-999/1000\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n").unwrap();
+                first.write_all(&vec![1; sent]).unwrap();
+                drop(first);
+                let (mut retry, _) = listener.accept().unwrap();
+                assert!(request_headers(&retry).contains(&format!("range: bytes={sent}-")));
+                write!(retry, "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{actual}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            });
+            let dir = tempfile::tempdir().unwrap();
+            let destination = dir.path().join("track");
+            let mut source = HttpRangeSource::open(
+                audio_http_agent(),
+                format!("http://{address}/fake"),
+                None,
+                Some(&destination),
+                Arc::default(),
+            )
+            .unwrap();
+            let mut bytes = Vec::new();
+            let result = source.read_to_end(&mut bytes);
+            worker.join().unwrap();
+            assert_eq!(
+                result.is_ok(),
+                complete,
+                "sent={sent} actual={actual} {result:?}"
+            );
+            assert_eq!(bytes, vec![1; sent]);
+            assert!(!destination.exists());
+        }
+    }
+
+    /// 不支持 Range 的来源依次这样回答，返回读到的字节数、是否放完、缓存的字节数和各次的请求头。
+    fn play_without_ranges(answers: Vec<Vec<u8>>) -> (usize, bool, Option<u64>, Vec<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let worker = thread::spawn(move || {
+            let mut asked = Vec::new();
+            for answer in answers {
+                let (mut socket, _) = listener.accept().unwrap();
+                asked.push(request_headers(&socket));
+                socket.write_all(&answer).unwrap();
+            }
+            asked
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("track");
+        let mut source = HttpRangeSource::open(
+            audio_http_agent(),
+            format!("http://{address}/fake"),
+            None,
+            Some(&destination),
+            Arc::default(),
+        )
+        .unwrap();
+        let mut bytes = Vec::new();
+        let complete = source.read_to_end(&mut bytes).is_ok();
+        let asked = worker.join().unwrap();
+        // 下载线程持有取流状态，它退出后缓存才算定下来
+        for _ in 0..400 {
+            if Arc::strong_count(&source.shared) == 1 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(Arc::strong_count(&source.shared), 1);
+        let cached = destination.metadata().ok().map(|file| file.len());
+        (bytes.len(), complete, cached, asked)
+    }
+
+    fn answer(status: &str, headers: &str, body: usize) -> Vec<u8> {
+        let mut raw =
+            format!("HTTP/1.1 {status}\r\n{headers}Connection: close\r\n\r\n").into_bytes();
+        raw.resize(raw.len() + body, 1);
+        raw
+    }
+
+    #[test]
+    fn source_without_ranges_ends_only_when_the_server_says_so() {
+        let whole = |body| answer("200 OK", "Content-Length: 1000\r\n", body);
+        let over = || {
+            answer(
+                "416 Range Not Satisfiable",
+                "Content-Range: bytes */980\r\nContent-Length: 0\r\n",
+                0,
+            )
+        };
+        let rest = || {
+            answer(
+                "206 Partial Content",
+                "Content-Range: bytes 980-999/1000\r\nContent-Length: 20\r\n",
+                20,
+            )
+        };
+        let failed = || answer("502 Bad Gateway", "Content-Length: 0\r\n", 0);
+        for (name, answers, read, complete, cached) in [
+            ("放完", vec![whole(980), over()], 980, true, None),
+            (
+                "先出错再放完",
+                vec![whole(980), failed(), over()],
+                980,
+                true,
+                None,
+            ),
+            ("后面还有", vec![whole(980), rest()], 1000, true, Some(1000)),
+            (
+                "重发补齐",
+                vec![whole(980), whole(1000)],
+                1000,
+                true,
+                Some(1000),
+            ),
+            (
+                "每次停在同一处",
+                vec![whole(980), whole(980), whole(980), whole(980)],
+                980,
+                false,
+                None,
+            ),
+            (
+                "一直出错",
+                vec![whole(980), failed(), failed(), failed()],
+                980,
+                false,
+                None,
+            ),
+            (
+                "断在中段",
+                vec![whole(500), whole(500), whole(500), whole(500)],
+                500,
+                false,
+                None,
+            ),
+        ] {
+            let (got, ended, kept, asked) = play_without_ranges(answers);
+            assert_eq!((got, ended, kept), (read, complete, cached), "{name}");
+            for headers in &asked[1..] {
+                assert_eq!(
+                    headers.contains("range: bytes=980-"),
+                    read >= 980,
+                    "{name}: {headers}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_shorter_answer_of_unknown_length_is_not_cached_as_the_whole_song() {
+        let whole = |body| answer("200 OK", "Content-Length: 1000\r\n", body);
+        let unsized_ = |body| answer("200 OK", "", body);
+        for (name, answers, read, complete, cached) in [
+            ("结尾", vec![whole(980), unsized_(980)], 980, true, None),
+            (
+                "中段",
+                vec![whole(500), unsized_(500), unsized_(500), unsized_(500)],
+                500,
+                false,
+                None,
+            ),
+            (
+                "补齐",
+                vec![whole(980), unsized_(1000)],
+                1000,
+                true,
+                Some(1000),
+            ),
+            ("多出来", vec![whole(980), unsized_(1020)], 1020, true, None),
+            ("一直没说长度", vec![unsized_(980)], 980, true, Some(980)),
+        ] {
+            let (got, ended, kept, _) = play_without_ranges(answers);
+            assert_eq!((got, ended, kept), (read, complete, cached), "{name}");
+        }
+    }
+
+    /// 正好收到声明的长度时，还不知道后面有没有多的，不能先存成缓存。
+    #[test]
+    fn a_longer_answer_is_not_cached_even_when_the_rest_comes_late() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let worker = thread::spawn(move || {
+            let (mut first, _) = listener.accept().unwrap();
+            request_headers(&first);
+            first
+                .write_all(&answer("200 OK", "Content-Length: 1000\r\n", 980))
+                .unwrap();
+            drop(first);
+            let (mut again, _) = listener.accept().unwrap();
+            request_headers(&again);
+            again.write_all(&answer("200 OK", "", 1000)).unwrap();
+            thread::sleep(Duration::from_millis(200));
+            let _ = again.write_all(&[1; 20]);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("track");
+        let mut source = HttpRangeSource::open(
+            audio_http_agent(),
+            format!("http://{address}/fake"),
+            None,
+            Some(&destination),
+            Arc::default(),
+        )
+        .unwrap();
+        source.read_to_end(&mut Vec::new()).unwrap();
+        worker.join().unwrap();
+        for _ in 0..400 {
+            if Arc::strong_count(&source.shared) == 1 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(Arc::strong_count(&source.shared), 1);
+        assert!(!destination.exists());
     }
 
     #[test]

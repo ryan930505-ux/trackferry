@@ -87,8 +87,15 @@ func TestSourceSwitches(t *testing.T) {
 func TestFolderCheck(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("TRACKFERRY_DOCKER", "")
-	if got := FolderCheck(dir, true)(); got != FolderPackaged {
-		t.Fatalf("packaged: %q", got)
+	// 飞牛应用包：未配置路径或默认占位 /music（不存在）时提示 unconfigured；配置了真实目录即放行。
+	if got := FolderCheck("", true)(); got != FolderUnconfigured {
+		t.Fatalf("packaged empty: %q", got)
+	}
+	if got := FolderCheck(dir+"/nope", true)(); got != FolderMissing {
+		t.Fatalf("packaged missing dir: %q", got)
+	}
+	if got := FolderCheck(dir, true)(); got != "" {
+		t.Fatalf("packaged existing dir must be allowed: %q", got)
 	}
 	if !InDocker() {
 		if got := FolderCheck(dir, false)(); got != FolderNotDocker {
@@ -99,14 +106,22 @@ func TestFolderCheck(t *testing.T) {
 	if got := FolderCheck(dir+"/nope", false)(); got != FolderMissing {
 		t.Fatalf("docker, no dir: %q", got)
 	}
-	if got := FolderCheck(dir, true)(); got != FolderPackaged {
-		t.Fatalf("packaged wins: %q", got)
+	if got := FolderCheck(dir, true)(); got != "" {
+		t.Fatalf("packaged existing dir in docker env: %q", got)
 	}
 
 	info := "36 35 98:0 / / rw - overlay overlay rw\n" +
 		"40 36 0:44 /vol1/1000/Music /music ro - ext4 /dev/sda1 ro\n" +
 		"41 36 0:45 /vol2/Live /music2/现场 ro - ext4 /dev/sdb1 ro\n"
-	for path, want := range map[string]bool{"/music": true, "/music/": true, "/music2": true, "/mus": false, "/data": false} {
+	for path, want := range map[string]bool{
+		"/music":                     true,
+		"/music/":                    true,
+		"/music/CloudDrive":          true,
+		"/music/CloudDrive/Lossless": true,
+		"/music2":                    true,
+		"/mus":                       false,
+		"/data":                      false,
+	} {
 		if got := mountedIn(info, path); got != want {
 			t.Errorf("%s: %v", path, got)
 		}

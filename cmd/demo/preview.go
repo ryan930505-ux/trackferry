@@ -28,6 +28,7 @@ import (
 	"trackferry/internal/logx"
 	"trackferry/internal/online"
 	"trackferry/internal/routing"
+	"trackferry/internal/sessions"
 	"trackferry/internal/store"
 	"trackferry/internal/stream"
 	"trackferry/internal/takeover"
@@ -51,6 +52,12 @@ func runPreview() error {
 	musicDir := filepath.Join(tmp, "music")
 	if err := writeMusic(musicDir); err != nil {
 		return fmt.Errorf("生成虚构曲库失败：%w", err)
+	}
+	// TRACKFERRY_PREVIEW_NO_MV=1 时不放视频：设计比对用它守住「没有 MV 时界面和以前一样」
+	if os.Getenv("TRACKFERRY_PREVIEW_NO_MV") != "1" {
+		if err := writeVideos(musicDir); err != nil {
+			return fmt.Errorf("生成虚构 MV 失败：%w", err)
+		}
 	}
 
 	ring := logx.NewRing(1000, filepath.Join(tmp, "events.jsonl"))
@@ -100,6 +107,7 @@ func runPreview() error {
 	// 加载虚构本地曲库与歌单
 	lib := library.New(musicDir, st, log)
 	_ = lib.Scan(ctx)
+	_ = lib.ReadVideoHeads(ctx)
 	shelf := &lists.Service{St: st, Lib: lib, Log: log, DefaultCover: webui.DefaultPlaylistCover()}
 	_ = shelf.Start(ctx)
 	if pl, err := shelf.CreateLocal(ctx, "晨间轻音乐"); err == nil {
@@ -117,6 +125,7 @@ func runPreview() error {
 	sources := online.New(log, online.Client())
 	router := &routing.Router{Library: lib, Lists: shelf, Online: sources}
 	streams := stream.New(base, musicDir)
+	streams.Place, streams.Extra = lib.Place, lib.ExtraDirs
 	hub := live.New()
 
 	// 预置音乐闹钟服务（模拟响铃 30 秒，支持真实点「试听 / 延后 5 分钟 / 立即停止」）
@@ -203,6 +212,9 @@ func runPreview() error {
 		return err
 	}
 
+	plays := sessions.New(st, lib, log)
+	defer plays.Close()
+	go plays.Run(ctx)
 	srv := api.New(api.Options{
 		Config:  config.Config{Listen: ":" + port, DataDir: tmp, PublicBaseURL: base, TakeoverSpeakers: []string{"客厅触屏音箱", "卧室音箱 Pro", "书房小爱 Play"}},
 		Store:   st,
@@ -221,6 +233,8 @@ func runPreview() error {
 		Log:     log,
 		LogRing: ring,
 		Alarms:  alSvc,
+
+		Sessions: plays,
 	})
 
 	httpSrv := &http.Server{Addr: ":" + port, Handler: wrapPreviewMotion(srv.Handler(), lib, log)}

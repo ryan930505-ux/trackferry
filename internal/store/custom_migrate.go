@@ -10,13 +10,13 @@ import (
 
 // 闹钟定制 schema 的迁移编号与名称。
 //
-// 定制迁移接在上游当前最大迁移号之后：v1.26 上游到 0026，因此这里是 0027。
+// 定制迁移接在上游当前最大迁移号之后：v1.31 上游到 0036，因此这里是 0037。
 // 同步上游若出现同号新迁移，把定制 SQL 顺延到新的末尾号并更新这两个常量，
 // 必要时仿照 legacyCustomAlarmMigrations 增加按文件名认领的一次性逻辑。
-// 0027 对应旧定制包的 0021~0024 四组闹钟扩展列。
+// 0037 对应旧定制包的 0021~0024 四组闹钟扩展列，以及 1.26 定制包占用的 0027。
 const (
-	customAlarmMigrationVersion = 27
-	customAlarmMigrationName    = "0027_alarm_custom_rules.sql"
+	customAlarmMigrationVersion = 37
+	customAlarmMigrationName    = "0037_alarm_custom_rules.sql"
 )
 
 // legacyCustomAlarmMigrations 是早期定制包曾占用的迁移号及其文件名。
@@ -27,10 +27,11 @@ var legacyCustomAlarmMigrations = map[int]string{
 	22: "0022_alarm_nth_lunar.sql",
 	23: "0023_alarm_month_days.sql",
 	24: "0024_alarm_interval.sql",
+	27: "0027_alarm_custom_rules.sql",
 }
 
 // alarmCustomColumns 是闹钟定制功能需要的全部扩展列，与
-// migrations/0027_alarm_custom_rules.sql 保持一致。
+// migrations/0037_alarm_custom_rules.sql 保持一致。
 //
 // 对已经存在 alarms 表的存量库（无论来自上游还是旧定制包），启动时按
 // PRAGMA 检查后缺啥补啥，保证升级可重复执行、不因重复 ALTER 失败。
@@ -94,10 +95,10 @@ func alarmColumnExists(ctx context.Context, db *sql.DB, col string) (bool, error
 
 // repairLegacyCustomAlarms 在常规迁移循环之前处理闹钟定制 schema：
 //
-//   - 全新库（alarms 尚未由 0020 创建）：不做任何事，交给 0027 SQL 迁移。
-//   - 存量库：幂等补齐定制列，并直接登记 0027，避免随后执行 0027 裸 ALTER。
-//   - 若发现旧定制包占用的 0021~0024 记录（按文件名确认），删除这些版本行，
-//     把编号让还给上游迁移；列已经补齐，数据不受影响。
+//   - 全新库（alarms 尚未由 0020 创建）：不做任何事，交给 0037 SQL 迁移。
+//   - 存量库：幂等补齐定制列，并直接登记 0037，避免随后执行 0037 裸 ALTER。
+//   - 若发现旧定制包占用的 0021~0024 或 1.26 定制包占用的 0027 记录（按文件名确认），
+//     删除这些版本行，把编号让还给上游迁移；列已经补齐，数据不受影响。
 //
 // 整个函数可重复执行；任何一步失败都会在下次启动时安全重试。
 func (s *Store) repairLegacyCustomAlarms(ctx context.Context) error {
@@ -125,7 +126,7 @@ func (s *Store) repairLegacyCustomAlarms(ctx context.Context) error {
 	}
 
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT version, name FROM schema_migrations WHERE version IN (21, 22, 23, 24)`)
+		`SELECT version, name FROM schema_migrations WHERE version IN (21, 22, 23, 24, 27)`)
 	if err != nil {
 		return fmt.Errorf("scan legacy migrations: %w", err)
 	}

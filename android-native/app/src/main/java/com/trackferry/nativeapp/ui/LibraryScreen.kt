@@ -6,6 +6,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -132,6 +133,7 @@ sealed interface LibraryRoute {
     data object PlaylistsCatalog : LibraryRoute
     data object AlbumsCatalog : LibraryRoute
     data object ArtistsCatalog : LibraryRoute
+    data class Folders(val folderId: String? = null) : LibraryRoute
     data object Missing : LibraryRoute
 }
 
@@ -221,10 +223,12 @@ fun LibraryScreen(
                 onOpenAlbum = { route = LibraryRoute.AlbumDetail(it) },
                 onOpenArtist = { route = LibraryRoute.ArtistDetail(it) },
                 onOpenPlaylist = { route = LibraryRoute.PlaylistDetail(it) },
+                onOpenNeteasePlaylist = { route = LibraryRoute.NeteasePlaylistDetail(it) },
                 onOpenFavorites = { route = LibraryRoute.Favorites },
                 onOpenPlaylistsCatalog = { route = LibraryRoute.PlaylistsCatalog },
                 onOpenAlbumsCatalog = { route = LibraryRoute.AlbumsCatalog },
                 onOpenArtistsCatalog = { route = LibraryRoute.ArtistsCatalog },
+                onOpenFolders = { route = LibraryRoute.Folders() },
                 onOpenMissing = { route = LibraryRoute.Missing },
                 onOpenCreatePlaylist = openCreate,
                 onPlayQueue = onPlayQueue,
@@ -429,8 +433,12 @@ fun LibraryScreen(
                     },
                     onOpenNeteasePlaylist = { route = LibraryRoute.NeteasePlaylistDetail(it) },
                     onPlayNeteasePlaylist = { ne ->
+                        // 列表接口只给歌单信息，曲目要另外读；沙盒数据自带曲目。
                         val playable = ne.entries.mapNotNull { it.track }
-                        if (playable.isNotEmpty()) onPlayQueue(playable, 0)
+                        if (playable.isNotEmpty()) onPlayQueue(playable, 0) else scope.launch {
+                            loadPlayablePlaylist(application, mirrorRepository, tracksById, ne.asPlaylist())
+                                .takeIf { it.isNotEmpty() }?.let { onPlayQueue(it, 0) }
+                        }
                     },
                     onFollowNetease = { link, liked ->
                         actions?.followNeteasePlaylist(link, liked) ?: Result.failure(UnsupportedOperationException())
@@ -471,6 +479,30 @@ fun LibraryScreen(
                 repository = mirrorRepository,
                 catalogRevision = library.catalogRevision,
                 total = library.artistCount,
+            )
+
+            is LibraryRoute.Folders -> FolderBrowseScreen(
+                repository = application?.networkRepository,
+                initialFolderId = r.folderId,
+                currentTrackId = currentTrackId,
+                activeOutput = activeOutput,
+                onOpenOutputSheet = onOpenOutputSheet,
+                onBack = { route = LibraryRoute.Root },
+                onPlayFolderQueue = { tracks, startIndex, startFromMs, listId, ordered ->
+                    val ctrl = application?.playbackController
+                    if (ctrl != null) {
+                        ctrl.playQueue(
+                            tracks = tracks,
+                            startIndex = startIndex,
+                            startFromMs = startFromMs,
+                            playlistId = listId,
+                            ordered = ordered,
+                        )
+                    } else {
+                        onPlayQueue(tracks, startIndex)
+                    }
+                },
+                onOpenTrackMenu = openMenu,
             )
 
             LibraryRoute.Missing -> MissingTracksScreen(
@@ -518,10 +550,12 @@ private fun LibraryHomeContent(
     onOpenAlbum: (String) -> Unit,
     onOpenArtist: (String) -> Unit,
     onOpenPlaylist: (String) -> Unit,
+    onOpenNeteasePlaylist: (String) -> Unit,
     onOpenFavorites: () -> Unit,
     onOpenPlaylistsCatalog: () -> Unit,
     onOpenAlbumsCatalog: () -> Unit,
     onOpenArtistsCatalog: () -> Unit,
+    onOpenFolders: () -> Unit,
     onOpenMissing: () -> Unit,
     onOpenCreatePlaylist: () -> Unit,
     onPlayQueue: (List<Track>, Int) -> Unit,
@@ -533,10 +567,18 @@ private fun LibraryHomeContent(
     val isLive = AdminApiHelper.rememberIsLive(app)
     val fling = rememberIosFlingBehavior()
     var missingCount by remember { mutableStateOf(0) }
+    val foldersEntry = LocalFoldersEntry.current
+    var foldersReady by remember { mutableStateOf(foldersEntry ?: false) }
     val listen = LocalListening.current
-    LaunchedEffect(app, isLive) {
+    LaunchedEffect(app, isLive, library.catalogRevision) {
         if (isLive && app != null) {
             launch { app.networkRepository.refreshPlaylists() }
+        }
+        if (app != null && foldersEntry == null) {
+            launch {
+                val tree = app.networkRepository.loadFoldersTree(summary = true).getOrNull()
+                foldersReady = tree != null && tree.enabled && tree.available
+            }
         }
         if (listen) return@LaunchedEffect
         val (loaded, _) = loadMissingTracks(app)
@@ -747,6 +789,35 @@ private fun LibraryHomeContent(
                         )
                     }
                 }
+                if (foldersReady) {
+                    // 网页是标题区 6px 行距加入口上边距 10px
+                    Spacer(Modifier.height(DesignTokens.Layout.space3xlDp))
+                    LiquidGlassSurface(
+                        shape = RoundedCornerShape(DesignTokens.Layout.folderToolbarRadiusDp),
+                        elevation = 0.dp,
+                        modifier = Modifier
+                            .height(DesignTokens.Layout.folderToolbarHeightDp)
+                            .clickable(onClick = onOpenFolders),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .padding(start = DesignTokens.Layout.space2xlDp, end = DesignTokens.Layout.folderPillRadiusDp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.folderTagRadiusDp),
+                        ) {
+                            FolderGlyphIcon(tint = palette.ink2, size = DesignTokens.Layout.space3xlDp)
+                            Text(
+                                text = "按文件夹浏览",
+                                color = palette.inkBright,
+                                fontSize = DesignTokens.TypeSize.folderBody,
+                                fontWeight = FontWeight(520),
+                                maxLines = 1,
+                            )
+                            TfVectorIcon(icon = TfIcon.ChevronRight, tint = palette.ink3, size = DesignTokens.Layout.spaceXlDp)
+                        }
+                    }
+                }
             }
         }
 
@@ -940,7 +1011,7 @@ private fun LibraryHomeContent(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = library.playlists.size.toString(),
+                        text = (library.playlists.size + library.neteasePlaylists.size).toString(),
                         color = palette.ink3,
                         fontSize = DesignTokens.TypeSize.dockLabelLineHeight,
                     )
@@ -971,6 +1042,20 @@ private fun LibraryHomeContent(
                             onPlay = {
                                 homeScope.launch {
                                     loadPlayablePlaylist(app, mirrorRepository, tracksById, pl)
+                                        .takeIf { it.isNotEmpty() }?.let { onPlayQueue(it, 0) }
+                                }
+                            },
+                        )
+                    }
+                    // 同步来的网易云歌单不在曲库各来源的清单里，接在后面（同网页 `Playlists`）
+                    keyedItemsIndexed(library.neteasePlaylists, key = { _, it -> it.id }) { _, ne ->
+                        PlaylistSquareTile(
+                            playlist = ne.asPlaylist(),
+                            onOpen = { onOpenNeteasePlaylist(ne.id) },
+                            onPlay = {
+                                val ready = ne.entries.mapNotNull { it.track }
+                                if (ready.isNotEmpty()) onPlayQueue(ready, 0) else homeScope.launch {
+                                    loadPlayablePlaylist(app, mirrorRepository, tracksById, ne.asPlaylist())
                                         .takeIf { it.isNotEmpty() }?.let { onPlayQueue(it, 0) }
                                 }
                             },
@@ -1153,7 +1238,14 @@ private fun LibraryHomeContent(
                                 app.playbackStore.state.value.qualityTier.key, libraryRandom = true,
                             ).getOrNull()?.second.orEmpty()
                         } else library.tracks.shuffled().take(ListRules.FOLLOW)
-                        if (songs.isNotEmpty()) onPlayQueue(songs, 0)
+                        if (songs.isNotEmpty()) {
+                            if (app != null) {
+                                app.haptics.mediumClick()
+                                app.playbackController.playQueue(songs, 0, shuffled = true)
+                            } else {
+                                onPlayQueue(songs, 0)
+                            }
+                        }
                         else android.widget.Toast.makeText(context, "暂时没有可随机播放的歌曲", android.widget.Toast.LENGTH_SHORT).show()
                     } finally { drawingSongs = false }
                 }
@@ -1333,6 +1425,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.allSongsSection(
                 }
             }
             Spacer(Modifier.height(DesignTokens.Layout.spaceLgDp))
+            BatchTracks(state.items, paged = state.pages > 1)
             // 排序：分段选择，选中项墨色实底
             Row(
                 modifier = Modifier
@@ -1389,6 +1482,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.allSongsSection(
 
 @Composable
 private fun AllSongsPager(state: AllSongsState, onTurnPage: (Int) -> Unit) {
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val palette = LocalPalette.current
     var draft by remember(state.page) { mutableStateOf(state.page.toString()) }
     val well = palette.ink.copy(alpha = if (palette.isDark) 0.10f else 0.055f)
@@ -1426,6 +1520,7 @@ private fun AllSongsPager(state: AllSongsState, onTurnPage: (Int) -> Unit) {
                 imeAction = androidx.compose.ui.text.input.ImeAction.Go,
             ),
             keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = {
+                keyboard?.hide()
                 val target = draft.toIntOrNull()
                 if (target != null && target in 1..state.pages && target != state.page) onTurnPage(target)
                 else draft = state.page.toString()
@@ -1639,13 +1734,15 @@ private fun LibraryPagedTrackRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(2.dp))
-                Text(
-                    text = listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" · "),
-                    color = palette.ink2,
-                    fontSize = DesignTokens.TypeSize.caption,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                MvLine(track) {
+                    Text(
+                        text = listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" · "),
+                        color = palette.ink2,
+                        fontSize = DesignTokens.TypeSize.caption,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             Box(
                 modifier = Modifier
@@ -1719,7 +1816,7 @@ internal fun PlaylistSquareTile(
                 TfVectorIcon(icon = TfIcon.Play, tint = Color.White, size = 14.dp)
             }
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(DesignTokens.Layout.spaceLgDp))
         Text(
             text = playlist.name,
             color = palette.inkBright,
@@ -1875,26 +1972,104 @@ fun GlassBackPill(
 ) {
     val palette = LocalPalette.current
     LiquidGlassSurface(
-        shape = RoundedCornerShape(20.dp),
-        elevation = 4.dp,
+        shape = RoundedCornerShape(DesignTokens.Layout.folderToolbarRadiusDp),
+        elevation = DesignTokens.Layout.spaceXsDp,
         modifier = modifier
-            .height(38.dp)
+            .height(DesignTokens.Layout.folderToolbarHeightDp)
             .clickable(onClick = onClick),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxHeight()
-                .padding(start = 10.dp, end = 14.dp),
+                .padding(start = DesignTokens.Layout.spaceLgDp, end = DesignTokens.Layout.space2xlDp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TfVectorIcon(icon = TfIcon.Back, tint = palette.ink, size = 16.dp)
-            Spacer(Modifier.width(4.dp))
+            TfVectorIcon(icon = TfIcon.Back, tint = palette.ink, size = DesignTokens.Layout.space3xlDp)
+            Spacer(Modifier.width(DesignTokens.Layout.spaceXsDp))
             Text(
                 text = label,
                 color = palette.ink,
-                fontSize = DesignTokens.TypeSize.caption,
+                fontSize = DesignTokens.TypeSize.folderNote,
                 fontWeight = FontWeight.Medium,
             )
+        }
+    }
+}
+
+/**
+ * 移动端二级页固定悬浮顶栏（1:1 复刻 PWA `.topbar` + `.crumb` + `.topbar-sub-title`）：
+ * - 左侧固定悬浮 `< 更多` 液态玻璃返回胶囊，绝不随列表滚飞；
+ * - 页面向下滚动后，顶部平滑渐显柔和渐变护底，正中央平滑淡入上浮居中页名，点击页名一键平滑回顶。
+ */
+@Composable
+fun SubPageFloatingTopBar(
+    title: String,
+    scrolled: Boolean,
+    backLabel: String = "更多",
+    onBack: () -> Unit,
+    onScrollTop: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalPalette.current
+    val solidAlpha by animateFloatAsState(
+        targetValue = if (scrolled) 1f else 0f,
+        animationSpec = tween(220),
+        label = "SubTopBarSolid",
+    )
+    val titleShiftPx = with(LocalDensity.current) { DesignTokens.Layout.spaceXsDp.toPx() }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(
+                Brush.verticalGradient(
+                    0.0f to palette.bg.copy(alpha = 0.72f * solidAlpha),
+                    0.62f to palette.bg.copy(alpha = 0.28f * solidAlpha),
+                    1.0f to Color.Transparent,
+                ),
+            )
+            .statusBarsPadding()
+            .padding(
+                start = DesignTokens.Layout.space3xlDp,
+                end = DesignTokens.Layout.space3xlDp,
+                top = DesignTokens.Layout.spaceMdDp,
+                bottom = DesignTokens.Layout.spaceLgDp,
+            ),
+    ) {
+        GlassBackPill(
+            label = backLabel,
+            onClick = onBack,
+            modifier = Modifier.align(Alignment.CenterStart),
+        )
+        if (title.isNotBlank() && solidAlpha > 0.01f) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .height(DesignTokens.Layout.folderToolbarHeightDp)
+                    .clip(RoundedCornerShape(DesignTokens.Layout.folderToolbarRadiusDp))
+                    .graphicsLayer {
+                        alpha = solidAlpha
+                        translationY = (1f - solidAlpha) * titleShiftPx
+                    }
+                    .then(
+                        if (scrolled && onScrollTop != null) {
+                            Modifier.clickable(onClick = onScrollTop)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .padding(horizontal = DesignTokens.Layout.spaceXlDp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = title,
+                    color = palette.ink,
+                    fontSize = DesignTokens.TypeSize.body,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -1918,7 +2093,7 @@ fun OutputPillBadge(
         shape = RoundedCornerShape(22.dp),
         elevation = 4.dp,
         modifier = Modifier
-            .height(38.dp)
+            .height(DesignTokens.Layout.folderToolbarHeightDp)
             .clickable(onClick = onClick),
     ) {
         Row(

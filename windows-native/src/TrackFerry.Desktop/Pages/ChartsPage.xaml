@@ -59,13 +59,16 @@
                             <TextBlock x:Name="FocusTitleText" Text="" FontSize="17" FontWeight="Bold" TextTrimming="CharacterEllipsis" Foreground="{ThemeResource TfInkBrush}" />
                             <TextBlock x:Name="FocusArtistText" Text="" FontSize="13" TextTrimming="CharacterEllipsis" Foreground="{ThemeResource TfInk2Brush}" />
                         </StackPanel>
-                        <Button Style="{StaticResource TfPlayButtonStyle}"
+                        <Button x:Name="FocusActionButton" Style="{StaticResource TfPlayButtonStyle}"
                             Grid.Column="1"
                             Click="OnPlayFocusedTrackClick"
                             Width="40"
                             Height="40"
                             ToolTipService.ToolTip="从这首歌开始放">
-                            <controls:MorphIcon Kind="Play" Size="14" />
+                            <Grid>
+                                <controls:MorphIcon x:Name="FocusPlayIcon" Kind="Play" Size="14" />
+                                <FontIcon x:Name="FocusSearchIcon" Foreground="{ThemeResource TfInkBrush}" Glyph="&#xE721;" FontSize="14" Visibility="Collapsed" />
+                            </Grid>
                         </Button>
                     </Grid>
 
@@ -121,10 +124,12 @@
                             Foreground="{ThemeResource TfInkBrush}" />
                     </Grid>
 
+                    <Button Style="{StaticResource TfSecondaryButtonStyle}" x:Name="AcquireAllBtn" Content="全部转存" Click="OnAcquireAllClick" Visibility="Collapsed" />
                     <!-- 更新时间与平台说明 -->
                     <StackPanel Spacing="6">
                         <TextBlock x:Name="ChartWhenText" Text="网易云 · 刚刚更新" FontSize="12" Foreground="{ThemeResource TfInk3Brush}" TextWrapping="Wrap" />
                         <TextBlock x:Name="ChartNoteText" Text="" FontSize="11.5" Foreground="{ThemeResource TfInk3Brush}" TextWrapping="Wrap" Visibility="Collapsed" />
+                        <controls:ListAboutView x:Name="AboutView" />
                     </StackPanel>
                 </StackPanel>
                 </ScrollViewer>

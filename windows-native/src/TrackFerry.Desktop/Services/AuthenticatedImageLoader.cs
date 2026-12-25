@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Net.Http;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -13,6 +14,53 @@ namespace TrackFerry.Desktop.Services;
 public static class AuthenticatedImageLoader
 {
     private static readonly ConcurrentDictionary<string, byte[]> s_cache = new(StringComparer.Ordinal);
+    private static readonly HttpClient s_plainHttp = new() { Timeout = TimeSpan.FromSeconds(12) };
+
+    /// <summary>
+    /// 拉取图片原始字节（复用内存缓存，支持 data:、鉴权接口、普通 HTTP 与本地兜底文件），供 Win2D 高质量渲染使用。
+    /// </summary>
+    public static async Task<byte[]?> FetchBytesAsync(string? uri, string? fallbackLocalAssetPath = null, CancellationToken ct = default)
+    {
+        byte[]? bytes = null;
+        if (!string.IsNullOrWhiteSpace(uri))
+        {
+            if (uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+            {
+                bytes = TryDecodeDataUri(uri);
+            }
+            else if (uri.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                     uri.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                var ephemeral = IsEphemeralImage(uri);
+                if (ephemeral || !s_cache.TryGetValue(uri, out bytes))
+                {
+                    try
+                    {
+                        bytes = NeedsAuthenticatedFetch(uri)
+                            ? await AppServices.Instance.FetchAuthenticatedImageBytesAsync(uri, ct)
+                            : await s_plainHttp.GetByteArrayAsync(uri, ct);
+                    }
+                    catch
+                    {
+                        bytes = null;
+                    }
+                    if (bytes is { Length: > 0 } && !ephemeral)
+                    {
+                        if (s_cache.Count > 240) s_cache.Clear();
+                        s_cache[uri] = bytes;
+                    }
+                }
+            }
+        }
+        if ((bytes is null || bytes.Length == 0) &&
+            !string.IsNullOrWhiteSpace(fallbackLocalAssetPath) &&
+            File.Exists(fallbackLocalAssetPath))
+        {
+            try { bytes = await File.ReadAllBytesAsync(fallbackLocalAssetPath, ct); }
+            catch { bytes = null; }
+        }
+        return bytes is { Length: > 0 } ? bytes : null;
+    }
 
     public static bool IsEphemeralImage(string uri) =>
         uri.Contains("/api/xiaomi/password/captcha.png", StringComparison.OrdinalIgnoreCase) ||
@@ -112,10 +160,16 @@ public static class AuthenticatedImageLoader
 
     /// <summary>
     /// 同步创建 BitmapImage 并后台带鉴权下载填充，兼容所有同步调用方（含 Image 与 ImageBrush）。
+    /// 传入 decodePixelWidth（物理像素）可在 WIC 解码阶段做高质量抗锯齿降采样，避免高分原图大幅缩小滚动时出现纹理闪烁。
     /// </summary>
-    public static BitmapImage CreateDeferredBitmap(string uri, string? fallbackLocalAssetPath = null)
+    public static BitmapImage CreateDeferredBitmap(string uri, string? fallbackLocalAssetPath = null, int decodePixelWidth = 0)
     {
         var bmp = new BitmapImage();
+        if (decodePixelWidth > 0)
+        {
+            bmp.DecodePixelType = DecodePixelType.Physical;
+            bmp.DecodePixelWidth = decodePixelWidth;
+        }
         var dq = DispatcherQueue.GetForCurrentThread();
         _ = PopulateAsync(bmp, uri, fallbackLocalAssetPath, dq);
         return bmp;

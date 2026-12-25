@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { Funding as FundingData, Partner } from '../api';
-import fish from '../assets/brand/fish-mark.webp';
+import { useBrand } from '../brand';
 import { PartnerFace } from './PartnerFace';
 import { useFunding } from './useFunding';
 import './funding.css';
@@ -90,15 +90,17 @@ function source(f: FundingData) {
 
 /** How far the tips have carried the native apps, with the QQ group and the tip jar folded below. */
 export function Funding({ crew }: { crew: ReactNode }) {
+  const { markUrl } = useBrand();
   const { f, failed } = useFunding();
   const [open, setOpen] = useState(false);
   const [shown, numRef] = useCount(f?.raised ?? 0);
   const goals = f?.goals ?? [];
+  const waiting = !f && !failed;
   const top = goals.at(-1)?.at ?? 1;
   const p = f ? Math.min(1, f.raised / top) : 0;
   const next = goals.find((g) => g.at > (f?.raised ?? 0));
   return (
-    <section className="fund" data-bare={failed || undefined} aria-label="原生客户端赞赏进度">
+    <section className="fund" data-bare={failed || undefined} data-loading={waiting || undefined} aria-busy={waiting || undefined} aria-label="原生客户端赞赏进度">
       {!failed && <>
       <div className="fund-head">
         <span className="fund-kicker">下一程 · 原生客户端</span>
@@ -107,9 +109,10 @@ export function Funding({ crew }: { crew: ReactNode }) {
       </div>
 
       <div className="fund-sum">
-        <b className="num" ref={numRef}>{yuan(shown, !!f && !Number.isInteger(f.raised))}</b>
+        <b className="num" ref={numRef}>{waiting ? <i className="fund-bone fund-bone-sum" /> : yuan(shown, !!f && !Number.isInteger(f.raised))}</b>
         <span>
           <small>已经攒下{f?.backers ? `，来自 ${f.backers} 位朋友` : ''}</small>
+          {waiting && <em role="status">正在读取最新进度…</em>}
           {f && (next ? <em>离「{next.title}」还差 <b className="num">{yuan(next.at - f.raised)}</b></em> : <em>全部解锁，开工！</em>)}
         </span>
         {f && next && <span className="fund-pct" title={`「${next.title}」的进度`}><small>这一程</small><b className="num">{Math.floor((f.raised / next.at) * 100)}%</b></span>}
@@ -128,7 +131,7 @@ export function Funding({ crew }: { crew: ReactNode }) {
           <div className="fund-sparks" aria-hidden="true">{Array.from({ length: 14 }, (_, i) => <i key={i} style={{ '--i': i } as CSSProperties} />)}</div>
         </div>
         <div className="fund-route" aria-hidden="true"><i /></div>
-        <div className="fund-swimmer" aria-hidden="true"><span className="fund-ripple" /><span className="fund-ripple" /><img src={fish} alt="" width={64} height={64} /></div>
+        <div className="fund-swimmer" aria-hidden="true"><span className="fund-ripple" /><span className="fund-ripple" /><img src={markUrl} alt="" width={64} height={64} /></div>
         {goals.map((g, i) => {
           const reached = !!f && f.raised >= g.at;
           return (
@@ -142,6 +145,7 @@ export function Funding({ crew }: { crew: ReactNode }) {
       </div>
 
       <ol className="fund-goals">
+        {waiting && [0, 1].map((i) => <li key={i} className="fund-wait" aria-hidden="true"><i className="fund-bone" /><i className="fund-bone fund-bone-short" /></li>)}
         {goals.map((g, i) => {
           const reached = !!f && f.raised >= g.at;
           const doing = !reached && g === next;
@@ -159,6 +163,12 @@ export function Funding({ crew }: { crew: ReactNode }) {
         })}
       </ol>
 
+      {waiting && (
+        <div className="fund-wait fund-wait-door" aria-hidden="true">
+          <span>{Array.from({ length: 6 }, (_, i) => <i key={i} className="fund-bone fund-bone-face" />)}</span>
+          <div><b>同路人</b><i className="fund-bone" /></div>
+        </div>
+      )}
       {!!f?.partners?.length && <PartnersDoor list={f.partners} backers={f.backers ?? 0} />}
 
       {f && <p className="fund-src"><span className="fund-dot" data-live={f.from === 'self' || f.from === 'github' || f.from === 'mirror' || undefined} />{source(f)}{f.updated && (f.from === 'self' ? ` · 最近一笔 ${f.updated}` : ` · 作者 ${f.updated} 更新`)}{f.note && ` · ${f.note}`}</p>}

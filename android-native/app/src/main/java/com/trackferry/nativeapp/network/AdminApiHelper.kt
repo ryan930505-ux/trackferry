@@ -16,6 +16,26 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /**
+ * 管理接口非 2xx 响应异常，保留 HTTP 状态码与服务端 `error` 字段，便于页面区分业务错误码（如 `tv_password_required`）。
+ */
+internal class AdminApiException(
+    val statusCode: Int,
+    val errorCode: String,
+    message: String,
+) : IllegalStateException(message)
+
+internal fun parseAdminApiException(statusCode: Int, bodyText: String): AdminApiException {
+    val errObj = runCatching { JSONObject(bodyText) }.getOrNull()
+    val errorCode = errObj?.optString("error").orEmpty().trim()
+    val msg = errObj?.optString("message").orEmpty().ifBlank { errorCode }
+    return AdminApiException(
+        statusCode = statusCode,
+        errorCode = errorCode,
+        message = msg.ifBlank { "请求失败（HTTP $statusCode）" },
+    )
+}
+
+/**
  * 统一管理页 HTTP 客户端：
  * - 优先使用 `RouteSelector` 选出的当前可用基地址（内外网自动切换，避免公网下死连内网）；
  * - 复用已授权的客户端设备 Bearer 令牌直连 NAS 管理接口；
@@ -189,11 +209,7 @@ internal object AdminApiHelper {
             client(app).newCall(builder.build()).execute().use { resp ->
                 val text = resp.body?.string().orEmpty().trim()
                 if (!resp.isSuccessful) {
-                    val msg = runCatching {
-                        val errObj = JSONObject(text)
-                        errObj.optString("message").ifBlank { errObj.optString("error") }
-                    }.getOrDefault("")
-                    error(msg.ifBlank { "请求失败（HTTP ${resp.code}）" })
+                    throw parseAdminApiException(resp.code, text)
                 }
                 when {
                     text.isBlank() -> JSONObject()
@@ -218,8 +234,7 @@ internal object AdminApiHelper {
             client(app).newCall(request).execute().use { resp ->
                 val text = resp.body?.string().orEmpty().trim()
                 if (!resp.isSuccessful) {
-                    val msg = runCatching { JSONObject(text).let { o -> o.optString("message").ifBlank { o.optString("error") } } }.getOrDefault("")
-                    error(msg.ifBlank { "请求失败（HTTP ${resp.code}）" })
+                    throw parseAdminApiException(resp.code, text)
                 }
                 JSONObject(text)
             }
@@ -257,12 +272,7 @@ internal object AdminApiHelper {
             client(app).newCall(builder.build()).execute().use { resp ->
                 val bytes = resp.body?.bytes() ?: ByteArray(0)
                 if (!resp.isSuccessful) {
-                    val text = bytes.decodeToString().trim()
-                    val msg = runCatching {
-                        val errObj = JSONObject(text)
-                        errObj.optString("message").ifBlank { errObj.optString("error") }
-                    }.getOrDefault("")
-                    error(msg.ifBlank { "请求失败（HTTP ${resp.code}）" })
+                    throw parseAdminApiException(resp.code, bytes.decodeToString().trim())
                 }
                 bytes
             }

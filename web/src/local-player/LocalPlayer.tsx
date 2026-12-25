@@ -14,6 +14,7 @@ import { allowedPlace, modePage, playerScope } from '../experience';
 import { Brand } from '../components/Mark';
 import { ThemeButton } from '../components/ThemeButton';
 import { HereSaid } from '../components/HereSaid';
+import { MVHost } from '../components/MV';
 import { DeskBar, Dock } from '../components/Dock';
 import { FerryBar } from '../components/FerryBar';
 import { HereQueue } from '../components/Queue';
@@ -195,6 +196,7 @@ export default function LocalPlayer({ session, logout, modeActions }: { session:
         : (place.page === 'more' || place.page === 'account') && <More show={(key) => key === 'about' ? navigate(about) : show(key)} />}
     </main>
     <HereSaid />
+    <MVHost devices={devices} />
     <FerryBar />
     <Dock page={place.page} devices={devices} navigate={navigate} dot={false} />
     <DeskBar page={place.page} devices={devices} navigate={navigate} />

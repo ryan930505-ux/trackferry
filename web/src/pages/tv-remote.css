@@ -25,17 +25,19 @@
 .tv-arrival-open span { color: var(--ink2); }
 .tv-arrival-close { justify-content: center; min-height: 34px; width: 27px; flex: none; padding: 0; font-size: 17px; }
 @media (max-width: 760px) {
-  .topbar:has(.tv-arrival) .brand { display: flex; }
   .topbar:has(.tv-arrival) .crumb { order: -1; }
   .tv-arrival.glass { margin-inline: auto 0; }
-  .shell:is(.at-search, .at-library, .at-more):has(.tv-arrival) { padding-top: 40px; }
-  .at-tv .content { padding-top: calc(env(safe-area-inset-top) + 73px); }
+  /* 顶上没有返回按钮的页面，给提示慢慢让出一行，文件夹页本来就空着。用一块占位而不是内边距：已经往下翻时，浏览器会稳住正在看的地方 */
+  .shell:is(.at-library, .at-more, .at-charts)::before { content: ''; display: block; height: 0; transition: height .35s var(--out); }
+  .shell:is(.at-library, .at-more, .at-charts):has(.tv-arrival):not(:has(.folders-page))::before { height: 40px; }
+  /* 搜索框吸在顶上，让它自己长高 */
+  .at-search .search-top { transition: padding-top .35s var(--out); }
+  .at-search:has(.tv-arrival) .search-top { padding-top: calc(var(--safe-top) + 62px); }
+  /* 往下翻时居中的标题和提示在同一行，提示在时先淡出 */
+  .topbar.solid:has(.tv-arrival) .topbar-sub-title { opacity: 0; pointer-events: none; }
+  .at-tv .content { padding-top: calc(var(--safe-top) + 73px); }
   .device-pair.sheet { inset: 0 12px; margin: auto; max-height: 75dvh; border-radius: 24px; }
   .device-pair.sheet[open] { animation-name: sheet-in; }
-}
-
-@media (max-width: 430px) {
-  .topbar:has(.crumb):has(.tv-arrival) .brand-word { display: none; }
 }
 .tv-name-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 14px 12px; }
 .tv-name-form input { flex: 1 1 130px; min-width: 0; min-height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--well); font-size: 16px; }

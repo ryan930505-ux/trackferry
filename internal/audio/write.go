@@ -283,7 +283,7 @@ func buildVorbisComment(existing []byte, tag TagData) []byte {
 		markReplaced("DATE", "YEAR")
 	}
 	if strings.TrimSpace(tag.Lyrics) != "" {
-		markReplaced("LYRICS", "UNSYNCEDLYRICS")
+		markReplaced("LYRICS", "SYNCEDLYRICS", "UNSYNCEDLYRICS")
 	}
 
 	if len(existing) >= 8 {
@@ -410,9 +410,6 @@ func writeMP3(p string, tag TagData) error {
 	if clean(tag.AlbumArtist) == "" {
 		tag.AlbumArtist = oldMeta.AlbumArtist
 	}
-	if strings.TrimSpace(tag.Lyrics) == "" {
-		tag.Lyrics, _ = Lyrics(p, ".mp3")
-	}
 	if len(tag.Cover) == 0 {
 		if oldMIME, oldPic, err := Picture(p, ".mp3"); err == nil {
 			tag.Cover, tag.CoverMIME = oldPic, oldMIME
@@ -430,6 +427,10 @@ func writeMP3(p string, tag TagData) error {
 		return err
 	}
 
+	if strings.TrimSpace(tag.Lyrics) == "" {
+		// 写回仍保留第一份 USLT，播放时才在多个帧之间择优。
+		tag.Lyrics = mp3Lyrics(io.NewSectionReader(f, 0, fi.Size()), false)
+	}
 	audioOffset := int64(0)
 	var head [10]byte
 	// 旧标签里的音轨号、碟号、年份：这次没给的就照旧写回去，不清掉

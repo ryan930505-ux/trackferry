@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -422,6 +423,15 @@ func (j *Jellyfin) row(it item) library.Row {
 			}
 		}
 	}
+	// Emby/Jellyfin 里的 .strm 网盘曲目在未播放前通常尚未探测媒体流信息，
+	// 此时 container 为 "strm" 或空、codec 为空；先尝试从去掉 .strm 后的双后缀推断，否则按 "strm" 放行。
+	if f == "" && suffix == "strm" && !strings.Contains(strings.ToLower(codec), "dts") {
+		inner := strings.TrimSuffix(it.Path, filepath.Ext(it.Path))
+		innerSuffix := strings.TrimPrefix(strings.ToLower(filepath.Ext(inner)), ".")
+		if f = format(innerSuffix, codec); f == "" {
+			f = "strm"
+		}
+	}
 	name := strings.TrimSpace(it.Name)
 	if c := strings.TrimSpace(suffix + " " + codec); c != "" {
 		name += "（" + c + "）"
@@ -441,7 +451,7 @@ func (j *Jellyfin) row(it item) library.Row {
 	t := store.TrackRow{Path: j.prefix + it.ID, GUID: it.ID, Root: j.root(), Size: size, Title: strings.TrimSpace(it.Name),
 		Artist: strings.TrimSpace(artist), Album: strings.TrimSpace(it.Album), DurationMS: it.RunTimeTicks / 10_000, Format: f,
 		SampleRate: rate, Bits: bits, Tagged: true, AddedMS: added(it.DateCreated),
-		TrackNo: max(it.IndexNumber, 0), DiscNo: max(it.ParentIndexNumber, 0)}
+		TrackNo: max(it.IndexNumber, 0), DiscNo: max(it.ParentIndexNumber, 0), FilePath: strings.TrimSpace(it.Path)}
 	if it.UserData != nil {
 		t.Favorite = it.UserData.IsFavorite
 	}
@@ -480,7 +490,7 @@ func (j *Jellyfin) stream(ctx context.Context, path string, q url.Values, rng st
 	if err != nil {
 		return nil, err
 	}
-	return audio(resp)
+	return audio(resp, rng)
 }
 
 // Open fetches the file as it is kept.
@@ -516,11 +526,14 @@ func (j *Jellyfin) Cover(ctx context.Context, id, size string) (*http.Response, 
 	return image(resp)
 }
 
-// Lyrics reads what Jellyfin keeps of a song's lyrics, as LRC when they are timed. Emby keeps
-// lyrics as subtitles of the song, which are not read: other sources fill in.
+// Lyrics reads the song's own lyrics, as LRC when they are timed.
 func (j *Jellyfin) Lyrics(ctx context.Context, guid string) (string, error) {
 	if j.emby {
-		return "", nil
+		return j.embyLyrics(ctx, guid)
+	}
+	a, err := j.account()
+	if err != nil {
+		return "", err
 	}
 	var out struct {
 		Lyrics []struct {
@@ -528,16 +541,16 @@ func (j *Jellyfin) Lyrics(ctx context.Context, guid string) (string, error) {
 			Start *int64 `json:"Start"` // 100 ns
 		} `json:"Lyrics"`
 	}
-	err := j.do(ctx, http.MethodGet, "/Audio/"+url.PathEscape(guid)+"/Lyrics", nil, &out)
+	err = j.call(ctx, a, http.MethodGet, "/Audio/"+url.PathEscape(guid)+"/Lyrics", nil, nil, &out)
+	j.note(err)
 	var se statusError
-	if errors.As(err, &se) && se == http.StatusNotFound {
-		return "", nil
-	}
-	if err != nil {
+	if err != nil && !(errors.As(err, &se) && (se == http.StatusNotFound || se == http.StatusMethodNotAllowed)) {
 		return "", err
 	}
 	var b strings.Builder
+	hasWords := false
 	for _, l := range out.Lyrics {
+		hasWords = hasWords || strings.TrimSpace(l.Text) != ""
 		if l.Start != nil {
 			ms := *l.Start / 10_000
 			fmt.Fprintf(&b, "[%02d:%02d.%02d]", ms/60000, ms/1000%60, ms%1000/10)
@@ -545,7 +558,10 @@ func (j *Jellyfin) Lyrics(ctx context.Context, guid string) (string, error) {
 		b.WriteString(l.Text)
 		b.WriteByte('\n')
 	}
-	return strings.TrimSpace(b.String()), nil
+	if !hasWords {
+		b.Reset()
+	}
+	return j.tagLyrics(ctx, a, guid, strings.TrimSpace(b.String()), "", 0), nil
 }
 
 // Favorite marks a song, or takes the mark away. Newer Jellyfin moved the path; the old one
@@ -669,6 +685,25 @@ func (j *Jellyfin) PutInPlaylist(ctx context.Context, playlist, guid string, on 
 	}
 	j.note(err)
 	return err == nil, err
+}
+
+// AddToPlaylist adds songs to a playlist in order, a chunk per call, without checking what it
+// already holds.
+func (j *Jellyfin) AddToPlaylist(ctx context.Context, playlist string, guids []string) (added int, err error) {
+	a, err := j.account()
+	if err != nil {
+		return 0, err
+	}
+	path := "/Playlists/" + url.PathEscape(playlist) + "/Items"
+	for chunk := range slices.Chunk(guids, 100) {
+		err = j.call(ctx, a, http.MethodPost, path, url.Values{"ids": {strings.Join(chunk, ",")}, "userId": {a.UserID}}, nil, nil)
+		j.note(err)
+		if err != nil {
+			return added, err
+		}
+		added += len(chunk)
+	}
+	return added, nil
 }
 
 // TriggerScan 通知 Jellyfin 或 Emby 刷新媒体库索引。

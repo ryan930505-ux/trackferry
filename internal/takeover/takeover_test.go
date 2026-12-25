@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -19,6 +18,7 @@ import (
 	"trackferry/internal/online"
 	"trackferry/internal/routing"
 	"trackferry/internal/store"
+	"trackferry/internal/store/storetest"
 	"trackferry/internal/stream"
 	"trackferry/internal/xiaomi"
 )
@@ -43,6 +43,7 @@ type fakeSpeaker struct {
 	playHook func()
 	volHook  func(v int) error // an answer that got lost: the volume is set all the same
 	pos      func() int64      // the position it reports; 1000 when nil
+	stubborn int               // stops it ignores, as some firmware does
 }
 
 func newSpeaker() *fakeSpeaker {
@@ -84,6 +85,10 @@ func (f *fakeSpeaker) PlayerOp(_ context.Context, _ string, action string) error
 	defer f.mu.Unlock()
 	f.log(action)
 	if action == "stop" {
+		if f.stubborn > 0 {
+			f.stubborn--
+			return nil
+		}
 		f.playing = ""
 	}
 	return nil
@@ -143,11 +148,7 @@ var fast = Timing{Settle: 5 * time.Millisecond, Guard: 300 * time.Millisecond, P
 
 func setup(t *testing.T) (*Engine, *fakeSpeaker, *store.Store) {
 	t.Helper()
-	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "t.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
+	st := storetest.Open(t, t.TempDir())
 	sp := newSpeaker()
 	return New(sp, st, slog.New(slog.NewTextHandler(io.Discard, nil)), fast), sp, st
 }
@@ -414,6 +415,33 @@ func TestRecoverVolumesAfterCrash(t *testing.T) {
 	}
 	if all, _ := st.PendingVolumes(ctx); len(all) != 0 {
 		t.Fatal(all)
+	}
+}
+
+// A speaker that left the account cannot be reached: it is left alone, and its volume put back
+// once it returns.
+func TestRecoverVolumesWaitsForASpeakerOutOfTheAccount(t *testing.T) {
+	e, sp, st := setup(t)
+	ctx := t.Context()
+	sp.volume = 0
+	d1 := store.DiscoveredDevice{DeviceID: "d1", Name: "书房", Hardware: "LX06"}
+	other := store.DiscoveredDevice{DeviceID: "other", Name: "客厅", Hardware: "LX06"}
+	st.SetPendingVolume(ctx, "d1", 55, time.Now())
+	for _, found := range [][]store.DiscoveredDevice{{d1, other}, {other}} {
+		if _, err := st.SyncDevices(ctx, found, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.recoverOnce(ctx)
+	if all, _ := st.PendingVolumes(ctx); sp.volume != 0 || all["d1"] != 55 {
+		t.Fatalf("volume %d pending %v", sp.volume, all)
+	}
+	if _, err := st.SyncDevices(ctx, []store.DiscoveredDevice{d1, other}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	e.recoverOnce(ctx)
+	if sp.volume != 55 {
+		t.Fatalf("not put back: %d", sp.volume)
 	}
 }
 

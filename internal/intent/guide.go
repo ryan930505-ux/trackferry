@@ -12,7 +12,7 @@ type Reading struct {
 
 // Explain parses an utterance and says why it came out that way.
 func Explain(query string) Reading {
-	r := Reading{Intent: Parse(query)}
+	r := Reading{Intent: Spoken(query)}
 	q := normalize(query)
 	body, ok := "", false
 	for _, v := range verbs {
@@ -30,12 +30,7 @@ func Explain(query string) Reading {
 		r.Why = r.Kind
 	case ok:
 		r.Why = "not_music"
-		for _, w := range nonMusic {
-			if strings.Contains(body, w) {
-				r.Word = w
-				break
-			}
-		}
+		r.Word = matchNonMusic(body)
 	default:
 		r.Why = "no_verb"
 	}
@@ -54,13 +49,14 @@ type Example struct {
 
 // Guide is everything the recogniser knows, for people.
 type Guide struct {
-	Verbs    []string            `json:"verbs"`
-	Polite   []string            `json:"polite"`
-	Tails    []string            `json:"tails"`
-	NotMusic []string            `json:"not_music"`
-	Controls map[string][]string `json:"controls"`
-	Yes      []Example           `json:"yes"`
-	No       []Example           `json:"no"`
+	Verbs          []string            `json:"verbs"`
+	Polite         []string            `json:"polite"`
+	Tails          []string            `json:"tails"`
+	NotMusic       []string            `json:"not_music"`
+	CustomNotMusic []string            `json:"custom_not_music"`
+	Controls       map[string][]string `json:"controls"`
+	Yes            []Example           `json:"yes"`
+	No             []Example           `json:"no"`
 }
 
 var yes = []Example{
@@ -93,8 +89,11 @@ var yes = []Example{
 	{"播放范特西专辑", "连着放曲库里的这张专辑", KindList, ""},
 	{"播放周杰伦的专辑范特西", "同上，说了歌手更准", KindList, ""},
 	{"播放这张专辑", "放歌时说：接着放这首歌所在的专辑", KindList, ""},
-	{"放点音乐", "从曲库里随机一首", KindRandom, ""},
-	{"随便放一首歌", "从曲库里随机一首", KindRandom, ""},
+	{"播放华语文件夹", "连子文件夹一起放曲库里叫“华语”的文件夹；同名时放层级最浅、歌最多的", KindList, ""},
+	{"播放这个文件夹", "放歌时说：接着放这首歌所在的文件夹，连子文件夹", KindList, ""},
+	{"放点音乐", "从曲库里随机排 500 首连着放", KindRandom, ""},
+	{"随便放一首歌", "同上", KindRandom, ""},
+	{"随机播放本地音乐", "同上", KindRandom, ""},
 }
 
 var no = []Example{
@@ -113,10 +112,13 @@ var no = []Example{
 // TheGuide lists what is understood.
 func TheGuide() Guide {
 	g := Guide{Verbs: verbs, Polite: []string{"小爱同学", "请", "帮我", "麻烦"}, Tails: []string{"吧", "呗", "好吗", "好不好", "可以吗", "啊", "呀"},
-		NotMusic: nonMusic, Controls: map[string][]string{}, Yes: append(append([]Example{}, yes...), forkYes...), No: append(append([]Example{}, no...), forkNo...)}
+		NotMusic: BuiltinNonMusic(), CustomNotMusic: CustomNonMusic(), Controls: map[string][]string{},
+		Yes: append(append([]Example{}, yes...), forkYes...),
+		No:  append(append([]Example{}, no...), forkNo...)}
 	for _, p := range []string{"暂停", "暂停播放", "继续", "继续播放", "下一首", "换一首", "切歌", "上一首", "停止", "停止播放", "别放了"} {
 		g.Controls[controls[p]] = append(g.Controls[controls[p]], p)
 	}
+	g.Controls["stop"] = append(g.Controls["stop"], "关机", "闭嘴", "不听了")
 	return g
 }
 

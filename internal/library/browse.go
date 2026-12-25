@@ -98,27 +98,81 @@ func (l *Library) index() *index {
 
 // Track finds an indexed song by ID.
 func (l *Library) Track(id int64) (store.TrackRow, bool) {
-	x := l.index()
-	i, ok := x.byID[id]
+	return l.Snapshot().Track(id)
+}
+
+// SyncSnapshot pins a single immutable publication for a client response.
+type SyncSnapshot struct{ x *index }
+
+func (l *Library) Snapshot() SyncSnapshot { return SyncSnapshot{l.index()} }
+func (v SyncSnapshot) Version() int64     { return v.x.version }
+func (v SyncSnapshot) Track(id int64) (store.TrackRow, bool) {
+	i, ok := v.x.byID[id]
 	if !ok {
 		return store.TrackRow{}, false
 	}
-	return x.rows[i], true
+	return v.x.rows[i], true
+}
+func (v SyncSnapshot) Page(cursor int64, limit int) ([]store.TrackRow, bool) {
+	rows := v.x.rows
+	at := sort.Search(len(rows), func(i int) bool { return rows[i].ID > cursor })
+	end := at + min(max(limit, 0), len(rows)-at)
+	return slices.Clone(rows[at:end]), end < len(rows)
+}
+func (v SyncSnapshot) Groups() ([]Album, []Artist) {
+	return slices.Clone(v.x.albums), slices.Clone(v.x.artists)
+}
+func (v SyncSnapshot) Each(fn func(store.TrackRow) bool) {
+	for _, row := range v.x.rows {
+		if !fn(row) {
+			return
+		}
+	}
 }
 
-// AllTracks 返回当前内存索引中全部启用来源曲目的副本（供客户端同步使用）。
-func (l *Library) AllTracks() []store.TrackRow {
-	x := l.index()
-	if len(x.rows) == 0 {
-		return nil
+func (l *Library) AllTracks() []store.TrackRow { return slices.Clone(l.index().rows) }
+
+// A favorite changes the in-memory index without a scan. Never skip over
+// an unpublished scan batch when advancing its version. Saves finishing together may
+// publish out of order: one that comes before its turn waits until the versions before it
+// are published, by another favourite or by a scan, so the index never stays behind.
+func (l *Library) PublishFavorite(version int64) {
+	l.loadMu.Lock()
+	defer l.loadMu.Unlock()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if version <= l.idx.version {
+		return
 	}
-	return append([]store.TrackRow(nil), x.rows...)
+	if l.favoriteDone == nil {
+		l.favoriteDone = map[int64]bool{}
+	}
+	l.favoriteDone[version] = true
+	l.reachFavorites()
+}
+
+// reachFavorites moves the index's version over the favourites saved right after it.
+// l.mu is held.
+func (l *Library) reachFavorites() {
+	v := l.idx.version
+	for l.favoriteDone[v+1] {
+		v++
+	}
+	for k := range l.favoriteDone {
+		if k <= v {
+			delete(l.favoriteDone, k)
+		}
+	}
+	if v != l.idx.version {
+		x := *l.idx
+		x.version = v
+		l.idx = &x
+	}
 }
 
 // Groups 返回归好类的全部专辑和歌手，与网页曲库页是同一份。
 func (l *Library) Groups() ([]Album, []Artist) {
-	x := l.index()
-	return slices.Clone(x.albums), slices.Clone(x.artists)
+	return l.Snapshot().Groups()
 }
 
 // ByPath finds an indexed song by its path.
@@ -270,9 +324,11 @@ func (l *Library) SetFavorite(ctx context.Context, id int64, on bool) (store.Tra
 	}
 	l.mu.Unlock()
 	for _, w := range written {
-		if err := l.st.SetFavorite(context.WithoutCancel(ctx), w, on); err != nil {
+		version, err := l.st.SetFavoriteVersion(context.WithoutCancel(ctx), w, on)
+		if err != nil {
 			return t, err
 		}
+		l.PublishFavorite(version)
 	}
 	return t, nil
 }

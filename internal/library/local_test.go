@@ -10,6 +10,7 @@ import (
 	"image/jpeg"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"trackferry/internal/store"
@@ -176,6 +177,19 @@ func TestEmbeddedLyrics(t *testing.T) {
 	}
 	if got, _ := l.Lyrics("C/2.mp3"); got != "[00:01.00]旁边的" {
 		t.Fatalf("sidecar = %q", got)
+	}
+	for _, tc := range []struct{ file, sidecar, want string }{
+		{"a.Lrc", "旁边的", "[00:01.00]第一句\n[00:02.00]第二句"},
+		{"b.LRC", "[0:1,5]旁边的", "[0:1,5]旁边的"},
+	} {
+		name := tc.file[:1] + ".mp3"
+		lib, _ := newLib(t, map[string][]byte{name: tag, tc.file: []byte(tc.sidecar)})
+		if got, err := lib.Lyrics(name); err != nil || got != tc.want {
+			t.Errorf("%s: %q %v", tc.file, got, err)
+		}
+	}
+	if !slices.Equal(sidecarLyricsExts, []string{".lrc", ".LRC", ".Lrc"}) {
+		t.Fatalf("sidecar 扩展名应只有 .lrc/.LRC/.Lrc，实际 %v", sidecarLyricsExts)
 	}
 	if got, _ := l.Lyrics("../x.mp3"); got != "" {
 		t.Fatalf("outside = %q", got)

@@ -231,3 +231,123 @@ func TestPlaylistLinkFollowsTheAppsShortLink(t *testing.T) {
 		}
 	}
 }
+
+func TestNeteaseSearchTranslatesAliasesAndTraditional(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/cloudsearch/pc" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write([]byte(`{"code":200,"result":{"songs":[
+			{"id":1,"name":"Hotel California","tns":["加州旅馆"],"alia":["老鹰乐队经典"],"dt":391000,"fee":1,"ar":[{"name":"Eagles"}],"privilege":{"pl":320000,"st":0}},
+			{"id":2,"name":"My Heart Will Go On","tns":["我心永恒"],"alia":["电影《泰坦尼克号》主题曲"],"dt":280000,"fee":1,"ar":[{"name":"Celine Dion"}],"privilege":{"pl":320000,"st":0}},
+			{"id":3,"name":"紅蓮華","alia":["TV动画《鬼灭之刃》片头曲"],"dt":237000,"fee":1,"ar":[{"name":"LiSA"}],"privilege":{"pl":320000,"st":0}},
+			{"id":4,"name":"晴天","alia":["电视剧《示例》主题曲"],"dt":269000,"fee":1,"ar":[{"name":"周杰伦"}],"privilege":{"pl":320000,"st":0}},
+			{"id":5,"name":"Hotel California (3D环绕)","tns":["加州旅馆"],"dt":391000,"fee":0,"ar":[{"name":"翻唱者"}],"privilege":{"pl":320000,"st":0}}
+		]}}`))
+	}))
+	defer srv.Close()
+
+	n := &Netease{Client: srv.Client(), Base: srv.URL}
+	cands, err := n.Search(context.Background(), "加州旅馆")
+	if err != nil || len(cands) != 5 {
+		t.Fatalf("search failed: len=%d err=%v", len(cands), err)
+	}
+	if cands[0].Also != "加州旅馆" || cands[1].Also != "我心永恒" {
+		t.Fatalf("unexpected Also: %q %q", cands[0].Also, cands[1].Also)
+	}
+	if cands[3].Also != "" {
+		t.Fatalf("alia 说明不应填进展示用的 Also: %q", cands[3].Also)
+	}
+
+	// 中文译名命中外文原版，同时 3D 环绕版被版本词排除
+	if hs := choose(cands, []Reading{{Title: "加州旅馆"}}, "播放加州旅馆"); len(hs) != 1 || hs[0].c.ID != "1" {
+		t.Fatalf("加州旅馆应命中原版 Hotel California: %+v", hs)
+	}
+	if hs := choose(cands, []Reading{{Title: "我心永恒"}}, "播放我心永恒"); len(hs) != 1 || hs[0].c.ID != "2" {
+		t.Fatalf("我心永恒应命中 My Heart Will Go On: %+v", hs)
+	}
+	// 简体点歌命中繁体主歌名
+	if hs := choose(cands, []Reading{{Title: "红莲华"}}, "播放红莲华"); len(hs) != 1 || hs[0].c.ID != "3" {
+		t.Fatalf("红莲华应命中 紅蓮華: %+v", hs)
+	}
+	// alia 里的影视剧说明不会误配其他歌名
+	if hs := choose(cands, []Reading{{Title: "示例"}}, "播放示例"); len(hs) != 0 {
+		t.Fatalf("说明性 alia 不应误配: %+v", hs)
+	}
+	// 别名不拆括号：“电影《泰坦尼克号》主题曲”不会变成能对上“电影主题曲”的歌名
+	if hs := choose(cands, []Reading{{Title: "电影主题曲"}}, "播放电影主题曲"); len(hs) != 0 {
+		t.Fatalf("别名不应拆括号后参与比对: %+v", hs)
+	}
+	// 歌手对不上时，explain 应说明“歌手对不上”而不是“歌名对不上”
+	shown := []Candidate{cands[0]}
+	rd := []Reading{{Title: "加州旅馆", Artist: "别人"}}
+	explain(shown, choose(shown, rd, "播放别人的加州旅馆"), rd, "播放别人的加州旅馆")
+	if shown[0].Why != "歌手对不上" {
+		t.Fatalf("译名歌名已对上，应标为“歌手对不上”，实际 %q", shown[0].Why)
+	}
+}
+
+// 平台给的歌手译名和本名一样能对上；译名对不上的照旧不认。
+func TestNeteaseMatchesTranslatedSinger(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"code":200,"result":{"songs":[
+			{"id":1,"name":"Hotel California","tns":["加州旅馆"],"dt":391000,"ar":[{"name":"Eagles","tns":["老鹰乐队"]}],"privilege":{"pl":320000,"st":0}},
+			{"id":2,"name":"加州旅馆","dt":391000,"ar":[{"name":"别人","tns":[]}],"privilege":{"pl":320000,"st":0}},
+			{"id":3,"name":"My Heart Will Go On","tns":["我心永恒"],"dt":280000,"ar":[{"name":"Céline Dion","tns":["席琳·迪翁"]},{"name":"James Horner","tns":null}],"privilege":{"pl":320000,"st":0}}
+		]}}`))
+	}))
+	defer srv.Close()
+	cands, err := (&Netease{Client: srv.Client(), Base: srv.URL}).Search(context.Background(), "x")
+	if err != nil || len(cands) != 3 {
+		t.Fatalf("search failed: len=%d err=%v", len(cands), err)
+	}
+	if cands[0].Artist != "Eagles" {
+		t.Fatalf("显示的歌手名不该变：%q", cands[0].Artist)
+	}
+	for _, c := range []struct {
+		rd   Reading
+		want string
+	}{
+		{Reading{Title: "加州旅馆", Artist: "老鹰乐队"}, "1"},
+		{Reading{Title: "Hotel California", Artist: "Eagles"}, "1"},
+		{Reading{Title: "老鹰乐队加州旅馆"}, "1"},
+		{Reading{Title: "我心永恒", Artist: "席琳迪翁"}, "3"},
+		{Reading{Title: "加州旅馆", Artist: "席琳迪翁"}, ""},
+	} {
+		got := ""
+		if hs := choose(cands, []Reading{c.rd}, ""); len(hs) == 1 {
+			got = hs[0].c.ID
+		} else if len(hs) > 1 {
+			t.Fatalf("%+v 对上了 %d 首", c.rd, len(hs))
+		}
+		if got != c.want {
+			t.Errorf("%+v：得到 %q，应为 %q", c.rd, got, c.want)
+		}
+	}
+}
+
+func TestNeteasePreferredState(t *testing.T) {
+	n := &Netease{}
+	if !n.PreferVIP() || n.Preferred() {
+		t.Fatalf("未登录时应默认开启开关但尚未处于优先状态: prefer=%v preferred=%v", n.PreferVIP(), n.Preferred())
+	}
+	n.ses = neteaseSession{Cookie: "MUSIC_U=x", VIP: true}
+	if !n.Preferred() {
+		t.Fatal("已登录 VIP 且开关开启时应处于优先状态")
+	}
+	n.SetPreferVIP(false)
+	if n.PreferVIP() || n.Preferred() || n.Account().PreferVIP {
+		t.Fatalf("关闭开关后不应处于优先状态: %+v", n.Account())
+	}
+	n.SetPreferVIP(true)
+	n.ses.Expired = true
+	if n.Preferred() {
+		t.Fatal("会话失效后不应处于优先状态")
+	}
+	n.ses.Expired = false
+	n.ses.VIP = false
+	if n.Preferred() {
+		t.Fatal("非会员账号不应处于优先状态")
+	}
+}

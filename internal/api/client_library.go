@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"trackferry/internal/library"
 	"trackferry/internal/names"
 	"trackferry/internal/online"
 	"trackferry/internal/routing"
@@ -30,22 +31,25 @@ const (
 
 // clientTrack 是面向客户端脱敏后的曲目结构（不包含服务端本地文件路径）。
 type clientTrack struct {
-	ID           int64  `json:"id"`
-	Title        string `json:"title"`
-	Artist       string `json:"artist"`
-	Album        string `json:"album,omitempty"`
-	AlbumID      string `json:"album_id,omitempty"`
-	DurationMS   int64  `json:"duration_ms"`
-	Format       string `json:"format,omitempty"`
-	SampleRate   int    `json:"sample_rate,omitempty"`
-	Bits         int    `json:"bits,omitempty"`
-	Size         int64  `json:"size,omitempty"`
-	Cover        string `json:"cover,omitempty"`
-	Favorite     bool   `json:"favorite,omitempty"`
-	AddedMS      int64  `json:"added_ms,omitempty"`
-	TrackNo      int    `json:"track_no,omitempty"`
-	DiscNo       int    `json:"disc_no,omitempty"`
-	MediaVersion string `json:"media_version,omitempty"`
+	ID           int64                    `json:"id"`
+	Title        string                   `json:"title"`
+	Artist       string                   `json:"artist"`
+	Album        string                   `json:"album,omitempty"`
+	AlbumID      string                   `json:"album_id,omitempty"`
+	DurationMS   int64                    `json:"duration_ms"`
+	Format       string                   `json:"format,omitempty"`
+	SampleRate   int                      `json:"sample_rate,omitempty"`
+	Bits         int                      `json:"bits,omitempty"`
+	Size         int64                    `json:"size,omitempty"`
+	Cover        string                   `json:"cover,omitempty"`
+	Favorite     bool                     `json:"favorite,omitempty"`
+	AddedMS      int64                    `json:"added_ms,omitempty"`
+	TrackNo      int                      `json:"track_no,omitempty"`
+	DiscNo       int                      `json:"disc_no,omitempty"`
+	MediaVersion string                   `json:"media_version,omitempty"`
+	SourceKind   string                   `json:"source_kind,omitempty"`
+	FolderRel    string                   `json:"folder_rel,omitempty"`
+	AltFolders   []library.TrackFolderRef `json:"alt_folders,omitempty"`
 }
 
 // clientAlbumSummary 是同步返回的专辑摘要。
@@ -114,16 +118,32 @@ func clientTrackFrom(t store.TrackRow) clientTrack {
 	}
 }
 
+func (s *Server) clientTrackFrom(t store.TrackRow) clientTrack {
+	if s.Library == nil {
+		return clientTrackFrom(t)
+	}
+	return snapshotTrack(s.Library.Snapshot(), t)
+}
+func snapshotTrack(view library.SyncSnapshot, t store.TrackRow) clientTrack {
+	out := clientTrackFrom(t)
+	if primary, alts, ok := view.TrackFolderInfo(t.ID); ok {
+		out.SourceKind = primary.SourceKind
+		out.FolderRel = primary.FolderRel
+		out.AltFolders = alts
+	}
+	return out
+}
+
 // clientCatalog 是归好类的全部专辑和歌手，合唱已按人拆开；tag 随内容变化。
-func (s *Server) clientCatalog(rows []store.TrackRow) ([]clientAlbumSummary, []clientArtistSummary, string) {
-	grouped, singers := s.Library.Groups()
+func clientCatalog(view library.SyncSnapshot) ([]clientAlbumSummary, []clientArtistSummary, string) {
+	grouped, singers := view.Groups()
 	albums := make([]clientAlbumSummary, 0, len(grouped))
 	for _, a := range grouped {
 		albums = append(albums, clientAlbumSummary{ID: a.ID, Name: a.Name, Artist: a.Artist, Cover: a.Cover, Tracks: a.Tracks, AddedMS: a.AddedMS})
 	}
 	// 曲库只给带专辑标识的歌归类，其余按歌手和专辑名归。
 	at := map[string]int{}
-	for _, t := range rows {
+	for t := range view.Each {
 		if t.AlbumID != "" || t.Album == "" {
 			continue
 		}
@@ -234,34 +254,25 @@ func (s *Server) clientLibrarySync(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
-	latestVersion, err := s.Store.LibraryVersion(ctx)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
-		return
-	}
+	view := s.Library.Snapshot()
+	latestVersion := view.Version()
 	minVersion, err := s.Store.MinLibraryVersion(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
 
-	allRows := s.Library.AllTracks()
-	needFull := since == 0 || cursor > 0 || (minVersion > 0 && since < minVersion) || (latestVersion > 0 && since > latestVersion) || (since > 0 && latestVersion == 0 && len(allRows) > 0)
-
+	if minVersion > latestVersion {
+		writeError(w, 503, "sync_pending", "曲库正在切换，请稍后重试")
+		return
+	}
+	needFull := since == 0 || cursor > 0 || since < minVersion || since > latestVersion
 	if needFull {
-		sort.Slice(allRows, func(i, j int) bool { return allRows[i].ID < allRows[j].ID })
-		page := make([]clientTrack, 0, min(limit, len(allRows)))
-		hasMore := false
+		rows, hasMore := view.Page(cursor, limit)
+		page := make([]clientTrack, 0, len(rows))
 		var nextCursor int64
-		for _, t := range allRows {
-			if t.ID <= cursor {
-				continue
-			}
-			if len(page) >= limit {
-				hasMore = true
-				break
-			}
-			page = append(page, clientTrackFrom(t))
+		for _, t := range rows {
+			page = append(page, snapshotTrack(view, t))
 			nextCursor = t.ID
 		}
 		if !hasMore {
@@ -272,7 +283,7 @@ func (s *Server) clientLibrarySync(w http.ResponseWriter, r *http.Request) {
 		playlists := []clientPlaylistSummary{}
 		catalogTag := ""
 		if cursor == 0 {
-			albums, artists, catalogTag = s.clientCatalog(allRows)
+			albums, artists, catalogTag = clientCatalog(view)
 			playlists = s.clientPlaylistSummaries(ctx)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -292,7 +303,7 @@ func (s *Server) clientLibrarySync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	changes, err := s.Store.LibraryChangesSince(ctx, since, limit+1)
+	changes, err := s.Store.LibraryChangesThrough(ctx, since, latestVersion, limit+1)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
@@ -331,15 +342,17 @@ func (s *Server) clientLibrarySync(w http.ResponseWriter, r *http.Request) {
 
 	tracks := []clientTrack{}
 	deletedTrackIDs := []int64{}
+	seen := make(map[int64]bool, len(trackAction))
 	for id, act := range trackAction {
 		if act == store.ChangeDelete {
 			deletedTrackIDs = append(deletedTrackIDs, id)
 			continue
 		}
-		if t, ok := s.Library.Track(id); ok {
-			tracks = append(tracks, clientTrackFrom(t))
-		} else {
-			deletedTrackIDs = append(deletedTrackIDs, id)
+		// Only emit the canonical copy. Disabled sources are absent from
+		// this published view and source changes already force a full reset.
+		if t, ok := view.Track(id); ok && !seen[t.ID] {
+			seen[t.ID] = true
+			tracks = append(tracks, snapshotTrack(view, t))
 		}
 	}
 	sort.Slice(tracks, func(i, j int) bool { return tracks[i].ID < tracks[j].ID })
@@ -348,7 +361,7 @@ func (s *Server) clientLibrarySync(w http.ResponseWriter, r *http.Request) {
 	// 最后一页带上归好类的整份专辑和歌手，客户端直接换上；和它手里的一样就不再发。
 	albums, artists, catalogTag := []clientAlbumSummary{}, []clientArtistSummary{}, ""
 	if !hasMore {
-		albums, artists, catalogTag = s.clientCatalog(allRows)
+		albums, artists, catalogTag = clientCatalog(view)
 		if catalogTag == q.Get("catalog") {
 			albums, artists = []clientAlbumSummary{}, []clientArtistSummary{}
 		}
@@ -427,8 +440,19 @@ func safeDownloadFilename(t store.TrackRow, kbps int, aac bool) string {
 		} else {
 			ext = ".mp3"
 		}
-	} else if ext == "" && t.Format != "" {
-		ext = "." + strings.ToLower(t.Format)
+	} else {
+		// .strm / .m3u8 是指向/清单占位扩展名，导出原音质时改为实际音频格式后缀
+		if ext == ".strm" || ext == ".m3u8" || ext == ".m3u" {
+			if ext == ".m3u8" || ext == ".m3u" {
+				ext = ".mp3"
+			} else if f := strings.ToLower(strings.TrimSpace(t.Format)); f != "" && f != "strm" && f != "m3u8" && f != "m3u" {
+				ext = "." + f
+			} else {
+				ext = ".mp3"
+			}
+		} else if ext == "" && t.Format != "" {
+			ext = "." + strings.ToLower(t.Format)
+		}
 	}
 	return base + ext
 }
@@ -459,7 +483,7 @@ func (s *Server) clientStream(download bool) http.HandlerFunc {
 
 		// 在线音源引用：online:<key>
 		if onlineKey, isOnline := strings.CutPrefix(ref, "online:"); isOnline {
-			if onlineKey == "" || len(onlineKey) > 200 || s.Router == nil || s.Dispatcher == nil || s.Dispatcher.Open == nil {
+			if onlineKey == "" || len(onlineKey) > maxOnlineKey || s.Router == nil || s.Dispatcher == nil || s.Dispatcher.Open == nil {
 				writeError(w, http.StatusNotFound, "no_audio", "这首在线歌曲暂不可播")
 				return
 			}
@@ -500,7 +524,7 @@ func (s *Server) clientStream(download bool) http.HandlerFunc {
 						s.here.drop(onlineKey, x)
 					}
 					return resp, err
-				}, x.label)
+				}, onlineKey, x.label)
 			}
 			return
 		}
@@ -551,6 +575,10 @@ func (s *Server) clientStream(download bool) http.HandlerFunc {
 			}
 		}
 		if err := s.Stream.SongHere(w, r, t.Path, label, r.URL.Query().Get("index") == "1"); err != nil {
+			if errors.Is(err, stream.ErrHLSNeedsFFmpeg) {
+				writeError(w, http.StatusNotImplemented, "no_ffmpeg", err.Error())
+				return
+			}
 			writeError(w, http.StatusNotFound, "no_audio", "这首歌暂时读不到")
 		}
 	}

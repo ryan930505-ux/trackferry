@@ -1,0 +1,176 @@
+/* 批量选择歌曲与悬浮操作条 */
+.batch-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink2);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background .18s, color .18s, border-color .18s;
+}
+.batch-toggle-btn:hover {
+  background: rgb(var(--ink-rgb) / .08);
+  color: var(--ink);
+}
+.batch-toggle-btn.on {
+  background: var(--ink);
+  color: var(--ink-inv);
+  border-color: var(--ink);
+}
+
+.folder-add-all-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tracks.is-selecting li {
+  cursor: pointer;
+  user-select: none;
+  transition: background .15s;
+}
+.tracks.is-selecting li.is-selected {
+  background: color-mix(in srgb, var(--stone) 16%, transparent);
+}
+.tracks.is-selecting li.is-selected:hover {
+  background: color-mix(in srgb, var(--stone) 22%, transparent);
+}
+.tracks.is-selecting .track-lead .play,
+.tracks.is-selecting .heart,
+.tracks.is-selecting .track-more {
+  display: none;
+}
+
+.track-check {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 1.8px solid rgb(var(--ink-rgb) / .38);
+  display: grid;
+  place-items: center;
+  color: var(--ink-inv);
+  background: transparent;
+  transition: background .15s, border-color .15s, transform .15s;
+}
+.track-check.on {
+  background: var(--stone);
+  border-color: var(--stone);
+  color: #fff;
+}
+
+/* 宽屏：和底部播放条同位同形，多选时把它整条换掉，不会上下错开露边。 */
+.batch-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  translate: -50% 0; /* 不占 transform，入场动画才不会把它挤偏 */
+  z-index: 45;
+  width: min(640px, calc(100vw - 48px));
+  min-height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 12px 10px 22px;
+  border-radius: 32px;
+  animation: rise .35s var(--out);
+  border: 1px solid rgb(var(--ink-rgb) / .14);
+  background: color-mix(in srgb, var(--topbar-solid) 86%, transparent);
+  backdrop-filter: blur(22px) saturate(1.4);
+  -webkit-backdrop-filter: blur(22px) saturate(1.4);
+  box-shadow: 0 18px 44px rgb(var(--shadow-rgb) / .32);
+}
+.batch-bar-info {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.batch-bar-info strong {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.batch-bar-info strong small {
+  margin-left: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink3);
+}
+.batch-busy {
+  flex: none;
+  padding: 10px 18px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.batch-busy button { margin-left: auto; }
+body:has(.batch-bar) .play-state { bottom: 98px; }
+body:has(.batch-bar) .nowbar { visibility: hidden; }
+/* 多选时列表底部留出操作条的位置，最后几行不被盖住。 */
+body:has(.batch-bar) .shell {
+  padding-bottom: 110px;
+}
+.batch-bar-link {
+  border: 0;
+  background: none;
+  padding: 4px 6px;
+  white-space: nowrap;
+  color: var(--stone);
+  font-size: 13px;
+  font-weight: 520;
+  border-radius: 6px;
+}
+.batch-bar-link:hover {
+  background: rgb(var(--ink-rgb) / .08);
+}
+.batch-bar-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.batch-bar-acts .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+@media (max-width: 760px) {
+  /* 手机：浮在底部 dock 之上（dock 底边 max(安全区-8, 12) + 高 62）。 */
+  .batch-bar {
+    bottom: calc(max(env(safe-area-inset-bottom) - 8px, 12px) + 72px);
+    width: calc(100vw - 24px);
+    min-height: 56px;
+    padding: 8px 8px 8px 16px;
+    border-radius: 28px;
+    gap: 10px;
+  }
+  body:has(.batch-bar) .play-state,
+  .play-state.batch-progress { bottom: calc(max(env(safe-area-inset-bottom), 12px) + 160px); }
+  .batch-bar-info strong small { display: none; }
+  .batch-bar-info {
+    gap: 2px 8px;
+  }
+  body:has(.batch-bar) .shell {
+    padding-bottom: calc(var(--dock) + 90px);
+  }
+}
+@media (max-width: 365px) {
+  .batch-bar { gap: 4px; padding-left: 11px; }
+  .batch-bar-acts { gap: 2px; }
+  .batch-bar-acts .btn { padding-inline: 9px; }
+  .batch-bar-link { padding-inline: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .batch-bar { animation: none; }
+}

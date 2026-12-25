@@ -108,3 +108,34 @@ func BenchmarkCatalogTracksFirstPage(b *testing.B) {
 		lib.CatalogTracks(1, 0, "name")
 	}
 }
+
+// Playing every song goes in the very order the pages show them.
+func TestCatalogRowsFollowThePages(t *testing.T) {
+	var rows []store.TrackRow
+	for i := range 503 {
+		rows = append(rows, store.TrackRow{ID: int64(i + 1), Path: fmt.Sprint(i), Title: fmt.Sprintf("歌%03d", (i*7)%101), AddedMS: int64((i * 13) % 50)})
+	}
+	lib := &Library{idx: newIndex(rows)}
+	for _, sort := range []string{"added", "name", ""} {
+		var pages, whole []int64
+		for page := 1; ; page++ {
+			p := lib.CatalogTracks(page, 60, sort)
+			for _, r := range p.Items {
+				pages = append(pages, r.ID)
+			}
+			if page == p.Pages {
+				break
+			}
+		}
+		v := lib.Snapshot()
+		for r := range v.CatalogRows(sort) {
+			whole = append(whole, r.ID)
+		}
+		if !slices.Equal(pages, whole) || len(whole) != v.Len() || v.Len() != len(rows) {
+			t.Fatalf("%q：整份和分页的顺序不同，%d 首对 %d 首", sort, len(whole), len(pages))
+		}
+	}
+	for range lib.Snapshot().CatalogRows("") {
+		break // stops when asked to
+	}
+}

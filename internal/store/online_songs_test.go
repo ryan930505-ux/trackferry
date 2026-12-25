@@ -33,3 +33,32 @@ func TestOnlineSongsSurviveReopen(t *testing.T) {
 		t.Fatalf("unknown key: %v %v", ok, err)
 	}
 }
+
+func TestListedOnlineFindsASongOfASyncedList(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	row, err := s.CreateMirror(ctx, "netease", "77", "", "晚间歌单", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	song := `{"source":"netease","id":"101","title":"晚风","artist":"某人"}`
+	if err := s.SetMirror(ctx, row.ID, "晚间歌单", "", []ListItem{
+		{Ref: "on:netease:101", Title: "晚风", Artist: "某人", Song: song},
+		{Ref: "on:netease:102", Title: "只有名字", Artist: "某人"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := s.ListedOnline(ctx, "netease:101"); err != nil || !ok || got != song {
+		t.Fatalf("listed = %q %v %v", got, ok, err)
+	}
+	if _, ok, err := s.ListedOnline(ctx, "netease:102"); err != nil || ok {
+		t.Fatalf("a song kept by name only should not be found: %v %v", ok, err)
+	}
+	if _, ok, err := s.ListedOnline(ctx, "netease:999"); err != nil || ok {
+		t.Fatalf("unknown song found: %v %v", ok, err)
+	}
+}

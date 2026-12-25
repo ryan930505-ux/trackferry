@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,17 +28,24 @@ import (
 // 1x1 像素合法 PNG，用于本地封面测试（完全虚构数据，无外部依赖）。
 const tinyPNGBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 
+// 只有客户端测试的初始管理员相同。登录和改密仍走完整的验证流程。
+var clientAdminCredential = sync.OnceValues(func() (store.AdminCredential, error) {
+	hash, salt, err := auth.Hash("demo-admin-pass-2026")
+	return store.AdminCredential{Hash: hash, Salt: salt, Iterations: auth.Iterations}, err
+})
+
 func setupClientTestServer(t *testing.T) (*Server, string, string) {
 	t.Helper()
 	ctx := context.Background()
 	s, admin := newServer(t)
 
-	// 设置管理员密码供 /api/client/v1/auth 测试使用
-	hash, salt, err := auth.Hash("demo-admin-pass-2026")
+	cred, err := clientAdminCredential()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Store.SetAdminCredential(ctx, store.AdminCredential{Hash: hash, Salt: salt, Iterations: auth.Iterations}, true); err != nil {
+	cred.Hash = bytes.Clone(cred.Hash)
+	cred.Salt = bytes.Clone(cred.Salt)
+	if err := s.Store.SetAdminCredential(ctx, cred, true); err != nil {
 		t.Fatal(err)
 	}
 

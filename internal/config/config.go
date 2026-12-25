@@ -80,12 +80,18 @@ func (c *Config) fromEnv() {
 	}
 }
 
-// TakeoverAllowed reports whether a speaker of this name may be set to takeover. Speakers
-// are released one by one after they passed the tests at home.
-func (c Config) TakeoverAllowed(name string) bool {
+// TakeoverAllowed reports whether any of the speaker's names is released for takeover.
+// Both the user-facing alias and Xiaomi's stable device name are checked because the alias
+// may be added or changed when the device list is refreshed after a restart.
+func (c Config) TakeoverAllowed(names ...string) bool {
 	for _, n := range c.TakeoverSpeakers {
-		if n == "*" || n != "" && strings.Contains(name, n) {
+		if n == "*" {
 			return true
+		}
+		for _, name := range names {
+			if n != "" && name != "" && strings.Contains(name, n) {
+				return true
+			}
 		}
 	}
 	return false

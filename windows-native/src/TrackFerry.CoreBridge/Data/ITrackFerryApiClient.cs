@@ -17,6 +17,9 @@ public interface ITrackFerryApiClient : IDisposable
     /// </summary>
     event EventHandler<CommandFlowRecord>? LiveFlowReceived;
 
+    /// <summary>实时连接接通了，断开后重连上也算；在这次带来的流转之前发出。</summary>
+    event EventHandler? LiveConnected;
+
     // 1. 会话与认证
     Task<ServerSessionInfo> GetSessionAsync(CancellationToken ct = default);
     Task<ApiActionResult> LoginAsync(string password, CancellationToken ct = default);
@@ -26,7 +29,9 @@ public interface ITrackFerryApiClient : IDisposable
     Task<IReadOnlyList<SpeakerDevice>> GetSpeakersAsync(CancellationToken ct = default);
     Task<ApiActionResult> SyncSpeakersFromXiaomiAsync(CancellationToken ct = default);
     Task<ApiActionResult> UpdateSpeakerModeAsync(string deviceId, string mode, CancellationToken ct = default);
-    Task<ApiActionResult> UpdateSpeakerOptionsAsync(string deviceId, string hushMode, bool losslessToMp3, CancellationToken ct = default);
+    Task<ApiActionResult> DeleteSpeakerAsync(string deviceId, CancellationToken ct = default);
+    Task<ApiActionResult> UpdateSpeakerHushAsync(string deviceId, string hushMode, CancellationToken ct = default);
+    Task<ApiActionResult> UpdateSpeakerMp3Async(string deviceId, bool losslessToMp3, CancellationToken ct = default);
     Task<ApiActionResult> UpdateSpeakerCoverAudioIdAsync(string deviceId, string coverAudioId, CancellationToken ct = default);
     Task<ApiActionResult> TestSpeakerTakeoverAsync(string deviceId, CancellationToken ct = default);
     Task<StereoPairsOverview> GetStereoPairsAsync(CancellationToken ct = default);
@@ -49,7 +54,7 @@ public interface ITrackFerryApiClient : IDisposable
     Task<ApiActionResult> RefreshAlarmCalendarAsync(CancellationToken ct = default);
 
     // 4. AI 问答
-    Task<AiModeConfig> GetAiConfigAsync(CancellationToken ct = default);
+    Task<(AiModeConfig? Config, string Error)> GetAiConfigAsync(CancellationToken ct = default);
     Task<ApiActionResult> SaveAiConfigAsync(AiModeConfig config, string? apiKey = null, string? speechApiKey = null, CancellationToken ct = default);
     Task<IReadOnlyList<string>> FetchAiModelsAsync(string kind, string url, string? apiKey = null, bool hasKey = false, CancellationToken ct = default);
     Task<IReadOnlyList<AiHistoryItem>> GetAiHistoryAsync(CancellationToken ct = default);
@@ -77,11 +82,14 @@ public interface ITrackFerryApiClient : IDisposable
         => Task.FromResult(new ApiActionResult(false, "未取得源设备的播放记录"));
 
     // 5. 实时流转与点歌记录
-    Task<IReadOnlyList<CommandFlowRecord>> GetRecentFlowsAsync(CancellationToken ct = default);
+    Task<FlowReading> GetRecentFlowsAsync(CancellationToken ct = default);
+    /// <summary>一台音箱更早放过的歌，展开连播时读。</summary>
+    Task<IReadOnlyList<CommandFlowRecord>?> GetSpeakerSongsAsync(string deviceId, CancellationToken ct = default) => Task.FromResult<IReadOnlyList<CommandFlowRecord>?>([]);
 
     /// <summary>读一首歌的真实音质；曲库歌传数字编号，在线歌传在线键。读不到返回 null。</summary>
     Task<SongTech?> GetSongTechAsync(string trackId, CancellationToken ct = default);
     /// <summary>同步服务端在线音源与 Subsonic 服务器名称/品牌/自定义角标目录。</summary>
+    Task<IReadOnlyList<string>> GetEnabledSourcesAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<string>>([]);
     Task RefreshSourceCatalogAsync(CancellationToken ct = default) => Task.CompletedTask;
     Task<CommandFlowRecord> SimulateVoiceCommandAsync(string deviceId, string spokenText, CancellationToken ct = default);
     Task StartLiveStreamAsync(CancellationToken ct = default);
@@ -89,7 +97,7 @@ public interface ITrackFerryApiClient : IDisposable
 
     // 6. 电视与 DLNA / Chromecast 投放
     Task<IReadOnlyList<TvPairedDevice>> GetTvDevicesAsync(CancellationToken ct = default);
-    Task<ApiActionResult> PairTvByCodeAsync(string pairCode, string alias, CancellationToken ct = default);
+    Task<TvPairResult> PairTvByCodeAsync(string pairCode, string alias, string? password = null, CancellationToken ct = default);
     Task<ApiActionResult> RenameTvDeviceAsync(string tvId, string newName, CancellationToken ct = default);
     Task<ApiActionResult> RevokeTvDeviceAsync(string tvId, CancellationToken ct = default);
     Task<ApiActionResult> SendTvCommandAsync(string tvId, string action, int? volume = null, long? positionMs = null, CancellationToken ct = default);
@@ -105,6 +113,8 @@ public interface ITrackFerryApiClient : IDisposable
     Task<IReadOnlyList<ChartPlatformInfo>> GetChartPlatformsAsync(CancellationToken ct = default);
     Task<IReadOnlyList<ChartDetailInfo>> GetChartsOfPlatformAsync(string platform, CancellationToken ct = default);
     Task<IReadOnlyList<TrackItem>> GetChartTracksAsync(string platform, string chartKey, CancellationToken ct = default);
+    /// <summary>列表的来历说明（GET /api/client/v1/lists/{id}/about）；读不到给 null。</summary>
+    Task<ListAboutModel?> GetListAboutAsync(string listId, CancellationToken ct = default);
     /// <summary>单曲开播后跟上的随机歌（GET /api/here?source=random，ListRules.Follow 首），各端同一个来源。</summary>
     Task<IReadOnlyList<TrackItem>> GetFollowTracksAsync(CancellationToken ct = default);
     Task<ApiActionResult> SaveChartAsPlaylistAsync(string platform, string chartKey, string name = "", CancellationToken ct = default);
@@ -121,6 +131,9 @@ public interface ITrackFerryApiClient : IDisposable
     Task<ApiActionResult> SaveLibraryEveryMinutesAsync(int minutes, CancellationToken ct = default);
     Task<ApiActionResult> TriggerLibrarySyncAsync(CancellationToken ct = default);
     Task<ApiActionResult> ForgetEmptyFolderAsync(CancellationToken ct = default);
+    Task<(MusicFolderBrowse? Folder, string Error)> BrowseMusicFoldersAsync(string dir, CancellationToken ct = default);
+    Task<ApiActionResult> AddMusicFolderAsync(string dir, CancellationToken ct = default);
+    Task<ApiActionResult> RemoveMusicFolderAsync(string name, CancellationToken ct = default);
     Task<IReadOnlyList<FeiniuDiscoveredServer>> DiscoverFeiniuAsync(CancellationToken ct = default);
     Task<ApiActionResult> LinkFeiniuAsync(string baseUrl, string user, string password, string code, CancellationToken ct = default);
     Task<ApiActionResult> UnlinkFeiniuAsync(CancellationToken ct = default);
@@ -156,6 +169,7 @@ public interface ITrackFerryApiClient : IDisposable
     Task<QrLoginSession?> StartNeteaseQrAsync(CancellationToken ct = default);
     Task<QrLoginSession?> PollNeteaseQrAsync(CancellationToken ct = default);
     Task<ApiActionResult> SignInNeteaseCookieAsync(string cookie, CancellationToken ct = default);
+    Task<ApiActionResult> SetNeteasePreferVipAsync(bool prefer, CancellationToken ct = default);
     Task<ApiActionResult> LogoutNeteaseAsync(CancellationToken ct = default);
     Task<ApiActionResult> SaveSubsonicServerAsync(string name, string url, string user, string password, string? id = null, CancellationToken ct = default);
     Task<SubsonicProbeReport> TrySubsonicServerAsync(string name, string url, string user, string password, string? id = null, CancellationToken ct = default);
@@ -186,7 +200,7 @@ public interface ITrackFerryApiClient : IDisposable
     Task<(PushSettings? Settings, string Error)> GetPushSettingsAsync(CancellationToken ct = default);
     Task<(PushSettings? Settings, string Error)> SavePushSettingsAsync(PushSettings settings, CancellationToken ct = default);
     Task<(string? Token, string Error)> GeneratePushTokenAsync(CancellationToken ct = default);
-    Task<ApiActionResult> SaveWebhookAsync(string provider, string name, string url, string? keyword, string? signingSecret, string? botToken, string? chatId, int? threadId, IReadOnlyList<string> events, bool on = true, string? id = null, IReadOnlyDictionary<string, string>? templates = null, CancellationToken ct = default);
+    Task<ApiActionResult> SaveWebhookAsync(string provider, string name, string url, string? keyword, string? signingSecret, string? botToken, string? chatId, int? threadId, IReadOnlyList<string> events, bool on = true, string? id = null, IReadOnlyDictionary<string, string>? templates = null, bool clearSigningSecret = false, CancellationToken ct = default);
     Task<ApiActionResult> DeleteWebhookAsync(string webhookId, CancellationToken ct = default);
     Task<ApiActionResult> TestWebhookAsync(string webhookId, CancellationToken ct = default);
     Task<(bool Ok, string? NewSecret, string Message)> RotateWebhookSecretAsync(string webhookId, CancellationToken ct = default);
@@ -204,6 +218,9 @@ public interface ITrackFerryApiClient : IDisposable
     Task<ApiActionResult> SaveUpdateProxyAsync(string proxyUrl, CancellationToken ct = default);
     Task<ApiActionResult> ChangeAdminPasswordAsync(string currentPassword, string newPassword, CancellationToken ct = default);
     Task<FundingInfo?> GetFundingAsync(CancellationToken ct = default);
+    Task<BrandConfigModel?> GetBrandAsync(CancellationToken ct = default) => Task.FromResult<BrandConfigModel?>(null);
+    Task<(ApiActionResult Result, BrandConfigModel? Brand)> SetBrandPresetAsync(string preset, CancellationToken ct = default)
+        => Task.FromResult((new ApiActionResult(false, "当前连接不支持切换界面形象"), (BrandConfigModel?)null));
 
     // 多用户身份、我的设备与家庭成员。
     Task<ClientMeInfo> GetClientMeAsync(CancellationToken ct = default);

@@ -1,7 +1,7 @@
 // Command demo makes a made-up music folder and pretends to be a DLNA speaker and a
 // Chromecast on this computer, to try TrackFerry without real devices.
 //
-//	go run ./cmd/demo music <folder>   write songs, covers and lyrics
+//	go run ./cmd/demo music <folder>   write songs, covers, lyrics and videos
 //	go run ./cmd/demo cast             run the two pretend devices; a panel on :18590
 //	go run ./cmd/demo preview          run a full preview server with mock speakers, alarms & logs on :18561
 package main
@@ -22,7 +22,9 @@ func main() {
 		if len(os.Args) < 3 {
 			err = fmt.Errorf("缺文件夹")
 		} else {
-			err = writeMusic(os.Args[2])
+			if err = writeMusic(os.Args[2]); err == nil {
+				err = writeVideos(os.Args[2])
+			}
 		}
 	case "cast":
 		err = runCast()

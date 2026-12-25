@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from base64 import b64encode
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 import json
@@ -119,10 +120,10 @@ class TrackFerryClient:
             raise TrackFerryError(f"HTTP {response.status}")
 
     async def _read(self, path: str, limit: int, query: dict[str, str] | None = None,
-                    timeout: aiohttp.ClientTimeout = REQUEST_TIMEOUT) -> tuple[bytes, str]:
+                    timeout: aiohttp.ClientTimeout = REQUEST_TIMEOUT, *, public: bool = False) -> tuple[bytes, str]:
         try:
             # A redirect could carry the token to another host.
-            async with self._session.get(self._url(path, query), headers=self._headers,
+            async with self._session.get(self._url(path, query), headers=None if public else self._headers,
                                          timeout=timeout, allow_redirects=False) as response:
                 await self._raise(response)
                 body = bytearray()
@@ -133,6 +134,22 @@ class TrackFerryClient:
                 return bytes(body), response.content_type
         except (aiohttp.ClientError, TimeoutError) as err:
             raise TrackFerryError(type(err).__name__) from err
+
+    async def brand(self) -> dict[str, str]:
+        """Return a preset name or the small custom PNG without exposing the service URL."""
+        body, _ = await self._read("/api/brand", JSON_LIMIT, public=True)
+        try:
+            data = json.loads(body)
+        except ValueError as err:
+            raise TrackFerryError("Invalid brand") from err
+        if not isinstance(data, dict) or not isinstance(data.get("preset"), str):
+            raise TrackFerryError("Invalid brand")
+        if data["preset"] != "custom":
+            return {"preset": data["preset"]}
+        mark, kind = await self._read("/api/brand/mark", 256 * 1024, public=True)
+        if kind != "image/png" or not mark.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise TrackFerryError("Invalid brand image")
+        return {"preset": "custom", "png": b64encode(mark).decode("ascii")}
 
     async def state(self) -> dict[str, Any]:
         body, _ = await self._read("/api/ha/state", JSON_LIMIT)

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { api, ApiError, type AcquireOverview, type AcquireSongReq, type AcquireTask } from '../api';
+import { api, ApiError, type AcquireOverview, type AcquireSongReq, type AcquireTask, type ListEntry } from '../api';
 import { sourceDisplayName, sourceTooltip } from '../route';
 import { listsChanged } from './Heart';
 import { SourceIcon } from './SourceIcon';
@@ -14,19 +14,29 @@ export const acquireChanged = () => dispatchEvent(new Event(ACQUIRE_CHANGED));
 const activeStates = new Set(['queued', 'downloading', 'tagging', 'scanning']);
 export const isTaskActive = (t: AcquireTask) => activeStates.has(t.status);
 
+let cachedOverview: AcquireOverview | null = null;
+
 /** 订阅转存概览状态；当存在进行中任务时自动轮询，并在任务完成入库时通知列表刷新。 */
 export function useAcquire(enabled = true) {
-  const [overview, setShown] = useState<AcquireOverview | null>(null);
+  const [overview, setShown] = useState<AcquireOverview | null>(cachedOverview);
   const prevActive = useRef(0);
   // 每次拿到新状态都换号：发出去时的号已经旧了的轮询回来就不用，免得盖掉刚改的设置。
   const seq = useRef(0);
-  const setOverview = useCallback((v: AcquireOverview | null | ((cur: AcquireOverview | null) => AcquireOverview | null)) => { seq.current++; setShown(v); }, []);
+  const setOverview = useCallback((v: AcquireOverview | null | ((cur: AcquireOverview | null) => AcquireOverview | null)) => {
+    seq.current++;
+    setShown((cur) => {
+      const next = typeof v === 'function' ? v(cur) : v;
+      cachedOverview = next;
+      return next;
+    });
+  }, []);
 
   const load = useCallback(async () => {
     const mine = ++seq.current;
     try {
       const next = await api.acquire();
       if (mine !== seq.current) return;
+      cachedOverview = next;
       const curActive = next.tasks.filter(isTaskActive).length;
       if (prevActive.current > 0 && curActive < prevActive.current) {
         listsChanged();
@@ -64,8 +74,54 @@ export const downloadIcon = (
   </svg>
 );
 
-/** 舞台播放区与列表快捷“转存到曲库”按钮。 */
+/** 榜单、在线歌手和专辑共用，只提交可转存的在线歌曲。 */
+export function AcquireAll({ entries }: { entries: ListEntry[] }) {
+  const { overview, setOverview } = useAcquire();
+  const [progress, setProgress] = useState('');
+  const [toast, say] = useToast();
+  if (!overview?.status.ready) return null;
+  const songs = new Map<string, AcquireSongReq>();
+  const active = new Set(overview.tasks.filter(isTaskActive).map((t) => t.key || [t.title, t.artist].join('\0')));
+  for (const e of entries) {
+    if (e.state !== 'online' || e.why) continue;
+    const key = e.by_name ? undefined : e.key;
+    const id = key || [e.title, e.artist].join('\0');
+    if (!active.has(id)) songs.set(id, { key, title: e.title, artist: e.artist, album: e.album });
+  }
+  const start = async () => {
+    const pending = [...songs.values()];
+    if (progress || !pending.length) return;
+    let confirmed = 0, existing = 0, failed = 0;
+    try {
+      while (confirmed < pending.length) {
+        setProgress(`提交中 ${confirmed} / ${pending.length}`);
+        const chunk = pending.slice(confirmed, confirmed + 50);
+        const r = await api.enqueueAcquire(chunk);
+        setOverview(r.overview);
+        if (r.tasks.length !== chunk.length) throw new Error('服务器未确认整批任务');
+        confirmed += r.tasks.length;
+        existing += r.tasks.filter((t) => t.status === 'existed').length;
+        failed += r.tasks.filter((t) => t.status === 'failed').length;
+      }
+      say({ tone: failed ? 'bad' : 'ok', text: `队列中 ${confirmed - existing - failed} 首，曲库已有 ${existing} 首${failed ? `，失败 ${failed} 首` : ''}` });
+    } catch (e) {
+      say({ tone: 'bad', text: `已确认 ${confirmed} 首，剩余 ${pending.length - confirmed} 首请核对队列后重试。${(e as Error).message}` });
+    } finally {
+      setProgress('');
+      acquireChanged();
+    }
+  };
+  return <>
+    {(songs.size > 0 || progress) && <button type="button" className="btn btn-quiet btn-small" disabled={!!progress} onClick={start}>
+      {progress || `全部转存（${songs.size} 首）`}
+    </button>}
+    {toast}
+  </>;
+}
+
+/** 舞台播放区与列表快捷“转存到曲库”按钮。服务器未配置转存时隐藏。 */
 export function AcquireButton({ song }: { song: AcquireSongReq }) {
+  const { overview } = useAcquire();
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
   const [toast, say] = useToast();
@@ -73,6 +129,8 @@ export function AcquireButton({ song }: { song: AcquireSongReq }) {
   useEffect(() => {
     setDone(false);
   }, [song.key, song.title, song.artist]);
+
+  if (!overview?.status.ready) return null;
 
   const submit = async () => {
     if (busy) return;

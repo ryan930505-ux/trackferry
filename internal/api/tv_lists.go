@@ -16,6 +16,7 @@ func (s *Server) tvListRoutes(mux *http.ServeMux) {
 	auth("PUT", "/online/favorite", s.onlineFavoriteSet)
 	// 加入一张或几张歌单：曲库的歌、在线歌都行；在线歌加进飞牛等曲库服务器的歌单时先转存再加
 	auth("POST", "/lists/playlist-writes", s.writePlaylists)
+	auth("POST", "/lists/playlist-writes/batch", s.writePlaylistsBatch)
 	// 转存：看能不能转存、各首到哪一步了，以及把一首加进队列
 	auth("GET", "/acquire", s.tvAcquire)
 	auth("POST", "/acquire/tasks", s.tvAcquireEnqueue)
@@ -82,7 +83,7 @@ func (s *Server) tvAcquireEnqueue(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Songs []acquire.SongReq `json:"songs"`
 	}
-	if !readJSON(w, r, &req) {
+	if !readJSONLimit(w, r, &req, maxAcquireBytes) {
 		return
 	}
 	if len(req.Songs) == 0 || len(req.Songs) > 50 {

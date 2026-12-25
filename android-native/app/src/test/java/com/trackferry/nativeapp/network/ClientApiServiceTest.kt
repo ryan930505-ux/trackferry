@@ -1,5 +1,6 @@
 package com.trackferry.nativeapp.network
 
+import com.trackferry.nativeapp.model.titleWithAlso
 import com.trackferry.nativeapp.model.OutputKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -7,6 +8,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ClientApiServiceTest {
+
+    @Test
+    fun speakerListTooLongIsNotTakenForOneSong() {
+        val whole = """{"run_id":41,"items":[{"id":7}],"tracks":[{"id":7,"title":"虚构歌曲"}],"index":0,"position_ms":5000}"""
+        assertEquals(1, ClientApiService.parseSpeakerHandoffSnapshotJson(whole).tracks.size)
+        val long = """{"run_id":41,"items":[],"tracks":[],"index":-1,"position_ms":5000,"whole":false,"current":{"id":7,"title":"虚构歌曲"}}"""
+        val refused = runCatching { ClientApiService.parseSpeakerHandoffSnapshotJson(long) }.exceptionOrNull()
+        assertTrue(refused?.message.orEmpty().contains("20,000"))
+    }
 
     @Test
     fun parsesAuthAndPairingResponses() {
@@ -156,8 +166,9 @@ class ClientApiServiceTest {
         val api = ClientApiService()
         assertEquals(
             "https://music.example.com/api/client/v1/stream/42?quality=320",
-            api.streamUrl("https://music.example.com/", "42", "320", "abc"),
+            api.streamUrl("https://music.example.com/", "42", "320"),
         )
+        assertEquals("", api.coverUrl("https://music.example.com", "null"))
         assertEquals(
             "https://music.example.com/api/client/v1/cover/cov9?size=600",
             api.coverUrl("https://music.example.com", "cov9", 600, "abc"),
@@ -166,6 +177,30 @@ class ClientApiServiceTest {
             "https://music.example.com/api/client/v1/live?token=abc",
             api.liveEventsUrl("https://music.example.com", "abc"),
         )
+    }
+
+    @Test
+    fun onlineSongsCarryTitleSoTheServerCanFindAnotherCopy() {
+        val api = ClientApiService()
+        assertEquals(
+            "https://music.example.com/api/client/v1/stream/online%3Anetease%3A101?quality=original&title=%E6%99%9A%E9%A3%8E&artist=A+B",
+            api.streamUrl("https://music.example.com", "online:netease:101", "original", "晚风", "A B"),
+        )
+        assertEquals(
+            "https://music.example.com/api/client/v1/download/online%3Anetease%3A101?quality=320&title=%E6%99%9A%E9%A3%8E",
+            api.downloadUrl("https://music.example.com", "online:netease:101", "320", "晚风"),
+        )
+        // 曲库歌不带
+        assertEquals(
+            "https://music.example.com/api/client/v1/stream/42?quality=320",
+            api.streamUrl("https://music.example.com", "42", "320", "晚风", "某人"),
+        )
+        val parsed = ClientApiService.parseTrackObject(
+            org.json.JSONObject("""{"online":"netease:101","title":"晚风","artist":"某人","cover":null}"""),
+            "https://music.example.com", "", "original",
+        )
+        assertTrue(parsed.streamUrl!!.contains("&title=%E6%99%9A%E9%A3%8E&artist=%E6%9F%90%E4%BA%BA"))
+        assertEquals(null, parsed.coverUrl)
     }
 
     @Test
@@ -179,7 +214,7 @@ class ClientApiServiceTest {
         val searchJson = """
             {
               "online": [
-                {"source":"migu","key":"migu:9981","title":"晴空","artist":"白昼","duration_ms":210000,"restricted":false},
+                {"source":"migu","key":"migu:9981","title":"Clear Sky","also":"晴空","artist":"白昼","duration_ms":210000,"restricted":false},
                 {"source":"subsonic-nas1","origin":"qq","key":"subsonic-nas1:abc","title":"星港","artist":"灯塔","duration_ms":198000}
               ]
             }
@@ -187,6 +222,8 @@ class ClientApiServiceTest {
         val found = ClientApiService.parseSearchJson(searchJson, baseUrl = "http://192.168.1.2:18561")
         assertEquals(2, found.size)
         assertEquals("migu:9981", found[0].id)
+        assertEquals("Clear Sky（晴空）", found[0].titleWithAlso)
+        assertEquals("星港", found[1].titleWithAlso)
         assertEquals("migu", found[0].sourceKey)
         assertEquals("咪咕", found[0].sourcePlatform)
         assertEquals("", found[0].qualityLabel)

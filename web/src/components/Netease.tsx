@@ -187,12 +187,23 @@ export function Netease() {
   const [a, setA] = useState<NeteaseAccount | null>(null);
   const [open, setOpen] = useState(false);
   const [sure, setSure] = useState(false);
+  const [saving, setSaving] = useState(false);
   useEffect(() => { api.netease().then(setA).catch(() => {}); }, []);
   const leave = () => api.neteaseLogout().then((x) => { setA(x); setSure(false); }, () => setSure(false));
+  const togglePrefer = () => {
+    if (!a || saving) return;
+    setSaving(true);
+    api.neteasePreferVIP(!a.prefer_vip).then(setA, () => {}).finally(() => setSaving(false));
+  };
   if (!a) return null;
   return (
     <small className="ne">
       {a.linked && !a.expired ? <span className="ne-name">{a.name || '已登录'}{a.vip ? '，会员' : ''}</span> : <span className={a.expired ? 'bad' : ''}>{a.expired ? '登录失效，只放免费的' : '没登录，只放免费的'}</span>}
+      {a.linked && !a.expired && a.vip && (
+        <button type="button" role="switch" aria-checked={a.prefer_vip} className="ne-pref" disabled={saving} onClick={togglePrefer} title="网易云搜到可播版本时，最多多等 1 秒再回退到其他免费音源">
+          <i aria-hidden="true" />会员优先
+        </button>
+      )}
       {a.linked && !a.expired
         ? sure ? <><button type="button" onClick={leave}>确认退出</button><button type="button" onClick={() => setSure(false)}>取消</button></> : <button type="button" onClick={() => setSure(true)}>退出</button>
         : <button type="button" onClick={() => setOpen(true)}>{a.expired ? '重新登录' : '登录'}</button>}

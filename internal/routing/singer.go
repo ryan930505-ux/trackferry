@@ -95,7 +95,7 @@ func songsOf(cands []online.Candidate, artist string) []online.Candidate {
 			if c.Restricted || t == "" || seen[t] {
 				continue
 			}
-			tier := names.ArtistMatchTier(c.Artist, artist)
+			tier := c.ArtistTier(artist)
 			if tier < minTier || tier > maxTier {
 				continue
 			}

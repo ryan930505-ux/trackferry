@@ -40,7 +40,7 @@ export function TVPresence({ place, navigate, pairing, setPairing }: { place: Pl
     const arrived = [...ids].find((id) => !seen.has(id));
     setNotice((old) => arrived ?? (ids.has(old) ? old : ''));
     // A television that went off keeps its pick; this page shows another output until it is back.
-    if (arrived) { const h = hereNow(); selectNewTV(arrived, takesNewTV(pick.current, [{ id: HERE, song: h.songs.length > 0, playing: h.on }])); }
+    if (arrived) { const h = hereNow(); selectNewTV(arrived, takesNewTV(pick.current, [{ id: HERE, song: h.count > 0, playing: h.on }])); }
     if (ids.size !== seen.size || [...ids].some((id) => !seen.has(id))) {
       seen.clear();
       ids.forEach((id) => seen.add(id));

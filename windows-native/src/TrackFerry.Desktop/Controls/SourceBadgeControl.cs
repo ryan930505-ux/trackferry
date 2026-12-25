@@ -245,6 +245,30 @@ public sealed class SourceBadgeControl : Grid
             canvas.Children.Add(tab);
             canvas.Children.Add(body);
         }
+        else if (kind == "link")
+        {
+            // 两节链环：外部网址
+            foreach (var side in new[] { 0, 1 })
+            {
+                var ring = new Rectangle { Width = 9, Height = 6, RadiusX = 3, RadiusY = 3, Stroke = white, StrokeThickness = 2 };
+                Canvas.SetLeft(ring, side == 0 ? 4 : 11);
+                Canvas.SetTop(ring, 9);
+                canvas.Children.Add(ring);
+            }
+        }
+        else if (kind == "online")
+        {
+            // 地球：在线，但还不知道是哪家
+            var globe = new Ellipse { Width = 14, Height = 14, Stroke = white, StrokeThickness = 1.8 };
+            var meridian = new Ellipse { Width = 6, Height = 14, Stroke = white, StrokeThickness = 1.6 };
+            Canvas.SetLeft(globe, 5);
+            Canvas.SetTop(globe, 5);
+            Canvas.SetLeft(meridian, 9);
+            Canvas.SetTop(meridian, 5);
+            canvas.Children.Add(globe);
+            canvas.Children.Add(meridian);
+            canvas.Children.Add(new Line { X1 = 5, Y1 = 12, X2 = 19, Y2 = 12, Stroke = white, StrokeThickness = 1.6 });
+        }
         else
         {
             // Apple Music / 虾米简洁音符轮廓
@@ -268,7 +292,7 @@ public sealed class SourceBadgeControl : Grid
         };
     }
 
-    private static bool IsBuiltInTile(string key) => key is "apple" or "xiami" or "folder";
+    private static bool IsBuiltInTile(string key) => key is "apple" or "xiami" or "folder" or "link" or "online";
 
     private static bool HasPlatformBitmap(string key) => key is
         "library" or "曲库" or "feiniu" or "kuwo" or "kugou" or "migu" or "netease" or

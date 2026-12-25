@@ -84,7 +84,7 @@ func TestRepairLegacyCustomAlarms_ReclaimsOldVersions(t *testing.T) {
 		t.Fatalf("second repair: %v", err)
 	}
 	if n := migrationCount(t, ctx, s, "version=?", customAlarmMigrationVersion); n != 1 {
-		t.Errorf("0027 should remain exactly one row after rerun, count=%d", n)
+		t.Errorf("0037 should remain exactly one row after rerun, count=%d", n)
 	}
 }
 
@@ -114,7 +114,7 @@ func TestRepairLegacyCustomAlarms_KeepsUpstreamVersions(t *testing.T) {
 		}
 	}
 	if n := migrationCount(t, ctx, s, "version=?", customAlarmMigrationVersion); n != 1 {
-		t.Errorf("0027 should be marked for existing alarm table, count=%d", n)
+		t.Errorf("0037 should be marked for existing alarm table, count=%d", n)
 	}
 }
 
@@ -125,6 +125,6 @@ func TestRepairLegacyCustomAlarms_FreshDatabaseNoAlarms(t *testing.T) {
 		t.Fatalf("repair without alarms table: %v", err)
 	}
 	if n := migrationCount(t, ctx, s, "version=?", customAlarmMigrationVersion); n != 0 {
-		t.Errorf("0027 must not be marked before 0020 creates alarms, count=%d", n)
+		t.Errorf("0037 must not be marked before 0020 creates alarms, count=%d", n)
 	}
 }

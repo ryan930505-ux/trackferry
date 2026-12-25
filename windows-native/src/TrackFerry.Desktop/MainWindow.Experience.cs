@@ -127,7 +127,7 @@ public sealed partial class MainWindow
             IReadOnlyList<TrackItem> tracks = _services.ActiveRepository is CoreMusicRepository core
                 ? await core.GetRandomLibraryTracksAsync()
                 : (await _services.ActiveRepository.GetLibraryTracksAsync()).OrderBy(_ => Random.Shared.Next()).ToList();
-            if (tracks.Count > 0) await store.PlayQueueAsync(tracks, 0);
+            if (tracks.Count > 0) await store.PlayQueueAsync(tracks, 0, shuffled: true);
             else ShowToast("曲库里还没有歌");
         }
         catch (Exception ex)

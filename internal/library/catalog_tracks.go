@@ -3,6 +3,7 @@ package library
 import (
 	"bytes"
 	"cmp"
+	"iter"
 	"slices"
 	"sync"
 
@@ -52,15 +53,33 @@ func trackOrderFor(rows []store.TrackRow) func() trackOrder {
 	})
 }
 
+func (x *index) trackPositions(sort string) []int32 {
+	if sort == "name" {
+		return x.tracks().byName
+	}
+	return x.tracks().byAdded
+}
+
+// CatalogRows goes through every song in the order CatalogTracks pages through them.
+func (v SyncSnapshot) CatalogRows(sort string) iter.Seq[store.TrackRow] {
+	return func(yield func(store.TrackRow) bool) {
+		for _, i := range v.x.trackPositions(sort) {
+			if !yield(v.x.rows[i]) {
+				return
+			}
+		}
+	}
+}
+
+// Len is how many songs there are.
+func (v SyncSnapshot) Len() int { return len(v.x.rows) }
+
 // CatalogTracks pages through every song: sort "name" by title, otherwise newest first.
 // size is clamped by TrackPageSize.
 func (l *Library) CatalogTracks(page, size int, sort string) CatalogPage[store.TrackRow] {
 	size = TrackPageSize(size)
 	x := l.index()
-	positions := x.tracks().byAdded
-	if sort == "name" {
-		positions = x.tracks().byName
-	}
+	positions := x.trackPositions(sort)
 	total := len(positions)
 	pages := max(1, (total+size-1)/size)
 	page = min(max(1, page), pages)

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -223,6 +225,22 @@ func mp4Head(info []byte, starts, times []int64, lastLen, size int64) []byte {
 // SongHere answers a browser's request for a library song. Nothing is registered, so it works
 // without a public base URL. With index, FLAC comes as an MP4.
 func (s *Server) SongHere(w http.ResponseWriter, r *http.Request, rel, label string, index bool) error {
+	if !s.remote(rel) && NeedsTranscode(filepath.Ext(rel)) {
+		out, err := s.mp3At(r.Context(), rel, Rates[0], true, false)
+		if err != nil {
+			return err
+		}
+		if label == "" {
+			label = filepath.Base(rel)
+		}
+		s.heard(w, r, &item{
+			h:     &Handle{Label: label},
+			path:  out,
+			ctype: "audio/mpeg",
+			name:  strings.TrimSuffix(filepath.Base(rel), filepath.Ext(rel)) + ".mp3",
+		}, rel)
+		return nil
+	}
 	it, ext, err := s.song(rel, label, 0)
 	if err != nil {
 		return err
@@ -230,6 +248,6 @@ func (s *Server) SongHere(w http.ResponseWriter, r *http.Request, rel, label str
 	if index && ext == ".flac" {
 		s.index(r.Context(), rel, it)
 	}
-	s.heard(w, r, it)
+	s.heard(w, r, it, rel)
 	return nil
 }

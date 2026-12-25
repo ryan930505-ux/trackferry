@@ -32,14 +32,16 @@
                             <TextBlock Text="返回" FontSize="12" Foreground="{ThemeResource TfInk3Brush}" />
                         </StackPanel>
                     </Button>
-                    <TextBlock x:Name="PlaylistMetaTag" Text="精选歌单" FontSize="12" Foreground="{ThemeResource TfStoneBrush}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                    <TextBlock x:Name="PlaylistMetaTag" FontSize="12" Foreground="{ThemeResource TfStoneBrush}" FontWeight="SemiBold" VerticalAlignment="Center" />
                 </StackPanel>
 
-                <TextBlock x:Name="PlaylistTitleText" Text="深夜编码与渡轮甲板" FontSize="28" FontWeight="Bold" Foreground="{ThemeResource TfInkBrush}" />
+                <TextBlock x:Name="PlaylistTitleText" FontSize="28" FontWeight="Bold" Foreground="{ThemeResource TfInkBrush}" />
                 <TextBlock x:Name="PlaylistDescText" FontSize="13" Foreground="{ThemeResource TfInk2Brush}" TextWrapping="Wrap" MaxLines="2" />
+                <controls:ListAboutView x:Name="AboutView" />
 
-                <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,6,0,0">
-                    <Button Style="{StaticResource TfPrimaryButtonStyle}" Click="OnPlayPlaylistClick">
+                <Button x:Name="RetryPlaylistBtn" Visibility="Collapsed" Style="{StaticResource TfSecondaryButtonStyle}" Content="重试" Click="OnRetryPlaylistClick" />
+                <StackPanel x:Name="PlaylistActions" Visibility="Collapsed" Orientation="Horizontal" Spacing="10" Margin="0,6,0,0">
+                    <Button x:Name="PlayPlaylistBtn" Style="{StaticResource TfPrimaryButtonStyle}" Click="OnPlayPlaylistClick">
                         <StackPanel Orientation="Horizontal" Spacing="6">
                             <controls:MorphIcon Kind="Play" Size="11" />
                             <TextBlock x:Name="PlayPlaylistText" Text="播放全部" FontSize="13" FontWeight="SemiBold" />
@@ -53,6 +55,9 @@
                     </Button>
                     <Button Style="{StaticResource TfIconButtonStyle}" Click="OnDownloadAllClick" Padding="15,8" BorderBrush="{ThemeResource TfLineBrush}">
                         <TextBlock Text="全部离线缓存" FontSize="12.5" Foreground="{ThemeResource TfInk2Brush}" />
+                    </Button>
+                    <Button Style="{StaticResource TfIconButtonStyle}" Click="OnExportPlaylistClick" Padding="15,8" BorderBrush="{ThemeResource TfLineBrush}">
+                        <TextBlock Text="导出歌单" FontSize="12.5" Foreground="{ThemeResource TfInk2Brush}" />
                     </Button>
                     <Button x:Name="DeletePlaylistBtn" Visibility="Collapsed" Style="{StaticResource TfIconButtonStyle}" Click="OnDeletePlaylistClick" Padding="15,8" BorderBrush="{ThemeResource TfLineBrush}">
                         <TextBlock Text="删除歌单" FontSize="12.5" Foreground="{ThemeResource TfInk2Brush}" />

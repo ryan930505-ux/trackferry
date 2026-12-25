@@ -346,6 +346,7 @@ func (d *Dispatcher) TrackOf(dev string, rt *routing.Route, tr *live.Trace) (Tra
 	var h *stream.Handle
 	var err error
 	converted := false
+	keepOnline := false
 	length := time.Duration(rt.DurationMS) * time.Millisecond
 	switch {
 	case rt.Match() != nil:
@@ -386,7 +387,7 @@ func (d *Dispatcher) TrackOf(dev string, rt *routing.Route, tr *live.Trace) (Tra
 		// A speaker takes lossless files as they are unless it is to get them as MP3, as with the library's.
 		p := online.Player{Lossless: d.MP3 == nil || !d.MP3(dev)}
 		if h, err = d.Streams.Proxy(d.Open(rt, p), rt.Label(), length); err == nil && d.Keep != nil {
-			defer func() { go d.keep(dev, h, rt) }() // after it is noted as sent, below
+			keepOnline = true
 		}
 	default:
 		return Track{}, false, nil
@@ -394,18 +395,26 @@ func (d *Dispatcher) TrackOf(dev string, rt *routing.Route, tr *live.Trace) (Tra
 	if err != nil {
 		return Track{}, false, err
 	}
-	d.mu.Lock()
-	if d.sent == nil {
-		d.sent = map[string]*stream.Handle{}
-	}
-	d.sent[dev] = h
-	d.mu.Unlock()
 	Follow(h, tr)
 	h.HoldReplays() // what follows is put on while the speaker waits, not after it began this one again
 	// No Duration: a song the user paused must not be cut off by the clock. Its end is the
 	// speaker asking for the first byte again.
 	track := Track{URL: h.URL, Label: h.Label, Fetched: h.Fetched(), Restarted: h.Restarted(), Release: h.Release,
-		Length: length, Lost: h.Lost, Resume: d.resumerFor(dev, h, tr), Seekable: h.Seekable(), MP3: converted}
+		Length: length, Lost: h.Lost, Resume: d.resumerFor(dev, h, tr), Seekable: h.Seekable(), MP3: converted,
+		onStart: func(fetched <-chan struct{}) {
+			d.mu.Lock()
+			if d.sent == nil {
+				d.sent = map[string]*stream.Handle{}
+			}
+			d.sent[dev] = h
+			d.mu.Unlock()
+			if keepOnline {
+				if fetched == nil {
+					fetched = h.Fetched()
+				}
+				go d.keep(dev, h, fetched, rt)
+			}
+		}}
 	if d.Store != nil {
 		if srv, ok := d.Streams.(*stream.Server); ok {
 			if dv, e := d.Store.Device(context.Background(), dev); e == nil {
@@ -486,9 +495,9 @@ var (
 // keep stores an online song once the speaker has been at it for a while: it fetched it, and
 // no other online song was sent to it within keepAfter. Whether the speaker still holds a
 // connection says nothing: many read a song in ranges, idle in between.
-func (d *Dispatcher) keep(dev string, h *stream.Handle, rt *routing.Route) {
+func (d *Dispatcher) keep(dev string, h *stream.Handle, fetched <-chan struct{}, rt *routing.Route) {
 	select {
-	case <-h.Fetched():
+	case <-fetched:
 	case <-time.After(keepFetch):
 		d.notKept(rt, "音箱一分钟都没来取这首")
 		return
@@ -593,6 +602,10 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 		d.Log.Info("点歌　处理", "记录", c.ID, "模式", mode, "阶段", s, "说明", why)
 	}
 	in := intent.Intent{Kind: c.IntentKind, Title: c.IntentTitle, Artist: c.IntentArtist, Control: c.IntentControl}
+	if in.Kind == intent.KindList && in.Control == intent.ListFolder {
+		// 命令表保留了原话，读回旧口令也能补上未单独保存的顺序要求。
+		in.InOrder = intent.Spoken(c.Query).InOrder
+	}
 	tr := d.Live.Begin(live.Flow{Kind: "command", DeviceID: c.DeviceID, Device: d.name(c.DeviceID), CommandID: c.ID, Said: c.Query,
 		UpstreamMS: c.UpstreamMS, SeenMS: c.SeenMS, Intent: in})
 	ctx = live.With(ctx, tr)
@@ -692,7 +705,7 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 		}
 		if take {
 			d.Engine.Release(c.DeviceID)
-			d.Engine.Hear(c.DeviceID, Heard{Control: in.Control})
+			d.Engine.Hear(c.DeviceID, Heard{Control: in.Control, Stop: in.Control == "stop" && intent.Enough(c.Query)})
 		}
 		rt := &routing.Route{Decision: routing.Native, Layers: []routing.Layer{}, Preview: !take, Reason: "播放控制由小爱处理"}
 		rt.Because("听成", "%s", routing.Heard(c.Query, in))
@@ -816,7 +829,9 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 	}
 	// 和网页送歌一样记下是哪首：切换输出、电视跟随、接着放都要从这里读，语音点的歌缺了它就当成不是我们的。
 	req := Request{DeviceID: c.DeviceID, Hardware: hardware, Kind: "command", CommandID: c.ID, UpstreamMS: c.UpstreamMS, Track: t, StartAt: offset, Trace: tr, Answer: utf8.RuneCountInString(c.Answer), Song: songOf(rt, t), PlaybackEvent: d.playbackEvents(c.DeviceID, rt, rt.List)}
-	d.goesOn(&req, rt, false)
+	since := time.Now().UnixMilli()
+	d.goesOn(&req, rt, in, false)
+	d.heard(c.DeviceID, c.Query, since)
 	if _, err := d.Engine.Start(ctx, req); err != nil {
 		d.Drop(c.DeviceID)
 		d.Log.Warn("接管　没有开始", "原因", err)

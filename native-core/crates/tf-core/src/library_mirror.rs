@@ -1,6 +1,8 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use crate::folders::FolderTree;
 
 use serde::{Deserialize, Serialize};
 use serde_json::value::{to_raw_value, RawValue};
@@ -13,6 +15,7 @@ pub(crate) struct LibraryMirror {
     writer: Mutex<LibraryWriter>,
     readers: [Mutex<LibraryStore>; 3],
     cursor: AtomicUsize,
+    folders: Mutex<Option<Arc<FolderTree>>>,
 }
 
 struct LibraryWriter {
@@ -24,6 +27,7 @@ pub(crate) struct LibrarySync {
     request: Option<SyncRequest>,
     pages: usize,
     full_version: Option<u64>,
+    tracks_changed: bool,
 }
 
 #[derive(Serialize)]
@@ -60,6 +64,7 @@ impl LibrarySync {
             }),
             pages: 0,
             full_version: None,
+            tracks_changed: false,
         })
     }
 
@@ -89,6 +94,9 @@ impl LibrarySync {
             ));
         }
         store.apply_sync_page(delta, first)?;
+        self.tracks_changed |= delta.full_reset
+            || !delta.upsert_tracks.is_empty()
+            || !delta.delete_track_ids.is_empty();
         self.pages += 1;
         if !delta.has_more {
             self.request = None;
@@ -163,6 +171,23 @@ enum LibraryCommand {
         query: String,
         limit: usize,
     },
+    FolderTree,
+    FolderDetail {
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        child_sort: String,
+        #[serde(default)]
+        sort: String,
+    },
+    FolderTracks {
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        recursive: bool,
+        #[serde(default)]
+        sort: String,
+    },
 }
 
 impl LibraryMirror {
@@ -179,6 +204,7 @@ impl LibraryMirror {
                 Mutex::new(LibraryStore::open_reader(path)?),
             ],
             cursor: AtomicUsize::new(0),
+            folders: Mutex::new(None),
         })
     }
 
@@ -190,6 +216,19 @@ impl LibraryMirror {
             }
         }
         lock(&self.readers[start])
+    }
+
+    // Readers share one immutable tree. Invalidate only on publication, so
+    // a paginated sync never exposes partially applied rows to the UI.
+    fn folders(&self) -> TfResult<Arc<FolderTree>> {
+        let mut cached = lock(&self.folders)?;
+        if let Some(tree) = cached.as_ref() {
+            return Ok(Arc::clone(tree));
+        }
+        let tracks = self.reader()?.list_tracks()?;
+        let tree = Arc::new(FolderTree::build(tracks));
+        *cached = Some(Arc::clone(&tree));
+        Ok(tree)
     }
 
     pub(crate) fn call(&self, raw: &str) -> TfResult<Box<RawValue>> {
@@ -212,14 +251,14 @@ impl LibraryMirror {
             }
             LibraryCommand::Commit => {
                 let mut writer = lock(&self.writer)?;
-                if !writer
-                    .sync
-                    .as_ref()
-                    .is_some_and(|sync| sync.request().is_none())
-                {
+                let Some(sync) = writer.sync.as_ref().filter(|s| s.request().is_none()) else {
                     return Err(TfError::InvalidArgument("曲库分页尚未完成".to_owned()));
-                }
+                };
+                let changed = sync.tracks_changed;
                 writer.store.finish_sync(true)?;
+                if changed {
+                    *lock(&self.folders)? = None;
+                }
                 writer.sync = None;
                 Ok(to_raw_value(&self.reader()?.stats()?)?)
             }
@@ -239,6 +278,9 @@ impl LibraryMirror {
                     return Err(TfError::InvalidArgument("曲库正在同步".to_owned()));
                 }
                 writer.store.set_favorite(&id, enabled)?;
+                if let Some(tree) = lock(&self.folders)?.as_ref() {
+                    tree.set_favorite(id, enabled);
+                }
                 Ok(to_raw_value(&())?)
             }
             LibraryCommand::Page {
@@ -294,6 +336,32 @@ impl LibraryMirror {
                     .reader()?
                     .search_payloads(&query, limit.clamp(1, 1000))?,
             )?),
+            LibraryCommand::FolderTree => {
+                let tree = self.folders()?;
+                Ok(to_raw_value(&tree.tree_view())?)
+            }
+            LibraryCommand::FolderDetail {
+                id,
+                child_sort,
+                sort,
+            } => {
+                let tree = self.folders()?;
+                let detail = tree
+                    .detail(&id, &child_sort, &sort)
+                    .ok_or_else(|| TfError::InvalidArgument("找不到这个文件夹".to_owned()))?;
+                Ok(to_raw_value(&detail)?)
+            }
+            LibraryCommand::FolderTracks {
+                id,
+                recursive,
+                sort,
+            } => {
+                let tree = self.folders()?;
+                let list = tree
+                    .tracks_in(&id, recursive, &sort)
+                    .ok_or_else(|| TfError::InvalidArgument("找不到这个文件夹".to_owned()))?;
+                Ok(to_raw_value(&list)?)
+            }
         }
     }
 }
@@ -310,6 +378,33 @@ mod tests {
 
     fn call(mirror: &LibraryMirror, command: &str) -> serde_json::Value {
         serde_json::from_str(mirror.call(command).unwrap().get()).unwrap()
+    }
+
+    #[test]
+    fn folder_cache_follows_published_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let mirror = LibraryMirror::open(&dir.path().join("fixture.sqlite3")).unwrap();
+        call(&mirror, r#"{"op":"begin"}"#);
+        call(
+            &mirror,
+            r#"{"op":"apply","page":{"version":1,"full_sync":true,"tracks":[{"id":10,"title":"甲","source_kind":"files","folder_rel":"A/甲.mp3"}]}}"#,
+        );
+        call(&mirror, r#"{"op":"commit"}"#);
+        let tree = mirror.folders().unwrap();
+        assert!(Arc::ptr_eq(&tree, &mirror.folders().unwrap()));
+        call(&mirror, r#"{"op":"set_favorite","id":"10","enabled":true}"#);
+        assert!(Arc::ptr_eq(&tree, &mirror.folders().unwrap()));
+        call(&mirror, r#"{"op":"begin"}"#);
+        call(
+            &mirror,
+            r#"{"op":"apply","page":{"version":1,"tracks":[]}}"#,
+        );
+        call(&mirror, r#"{"op":"commit"}"#);
+        assert!(Arc::ptr_eq(&tree, &mirror.folders().unwrap()));
+        assert_eq!(
+            call(&mirror, r#"{"op":"folder_tracks","recursive":true}"#)[0]["is_favorite"],
+            true
+        );
     }
 
     #[test]

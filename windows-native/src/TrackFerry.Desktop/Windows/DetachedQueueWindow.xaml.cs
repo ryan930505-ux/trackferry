@@ -111,7 +111,7 @@ public sealed partial class DetachedQueueWindow : Window
             RenderQueueList();
         }
 
-        FooterPlayIcon.SetActive(store.IsPlaying);
+        FooterPlayIcon.SetActive(_services.ShowsPlaying);
         FooterTimeText.Text = $"{TrackItem.FormatTime(TimeSpan.FromSeconds(store.DisplayedPositionSeconds))} / {TrackItem.FormatTime(TimeSpan.FromSeconds(store.DurationSeconds))}";
         FooterCountText.Text = $"{store.QueueTotalCount} 首";
 
@@ -261,9 +261,9 @@ public sealed partial class DetachedQueueWindow : Window
     private void OnSelectQueueTabClick(object sender, RoutedEventArgs e) { _showQueue = true; UpdateTabVisual(); }
     private void OnSelectLyricTabClick(object sender, RoutedEventArgs e) { _showQueue = false; UpdateTabVisual(); }
 
-    private async void OnPrevClick(object sender, RoutedEventArgs e) => await _services.PlaybackStore.PreviousAsync();
-    private async void OnPlayPauseClick(object sender, RoutedEventArgs e) => await _services.PlaybackStore.TogglePlayPauseAsync();
-    private async void OnNextClick(object sender, RoutedEventArgs e) => await _services.PlaybackStore.NextAsync();
+    private async void OnPrevClick(object sender, RoutedEventArgs e) => await _services.PreviousTrackAsync();
+    private async void OnPlayPauseClick(object sender, RoutedEventArgs e) => await _services.TogglePlayAsync();
+    private async void OnNextClick(object sender, RoutedEventArgs e) => await _services.NextTrackAsync();
 
     private void OnAlwaysOnTopClick(object sender, RoutedEventArgs e)
     {

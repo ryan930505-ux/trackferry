@@ -41,9 +41,9 @@ Name: "zhcn"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
 [Messages]
 zhcn.SetupWindowTitle=安装 TrackFerry {#AppVersion}
 zhcn.WelcomeLabel1=欢迎上船
-zhcn.WelcomeLabel2=TrackFerry {#AppVersion} · Windows 原生客户端%n%n把家里 NAS 的曲库，渡到这台电脑和小爱音箱上。%n%n这是 Beta 公测版：第一次和大家见面，还要多轮验证和迭代，不保证稳定使用。碰到问题欢迎反馈，我们一起把船修好。
+zhcn.WelcomeLabel2=TrackFerry {#AppVersion} · Windows 原生客户端%n%n把家里 NAS 的曲库，渡到这台电脑和小爱音箱上。%n%n碰到问题欢迎反馈，我们一起把船修好。
 zhcn.WizardSelectDir=放在哪儿
-zhcn.SelectDirDesc=版本 {#AppVersion} · Beta · Windows x64
+zhcn.SelectDirDesc=版本 {#AppVersion} · Windows x64
 zhcn.SelectDirLabel3=默认装在你自己的用户目录，不需要管理员权限。
 zhcn.SelectDirBrowseLabel=想换位置的话，输入路径或者点「浏览」。
 zhcn.InstallingLabel=正在把 TrackFerry 搬上这台电脑，稍等片刻…

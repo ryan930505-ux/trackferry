@@ -12,43 +12,90 @@ public sealed partial class PlaylistDetailPage : Page
 {
     private readonly AppServices _services = AppServices.Instance;
     private PlaylistItem? _playlist;
+    private string _playlistId = "";
+    private int _loadRequest;
+    private IDisposable? _loading;
     private bool _ordered;
+    private ListAboutModel? _about;
     private IReadOnlyList<TrackItem> _tracks = Array.Empty<TrackItem>();
 
     public PlaylistDetailPage()
     {
         InitializeComponent();
-        if (!_services.CanUseHomeControl) PushPlaylistBtn.Visibility = Visibility.Collapsed;
     }
 
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
-        var playlistId = e.Parameter switch
+        _playlist = e.Parameter as PlaylistItem;
+        _playlistId = _playlist?.Id ?? e.Parameter as string ?? "";
+        await LoadPlaylistAsync();
+    }
+
+    protected override void OnNavigatedFrom(NavigationEventArgs e)
+    {
+        ++_loadRequest;
+        _loading?.Dispose();
+        base.OnNavigatedFrom(e);
+    }
+
+    private async void OnRetryPlaylistClick(object sender, RoutedEventArgs e)
+    {
+        if (_services.ActiveRepository is CoreMusicRepository core)
         {
-            PlaylistItem p => p.Id,
-            string s when !string.IsNullOrWhiteSpace(s) => s,
-            _ => "tf-pl-01"
-        };
-        using (_services.MainWindow?.BeginLoading("正在读取歌单…"))
+            core.NotifyPlaylistsChanged();
+            _playlist = null;
+        }
+        await LoadPlaylistAsync();
+    }
+
+    private async Task LoadPlaylistAsync()
+    {
+        var request = ++_loadRequest;
+        var repository = _services.ActiveRepository;
+        bool IsCurrent() => request == _loadRequest && ReferenceEquals(repository, _services.ActiveRepository);
+        PlaylistActions.Visibility = ResumeBanner.Visibility = RetryPlaylistBtn.Visibility = Visibility.Collapsed;
+        PlaylistTitleText.Text = _playlist?.Name ?? "";
+        PlaylistMetaTag.Text = PlaylistDescText.Text = "";
+        PlaylistCoverImage.Source = null;
+        PlayPlaylistText.Text = "播放全部";
+        AboutView.Show(null, _services.ThemeManager.CurrentPalette);
+        _tracks = [];
+        PlaylistTrackTable.BindTracks(_tracks);
+        using (_loading = _services.MainWindow?.BeginLoading("正在读取歌单…"))
         {
-            _playlist = e.Parameter as PlaylistItem ?? await _services.ActiveRepository.GetPlaylistAsync(playlistId);
             try
             {
-                if (_services.ActiveRepository is CoreMusicRepository repository)
+                if (string.IsNullOrWhiteSpace(_playlistId)) throw new InvalidOperationException("缺少歌单编号");
+                var playlist = _playlist ?? await repository.GetPlaylistAsync(_playlistId);
+                if (!IsCurrent()) return;
+                _playlist = playlist ?? throw new InvalidOperationException("找不到这张歌单，或暂时无法读取歌单信息");
+                if (repository is CoreMusicRepository core)
                 {
-                    var detail = await repository.GetPlaylistDetailAsync(playlistId);
+                    var detail = await core.GetPlaylistDetailAsync(_playlistId);
+                    if (!IsCurrent()) return;
                     _tracks = detail.Tracks;
                     _ordered = detail.Ordered;
-                    if (_playlist is not null && detail.Index >= 0)
+                    _about = detail.About;
+                    if (detail.Index >= 0)
                         _playlist = _playlist with { LastPlayedTrackId = _tracks[detail.Index].Id,
                             LastPlayedPosition = detail.Position, LastPlayedIndex = detail.Index };
                 }
-                else _tracks = await _services.ActiveRepository.GetPlaylistTracksAsync(playlistId);
+                else
+                {
+                    var tracks = await repository.GetPlaylistTracksAsync(_playlistId);
+                    if (!IsCurrent()) return;
+                    _tracks = tracks;
+                    _ordered = false;
+                    _about = null;
+                }
             }
-            catch (InvalidOperationException error)
+            catch (Exception error)
             {
-                _services.MainWindow?.ShowToast(error.Message);
+                if (!IsCurrent()) return;
+                PlaylistTitleText.Text = _playlist?.Name ?? "歌单读取失败";
+                PlaylistDescText.Text = error.Message;
+                RetryPlaylistBtn.Visibility = Visibility.Visible;
                 return;
             }
         }
@@ -61,7 +108,12 @@ public sealed partial class PlaylistDetailPage : Page
             PlaylistMetaTag.Text = $"精选歌单 · {_tracks.Count} 首{mgrSuffix}";
             PlaylistTitleText.Text = _playlist.Name;
             PlaylistDescText.Text = _playlist.Description;
+            AboutView.Show(_about, _services.ThemeManager.CurrentPalette);
             PlaylistCoverImage.Source = BrandAssets.PlaylistCover(_playlist.CoverUri);
+            var playable = _tracks.Any(track => track.CanPlay);
+            PlayPlaylistBtn.Visibility = playable ? Visibility.Visible : Visibility.Collapsed;
+            PushPlaylistBtn.Visibility = playable && _services.CanUseHomeControl ? Visibility.Visible : Visibility.Collapsed;
+            PlaylistActions.Visibility = Visibility.Visible;
             // 和网页、安卓一致：有管理权，且是本地歌单或曲库那边允许删的，才给删除
             DeletePlaylistBtn.Visibility = _services.ActiveRepository is CoreMusicRepository && !_playlist.IsReadOnly && _playlist.CanManage
                 && (_playlist.SourceKind == "local" || _playlist.Deletable) ? Visibility.Visible : Visibility.Collapsed;
@@ -70,7 +122,7 @@ public sealed partial class PlaylistDetailPage : Page
             {
                 var idx = _playlist.LastPlayedIndex;
                 var lastTrack = idx >= 0 && idx < _tracks.Count ? _tracks[idx] : _tracks.FirstOrDefault(t => t.Id == _playlist.LastPlayedTrackId);
-                if (lastTrack is not null)
+                if (lastTrack is { CanPlay: true })
                 {
                     var showIndex = idx >= 0 && idx < _tracks.Count ? idx : _tracks.ToList().FindIndex(t => t.Id == lastTrack.Id);
                     ResumeBannerText.Text = $"跨端进度记忆 · 上次听到第 {showIndex + 1} 首《{lastTrack.Title}》({TrackItem.FormatTime(_playlist.LastPlayedPosition)})";
@@ -135,6 +187,12 @@ public sealed partial class PlaylistDetailPage : Page
     {
         var result = await _services.ActiveRepository.DownloadSelectionAsync(_tracks);
         _services.MainWindow?.ShowToast(result);
+    }
+
+    private async void OnExportPlaylistClick(object sender, RoutedEventArgs e)
+    {
+        if (_playlist is null) return;
+        await LibraryPage.ExportPlaylistWithPickerAsync(this, _playlist.Id, _playlist.Name);
     }
 
     private async void OnDeletePlaylistClick(object sender, RoutedEventArgs e)

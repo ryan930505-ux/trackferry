@@ -169,6 +169,62 @@ class NetworkRepositorySyncTest {
     }
 
     @Test
+    fun changingVersionDuringFullSyncKeepsPreviousSnapshot() = runBlocking {
+        server.removeContext("/api/client/v1/library/sync")
+        server.createContext("/api/client/v1/library/sync") { ex ->
+            val second = parseQuery(ex.requestURI.rawQuery.orEmpty())["cursor"] == "1"
+            val page = if (second) """{"version":2,"full_sync":true,"has_more":false,"tracks":[{"id":2,"title":"乙"}]}"""
+                else """{"version":1,"full_sync":true,"has_more":true,"next_cursor":1,"tracks":[{"id":1,"title":"甲"}]}"""
+            respond(ex, 200, page)
+        }
+        val base = "http://127.0.0.1:${server.address.port}"
+        val cfg = ServerConfig(lanUrl = base, deviceToken = validToken, serverId = serverId, isSandboxMode = false)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val api = ClientApiService()
+            val repo = NetworkRepository(filesDir, api, RouteSelector(api), { cfg },
+                { RouteStatus(RouteKind.Lan, base, serverId = serverId) }, scope = scope)
+            assertTrue(repo.syncLibrary().isFailure)
+            assertTrue(repo.library.value.tracks.isEmpty())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun batchWritesPreserveOrderAndReportPartialFailure() = runBlocking {
+        val base = "http://127.0.0.1:${server.address.port}"
+        val cfg = ServerConfig(lanUrl = base, deviceToken = validToken, serverId = serverId, isSandboxMode = false)
+        val api = ClientApiService()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val repo = NetworkRepository(filesDir = filesDir, apiService = api, routeSelector = RouteSelector(api),
+            serverConfigProvider = { cfg }, routeStatusProvider = { RouteStatus(kind = RouteKind.Lan, activeUrl = base, serverId = serverId) }, scope = scope)
+        val sent = AtomicReference("")
+        server.createContext("/api/lists/playlist-writes/batch") { ex ->
+            sent.set(ex.requestBody.bufferedReader().readText())
+            respond(ex, 200, """{"targets":[{"id":"local:1","name":"测试歌单","status":"failed","message":"新增 1 首，1 首未加入"}]}""")
+        }
+        val lengths = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        server.createContext("/api/acquire/tasks") { ex ->
+            val songs = org.json.JSONObject(ex.requestBody.bufferedReader().readText()).getJSONArray("songs")
+            lengths.add(songs.length())
+            if (lengths.size > 1) respond(ex, 409, """{"message":"本地模拟中断"}""")
+            else respond(ex, 202, """{"tasks":[${List(songs.length()) { """{"status":"queued"}""" }.joinToString(",")}]}""")
+        }
+        try {
+            repo.awaitMirror()
+            val sample = SandboxRepository().library.value.tracks.first()
+            val added = repo.addTracksToPlaylists(listOf("local:1"), listOf("3", "2", "3").map { sample.copy(id = it) })
+            val songs = org.json.JSONObject(sent.get()).getJSONArray("songs")
+            assertEquals(listOf(3L, 2L), List(songs.length()) { songs.getJSONObject(it).getLong("track_id") })
+            assertTrue(added.exceptionOrNull()?.message?.contains("新增 1 首，1 首未加入") == true)
+            val result = repo.acquireTracks(List(51) { sample.copy(id = "demo:$it", sourceKey = "demo") })
+            assertEquals(listOf(50, 1), lengths.toList())
+            assertTrue(result.exceptionOrNull()?.message?.contains("已确认 50 首") == true)
+        } finally { scope.cancel() }
+    }
+
+    @Test
     fun syncsWritesAndReloads35000TracksWithinBudget() = runBlocking {
         val baseUrl = "http://127.0.0.1:${server.address.port}"
         val cfg = ServerConfig(
@@ -200,21 +256,50 @@ class NetworkRepositorySyncTest {
 
             assertTrue("同步应成功，实际失败：${syncRes.exceptionOrNull()}", syncRes.isSuccess)
             assertEquals(totalTracks, syncRes.getOrThrow())
-            val snap1 = repo1.library.value
-            assertEquals(totalTracks, snap1.tracks.size)
-            assertEquals(totalAlbums, snap1.albums.size)
-            assertEquals(totalArtists, snap1.artists.size)
-            assertEquals(totalTracks / totalAlbums, snap1.albums.first().trackIds.size)
-            assertTrue("35,000 首全量同步+写镜像耗时 ${syncElapsedMs}ms 超过 20,000ms 上限", syncElapsedMs < 20_000L)
+            // JNI 镜像只向首页发布预览，完整曲库通过游标分页。逐页验证全部编号、目录和冷启动。
+            val sqlite = com.trackferry.nativeapp.core.TfCoreBridge.isNativeAvailable
+            fun verifyMirror(repo: NetworkRepository) {
+                val snapshot = repo.library.value
+                assertEquals(totalTracks, snapshot.trackCount)
+                assertEquals(totalAlbums, snapshot.albumCount)
+                assertEquals(totalArtists, snapshot.artistCount)
+                val seen = mutableSetOf<String>()
+                var after: org.json.JSONObject? = null
+                do {
+                    val page = requireNotNull(repo.trackPage(after, 500))
+                    assertTrue(!page.reset && page.rows.isNotEmpty())
+                    page.rows.forEach { track ->
+                        assertTrue(seen.add(track.id))
+                        assertEquals("虚构曲目${track.id}", track.title)
+                    }
+                    after = page.next
+                } while (after != null)
+                assertEquals((1..totalTracks).map { it.toString() }.toSet(), seen)
+                val album = snapshot.albums.first()
+                assertEquals(totalTracks / totalAlbums, repo.tracksForAlbum(album.id)?.size)
+            }
+            if (sqlite) {
+                verifyMirror(repo1)
+                assertTrue(File(filesDir, "tf_library.sqlite3").length() > 0)
+                assertTrue(File(filesDir, "library_state.json").length() > 0)
+            } else {
+                val snap1 = repo1.library.value
+                assertEquals(totalTracks, snap1.tracks.size)
+                assertEquals(totalAlbums, snap1.albums.size)
+                assertEquals(totalArtists, snap1.artists.size)
+                assertEquals(totalTracks / totalAlbums, snap1.albums.first().trackIds.size)
 
-            val mirrorFile = File(filesDir, "library_mirror.json")
-            assertTrue("镜像文件必须已落盘", mirrorFile.isFile && mirrorFile.length() > 0L)
-            val lineCount = mirrorFile.bufferedReader().use { reader ->
-                var n = 0
-                while (reader.readLine() != null) n++
-                n
+                val mirrorFile = File(filesDir, "library_mirror.json")
+                assertTrue("镜像文件必须已落盘", mirrorFile.isFile && mirrorFile.length() > 0L)
+                val lineCount = mirrorFile.bufferedReader().use { reader ->
+                    var n = 0
+                    while (reader.readLine() != null) n++
+                    n
             }
             assertEquals("第一行元信息 + 35,000 行曲目", totalTracks + 1, lineCount)
+
+            }
+            assertTrue("35,000 首全量同步+写镜像耗时 ${syncElapsedMs}ms 超过 20,000ms 上限", syncElapsedMs < 20_000L)
 
             // 2. 模拟冷启动：新建仓库从磁盘镜像重新读出全部 35,000 首
             val reloadStartNs = System.nanoTime()
@@ -229,22 +314,26 @@ class NetworkRepositorySyncTest {
             repo2.awaitMirror()
             val reloadElapsedMs = (System.nanoTime() - reloadStartNs) / 1_000_000L
 
-            val snap2 = repo2.library.value
-            assertEquals(totalTracks, snap2.tracks.size)
-            assertEquals(totalAlbums, snap2.albums.size)
-            assertEquals(totalArtists, snap2.artists.size)
-            assertEquals(totalTracks / totalAlbums, snap2.albums.first().trackIds.size)
-            assertEquals("虚构曲目1", snap2.tracks.first().title)
-            assertEquals("虚构曲目$totalTracks", snap2.tracks.last().title)
+            if (sqlite) verifyMirror(repo2) else {
+                val snap2 = repo2.library.value
+                assertEquals(totalTracks, snap2.tracks.size)
+                assertEquals(totalAlbums, snap2.albums.size)
+                assertEquals(totalArtists, snap2.artists.size)
+                assertEquals(totalTracks / totalAlbums, snap2.albums.first().trackIds.size)
+                assertEquals("虚构曲目1", snap2.tracks.first().title)
+                assertEquals("虚构曲目$totalTracks", snap2.tracks.last().title)
+            }
             assertTrue("35,000 首镜像重读耗时 ${reloadElapsedMs}ms 超过 10,000ms 上限", reloadElapsedMs < 10_000L)
 
             // 3. 重启后增量同步：应携带 catalog_tag，服务端不重发 albums/artists 时本地保持完整
             val incRes = repo2.syncLibrary()
             assertTrue(incRes.isSuccess)
             assertEquals(catalogTagValue, lastIncrementalCatalogParam.get())
-            assertEquals(totalTracks, repo2.library.value.tracks.size)
-            assertEquals(totalAlbums, repo2.library.value.albums.size)
-            assertEquals(totalArtists, repo2.library.value.artists.size)
+            if (sqlite) verifyMirror(repo2) else {
+                assertEquals(totalTracks, repo2.library.value.tracks.size)
+                assertEquals(totalAlbums, repo2.library.value.albums.size)
+                assertEquals(totalArtists, repo2.library.value.artists.size)
+            }
         } finally {
             scope1.cancel()
             scope2.cancel()

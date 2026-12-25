@@ -14,6 +14,8 @@ object DiagNetInterceptor : Interceptor {
         val resp = try {
             chain.proceed(req)
         } catch (e: IOException) {
+            // 列表滑过、换歌时主动取消的请求不算失败
+            if (chain.call().isCanceled()) throw e
             DiagLog.w("网络", "$what 失败：${e.javaClass.simpleName} ${e.message.orEmpty()}")
             throw e
         }

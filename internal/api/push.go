@@ -23,7 +23,7 @@ import (
 
 // Settings of the endpoint that plays audio addresses for other programs.
 const (
-	pushConfigKey = "push.config"
+	pushConfigKey = store.SettingPushConfig
 	pushTokenKey  = "push.token_hash"
 
 	pushOwner    = int64(-1)       // nobody's account

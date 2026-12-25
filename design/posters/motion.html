@@ -1,0 +1,24 @@
+<!doctype html><meta charset="utf-8">
+<main data-size="1200x780" data-light=".54" data-horizon=".82">
+  <div class="tablet" style="width:1120px;left:40px;top:34px;container-type:inline-size;-webkit-box-reflect:below 3px linear-gradient(transparent 90%,#0005)">
+    <div class="shell" style="--radius:32px;--rim:16px">
+      <div class="screen"><canvas width="1200" height="750"></canvas></div>
+    </div>
+  </div>
+</main>
+<script>
+async function start(data) {
+  const decoder=new ImageDecoder({type:'image/webp',data:Uint8Array.from(atob(data),c=>c.charCodeAt(0))})
+  await decoder.tracks.ready
+  const canvas=document.querySelector('.screen canvas')
+  window.paint=async (key,frameIndex)=>{
+    const {image}=await decoder.decode({frameIndex})
+    const ms=image.duration/1000
+    canvas.getContext('2d').drawImage(image,0,0,canvas.width,canvas.height)
+    image.close()
+    mask(canvas,key)
+    return ms
+  }
+  return decoder.tracks.selectedTrack.frameCount
+}
+</script>

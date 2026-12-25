@@ -2,6 +2,7 @@ package library
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,10 +18,11 @@ import (
 //   - a server can be on only while an account is linked; linking turns it on;
 //   - the folder can be on only where a music folder was really handed in (see FolderAllowed).
 const (
-	SettingOrder    = "library.order"  // the sources on, the first preferred, by comma; "none": none
-	SettingServer   = "library.server" // before several could be on: the kind of the one on, or "off"
-	SettingFeiniuOn = "library.feiniu" // before servers were many: 飞牛音乐's own switch
-	SettingFolderOn = "library.folder"
+	SettingOrder     = "library.order"  // the sources on, the first preferred, by comma; "none": none
+	SettingServer    = "library.server" // before several could be on: the kind of the one on, or "off"
+	SettingFeiniuOn  = "library.feiniu" // before servers were many: 飞牛音乐's own switch
+	SettingFolderOn  = "library.folder"
+	SettingFolderDir = "library.folder_dir" // 飞牛应用包等环境下在应用设置中指定的音乐文件夹路径
 )
 
 // SourceFiles stands for the music folder in the order of the sources.
@@ -48,9 +50,10 @@ type ServerState struct {
 
 // Why the folder may not be switched on.
 const (
-	FolderPackaged  = "packaged"   // the 飞牛 app package: it has no folder to mount
-	FolderNotDocker = "not_docker" // not the Docker image: there is no compose to mount a folder with
-	FolderMissing   = "missing"    // Docker, but nothing mounted at the music directory
+	FolderPackaged     = "packaged"     // 兼容旧常量：无可用目录时的打包标识
+	FolderUnconfigured = "unconfigured" // 飞牛应用包尚未配置音乐文件夹路径
+	FolderNotDocker    = "not_docker"   // not the Docker image: there is no compose to mount a folder with
+	FolderMissing      = "missing"      // 目录不存在，或 Docker 未挂入 /music
 )
 
 // Sources reads the switches. Never set, they follow the old ones: one server, else the folder.
@@ -166,11 +169,13 @@ func (l *Library) SetFolder(ctx context.Context, on bool) error {
 		s := l.Sources(ctx)
 		switch {
 		case s.FolderWhy == FolderPackaged:
-			return ErrSourceRule("飞牛应用包装的没有音乐文件夹，曲库请用飞牛音乐或其他音乐服务器。")
+			return ErrSourceRule("飞牛应用包还没有可用的音乐文件夹，请先在下方填写目录路径并在飞牛「应用设置 → 授权目录」授权只读权限。")
+		case s.FolderWhy == FolderUnconfigured:
+			return ErrSourceRule("还没有设置音乐文件夹路径，请先在下方填写路径并完成飞牛「应用设置 → 授权目录」只读授权。")
 		case s.FolderWhy == FolderNotDocker:
-			return ErrSourceRule("音乐文件夹只在 Docker 部署里能用。")
+			return ErrSourceRule("音乐文件夹只在 Docker 部署或飞牛应用包里能用。")
 		case !s.FolderAllowed:
-			return ErrSourceRule("还没有把音乐文件夹挂进来，先在 compose.yaml 里挂上再打开。")
+			return ErrSourceRule("音乐文件夹不存在或尚未挂载，请检查路径后再打开。")
 		}
 	}
 	return l.toggle(ctx, SourceFiles, on)
@@ -196,21 +201,68 @@ func (l *Library) Linked(ctx context.Context, kind string) error {
 	return l.SetServer(ctx, kind, true)
 }
 
-// FolderCheck is the usual FolderBlock. The folder may be switched on only in the Docker
-// image, and only when compose really mounts something at the music directory (the image
-// ships /music empty, and that empty directory must not pass for a folder the user mounted).
-// The 飞牛 app package never has one; neither has a bare binary.
+// ValidateFolderDir 校验管理员在设置中填写的音乐文件夹路径，防止误扫系统目录。
+func ValidateFolderDir(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	if !strings.HasPrefix(s, "/") {
+		return "", ErrSourceRule("请填写以 / 开头的完整绝对路径，例如 /vol1/1000/Music")
+	}
+	clean := filepath.Clean(s)
+	blockedExact := []string{"/", "/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc", "/root", "/run", "/sbin", "/sys", "/tmp", "/usr", "/var"}
+	if slices.Contains(blockedExact, clean) {
+		return "", ErrSourceRule("不能把系统目录设为音乐文件夹，请填写存放音乐的具体子目录。")
+	}
+	for _, prefix := range []string{"/proc/", "/sys/", "/dev/"} {
+		if strings.HasPrefix(clean, prefix) {
+			return "", ErrSourceRule("不能把系统虚拟目录设为音乐文件夹。")
+		}
+	}
+	return clean, nil
+}
+
+// FolderCheck is the usual FolderBlock.
+// Docker 镜像检查 /music 是否真实挂载；飞牛应用包检查是否已配置有效音乐目录（配置且存在即放行）。
 func FolderCheck(dir string, packaged bool) func() string {
+	return FolderCheckFunc(func() string { return dir }, packaged)
+}
+
+// FolderCheckFunc 动态读取当前音乐文件夹路径进行可用性判断。
+func FolderCheckFunc(dir func() string, packaged bool) func() string {
 	return func() string {
+		d := ""
+		if dir != nil {
+			d = strings.TrimSpace(dir())
+		}
+		if packaged {
+			if d == "" {
+				return FolderUnconfigured
+			}
+			fi, err := os.Stat(d)
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					if d == "/music" {
+						return FolderUnconfigured
+					}
+					return FolderMissing
+				}
+				// 权限不足等情况说明路径存在，允许界面提示用户去飞牛「授权目录」放行读取权限。
+				return ""
+			}
+			if !fi.IsDir() {
+				return FolderMissing
+			}
+			return ""
+		}
 		switch {
-		case packaged:
-			return FolderPackaged
 		case !InDocker():
 			return FolderNotDocker
-		case dir == "":
+		case d == "":
 			return FolderMissing
 		}
-		if _, err := os.Stat(dir); err != nil || !Mounted(dir) {
+		if _, err := os.Stat(d); err != nil || !Mounted(d) {
 			return FolderMissing
 		}
 		return ""
@@ -239,6 +291,7 @@ func Mounted(path string) bool {
 }
 
 // mountedIn reads mountinfo text: the fifth field of each line is the mount point.
+// 同时兼容：挂载点正好是 path、挂载点在 path 之下（多目录挂载），以及 path 位于非根挂载卷之内（如 CD2 网盘子目录）。
 func mountedIn(mountinfo, path string) bool {
 	want, err := filepath.Abs(path)
 	if err != nil {
@@ -246,8 +299,11 @@ func mountedIn(mountinfo, path string) bool {
 	}
 	want = filepath.Clean(want)
 	for _, line := range strings.Split(mountinfo, "\n") {
-		if f := strings.Fields(line); len(f) >= 5 && (f[4] == want || strings.HasPrefix(f[4], want+"/")) {
-			return true
+		if f := strings.Fields(line); len(f) >= 5 {
+			mp := filepath.Clean(f[4])
+			if mp == want || strings.HasPrefix(mp, want+"/") || (mp != "/" && strings.HasPrefix(want, mp+"/")) {
+				return true
+			}
 		}
 	}
 	return false

@@ -1,0 +1,35 @@
+<!doctype html><meta charset="utf-8">
+<style>
+#deck{width:59%;left:37%;top:10%;transform:perspective(4100px) rotateY(-15deg) rotateZ(-5deg)}
+#covers{display:grid;grid-template-columns:repeat(9,10.8vw);gap:.68vw;left:7%;top:40%;transform:perspective(3300px) rotateY(-18deg) rotateZ(-7deg)}
+#covers canvas{width:10.8vw;border-radius:.5vw;box-shadow:.25vw .55vw 1.3vw #000d}
+#shade{inset:0;background:linear-gradient(90deg,#020304 7%,#06090aef 25%,transparent 49%)}
+</style>
+<main data-size="2400x1100" data-base="#030406" data-sky="#212223" data-tint="#835e46">
+  <tf-device id="deck" class="tablet" data-shot="d-library"></tf-device>
+  <section id="covers"></section><div id="shade"></div>
+  <header><h1>几家曲库，<br><em>合成一座。</em></h1><p>作者家里的曲库<br><strong style="font-size:3.7vw;letter-spacing:-.03em">34,023</strong> 首</p></header>
+</main>
+<script>
+// 取曲库页三排封面的中心，转正再排版。坐标按 1280 像素宽的预览计算。
+async function layout(shots,missing) {
+  const sheet = shots['d-library'] && img(shots['d-library'])
+  if(sheet) await sheet.decode()
+  else missing.add('d-library')
+  for(let i=0;i<36;i++) {
+    const tile=document.createElement('canvas'), g=tile.getContext('2d')
+    tile.width=tile.height=256
+    covers.append(tile)
+    if(!sheet) {
+      g.fillStyle='hsl('+(i*51%360)+' 33% 36%)';g.fillRect(0,0,256,256)
+      g.fillStyle='#fff'; g.font='130px sans-serif'; g.fillText('♪',82,176)
+      continue
+    }
+    const n=((i-3*Math.floor(i/9))*7)%19, row=Math.floor((n+1)/7)
+    const x=[124,166,136][row]+(n-[0,6,13][row])*173
+    const y=[394,567,730][row]-x*.035
+    g.translate(128,128); g.scale(1.74,1.74); g.rotate(.035)
+    g.drawImage(sheet,-x,-y,1280,sheet.height*1280/sheet.width)
+  }
+}
+</script>

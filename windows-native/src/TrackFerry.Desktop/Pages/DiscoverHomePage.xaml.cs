@@ -46,12 +46,15 @@ public sealed partial class DiscoverHomePage : Page
         Loaded += async (_, _) =>
         {
             _services.Recent.Changed += OnHistoryChanged;
+            _services.MvTracks.Changed -= MarkMvs;
+            _services.MvTracks.Changed += MarkMvs;
             _ui.AnimationsEnabledChanged += OnMotionPreferenceChanged;
             await LoadAsync();
         };
         Unloaded += (_, _) =>
         {
             _services.Recent.Changed -= OnHistoryChanged;
+            _services.MvTracks.Changed -= MarkMvs;
             _picksRequest++;
             _picksPending = false;
             _pickHearts.Clear();
@@ -61,6 +64,13 @@ public sealed partial class DiscoverHomePage : Page
             _services.ThemeManager.ThemeChanged -= OnThemeChanged;
             _services.CoreRepository.LibraryChanged -= OnLibraryChanged;
         };
+    }
+
+    private void MarkMvs()
+    {
+        MvMark.SyncIn(QuickPickLeftCol, _services.MvTracks);
+        MvMark.SyncIn(QuickPickRightCol, _services.MvTracks);
+        MvMark.SyncIn(HomeDevicesStack, _services.MvTracks);
     }
 
     private void OnMotionPreferenceChanged(global::Windows.UI.ViewManagement.UISettings sender, object args)
@@ -352,12 +362,15 @@ public sealed partial class DiscoverHomePage : Page
             row.Children.Add(new Image { Width = 40, Height = 40, Source = BrandAssets.CoverFor(track.CoverUri, track.Title) });
             var label = new StackPanel { Spacing = 2 };
             label.Children.Add(new TextBlock { Text = track.Title, Foreground = B(palette.Ink), TextTrimming = TextTrimming.CharacterEllipsis });
-            label.Children.Add(new TextBlock { Text = track.ArtistName, Foreground = B(palette.Ink2), FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis });
+            label.Children.Add(MvMark.SubLine(track,
+                new TextBlock { Text = track.ArtistName, Foreground = B(palette.Ink2), FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center },
+                palette, _services));
             Grid.SetColumn(label, 1);
             row.Children.Add(label);
             var button = new Button { Style = (Style)Resources["GhostButton"], Content = row, MinHeight = 58,
                 HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
             button.Click += async (_, _) => { if (_services.IsLocalPlayer) await store.PlayUpcomingAsync(entry); };
+            MvMark.AttachContextMenu(button, track, _services);
             HomeDevicesStack.Children.Add(button);
         }
         if (HomeDevicesStack.Children.Count != 0) return;
@@ -422,8 +435,10 @@ public sealed partial class DiscoverHomePage : Page
             label.Children.Add(new TextBlock { Text = entry.Title, Foreground = B(current == entry.Id ? palette.Stone : palette.Ink),
                 TextTrimming = TextTrimming.CharacterEllipsis, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
             if (current == entry.Id) current = null;
-            label.Children.Add(new TextBlock { Text = string.Join(" · ", new[] { entry.Artist, entry.Album }.Where(value => !string.IsNullOrWhiteSpace(value))),
-                FontSize = 12, Foreground = B(palette.Ink2), TextTrimming = TextTrimming.CharacterEllipsis });
+            label.Children.Add(MvMark.SubLine(song,
+                new TextBlock { Text = string.Join(" · ", new[] { entry.Artist, entry.Album }.Where(value => !string.IsNullOrWhiteSpace(value))),
+                    FontSize = 12, Foreground = B(palette.Ink2), TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center },
+                palette, _services));
             Grid.SetColumn(label, 1);
             row.Children.Add(label);
             var clock = new TextBlock { Text = time.ToString("HH:mm"), Foreground = B(palette.Ink2), FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
@@ -437,6 +452,7 @@ public sealed partial class DiscoverHomePage : Page
                 try { await _services.PlaybackStore.PlayQueueAsync([song]); }
                 catch (Exception) { _services.MainWindow?.ShowToast("暂时无法播放这首歌"); }
             };
+            MvMark.AttachContextMenu(button, song, _services);
             HomeDevicesStack.Children.Add(button);
         }
     }
@@ -449,7 +465,7 @@ public sealed partial class DiscoverHomePage : Page
             return;
         }
         var p = _services.ThemeManager.CurrentPalette;
-        var speakers = await _services.ApiClient.GetSpeakersAsync();
+        var speakers = (await _services.ApiClient.GetSpeakersAsync()).Where(s => s.InAccount).ToList();
         if (!_services.CanUseHomeControl || !IsLoaded) return;
         var targets = await _services.ActiveRepository.GetOutputTargetsAsync();
         if (!_services.CanUseHomeControl || !IsLoaded) return;
@@ -727,10 +743,9 @@ public sealed partial class DiscoverHomePage : Page
                 TextTrimming = TextTrimming.CharacterEllipsis,
             });
             var byline = Byline(t.ArtistName, t.AlbumTitle);
-            if (byline.Length > 0)
-            {
-                info.Children.Add(new TextBlock { Text = byline, FontSize = 12, Foreground = B(p.Ink3), TextTrimming = TextTrimming.CharacterEllipsis });
-            }
+            info.Children.Add(MvMark.SubLine(t,
+                byline.Length > 0 ? new TextBlock { Text = byline, FontSize = 12, Foreground = B(p.Ink3), TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center } : null,
+                p, _services));
             Grid.SetColumn(info, 2);
             grid.Children.Add(info);
 
@@ -798,13 +813,10 @@ public sealed partial class DiscoverHomePage : Page
             };
             row.Tapped += async (_, args) =>
             {
-                for (var node = args.OriginalSource as DependencyObject; node is not null && node != row;
-                     node = VisualTreeHelper.GetParent(node))
-                {
-                    if (node is Button) return;
-                }
+                if (MvMark.FromButton(args.OriginalSource, row)) return;
                 await _services.PlaybackStore.PlayQueueAsync(_quickPicks, idx);
             };
+            MvMark.AttachContextMenu(row, t, _services);
 
             if (i < 3) QuickPickLeftCol.Children.Add(row);
             else QuickPickRightCol.Children.Add(row);

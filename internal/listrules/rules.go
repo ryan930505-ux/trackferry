@@ -10,7 +10,7 @@ const (
 	Follow = 500
 	// PushMost：把不在曲库里的一串在线歌推到音箱或电视时，从选中那首起最多带多少首
 	PushMost = 200
-	// MaxQueue：一个播放列表最多多少首
+	// MaxQueue：把整份列表发给设备自己放时最多多少首；网页本机、音箱和投屏的列表留在服务端，不受它限制
 	MaxQueue = 20000
 )
 
@@ -19,22 +19,34 @@ var WrapModes = []string{"loop"}
 
 // Upcoming 是「接下来」按顺序列出的位置：count 首、正放第 pos 首、播放模式 mode。
 func Upcoming(count, pos int, mode string) []int {
-	out := []int{}
+	out, _ := UpcomingPage(count, pos, mode, 0, max(count, 0))
+	return out
+}
+
+// UpcomingPage 是「接下来」从第 from 个起的 limit 个位置和总数，不展开整份。
+func UpcomingPage(count, pos int, mode string, from, limit int) (out []int, total int) {
+	out = []int{}
 	if count <= 0 || pos >= count {
-		return out
+		return out, 0
 	}
-	for i := max(pos+1, 0); i < count; i++ {
-		out = append(out, i)
-	}
+	next := max(pos+1, 0)
+	after := count - next
+	total = after
 	for _, m := range WrapModes {
 		if m == mode {
-			for i := 0; i < pos; i++ {
-				out = append(out, i)
-			}
+			total += max(pos, 0)
 			break
 		}
 	}
-	return out
+	from = min(max(from, 0), total)
+	for i := from; i < from+min(limit, total-from); i++ {
+		if i < after {
+			out = append(out, next+i)
+		} else {
+			out = append(out, i-after)
+		}
+	}
+	return out, total
 }
 
 // Case 是各端共用的一条核对用例。

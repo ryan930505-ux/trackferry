@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"trackferry/internal/aimode"
 	"trackferry/internal/alarm"
 	"trackferry/internal/config"
 	"trackferry/internal/logx"
@@ -263,4 +264,39 @@ func TestLogsStreamThroughMiddleware(t *testing.T) {
 		}
 	}
 	t.Fatalf("没有收到日志：%v", sc.Err())
+}
+
+func TestDiagnosticsTellsHowAIIsSetUpWithoutSecrets(t *testing.T) {
+	srv, h, _ := newOpsTestServer(t)
+	ai, err := aimode.New(filepath.Join(t.TempDir(), "ai.json"), nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := ai.View().Config
+	cfg.Enabled, cfg.Phrase = true, "芝麻开门吧"
+	cfg.Chat = aimode.Provider{Kind: "chat", URL: "http://model.local/v1", Model: "m", Key: "sk-secret"}
+	cfg.Devices = []aimode.DevicePrefs{{ID: "d1"}}
+	if err := ai.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	srv.AI = ai
+	body := doAuthReq(h, http.MethodGet, "/api/diagnostics", nil).Body.String()
+	var got struct {
+		Devices []struct{ Ref string }
+		AI      struct {
+			Enabled bool
+			Devices []string
+		}
+	}
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.AI.Enabled || len(got.AI.Devices) != 1 || len(got.Devices) != 1 || got.AI.Devices[0] != got.Devices[0].Ref {
+		t.Fatalf("%+v", got)
+	}
+	for _, leak := range []string{"sk-secret", "model.local", "芝麻"} {
+		if strings.Contains(body, leak) {
+			t.Fatal("leaked", leak)
+		}
+	}
 }

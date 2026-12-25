@@ -77,3 +77,34 @@ func TestAnswersCached(t *testing.T) {
 		t.Fatalf("star should forget starred: %d", n)
 	}
 }
+
+func TestLostPlaylistReplyForcesFreshMembership(t *testing.T) {
+	var applied atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/rest/getPlaylist.view":
+			entry := "[]"
+			if applied.Load() {
+				entry = `[{"id":"fixture-song"}]`
+			}
+			fmt.Fprintf(w, `{"subsonic-response":{"status":"ok","playlist":{"id":"demo","entry":%s}}}`, entry)
+		case "/rest/updatePlaylist.view":
+			applied.Store(true)
+			http.Error(w, "lost reply", http.StatusBadGateway)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	u, _ := Base(server.URL)
+	client := NewClient(u, "demo", "mock", server.Client())
+	if first, err := client.Playlist(t.Context(), "demo"); err != nil || len(first.Entry) != 0 {
+		t.Fatal(first, err)
+	}
+	if _, err := client.AddToPlaylist(t.Context(), "demo", []string{"fixture-song"}); err == nil {
+		t.Fatal("expected error")
+	}
+	if next, err := client.Playlist(t.Context(), "demo"); err != nil || len(next.Entry) != 1 {
+		t.Fatal(next, err)
+	}
+}

@@ -8,7 +8,7 @@ import org.junit.Assert.assertSame
 import org.junit.Test
 
 /**
- * 性能防倒退测试（performance-plan 第 7 步）：
+ * 性能防倒退测试：
  * 验证播放推进期间，低频 PlaybackSnapshot 零变动（杜绝 MainApp 根树高频重组），
  * 且 PlaybackClock 锚点插值随时间平滑线性递增。
  */

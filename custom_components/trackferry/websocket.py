@@ -32,6 +32,7 @@ def say_entity(hass: HomeAssistant, speaker_id: str) -> str | None:
 @callback
 def async_register(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_speakers)
+    websocket_api.async_register_command(hass, ws_brand)
     websocket_api.async_register_command(hass, ws_lyrics)
     websocket_api.async_register_command(hass, ws_set_play_mode)
 
@@ -46,6 +47,23 @@ def ws_speakers(hass: HomeAssistant, connection: websocket_api.ActiveConnection,
          "modes": "mode" in (speaker.get("controls") or [])}
         for hub, speaker_id, speaker, player, wake in speakers(hass) if check(player, POLICY_READ)
     ])
+
+
+@websocket_api.websocket_command({vol.Required("type"): "trackferry/brand", vol.Required("entity_id"): str})
+@websocket_api.async_response
+async def ws_brand(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    if not connection.user.permissions.check_entity(msg["entity_id"], POLICY_READ):
+        connection.send_error(msg["id"], websocket_api.ERR_UNAUTHORIZED, "Not allowed")
+        return
+    for hub, _, _, player, _ in speakers(hass):
+        if player == msg["entity_id"]:
+            try:
+                brand = await hub.client.brand()
+            except TrackFerryError:
+                brand = {"preset": "koi"}
+            connection.send_result(msg["id"], brand)
+            return
+    connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "Unknown speaker")
 
 
 @websocket_api.websocket_command({vol.Required("type"): "trackferry/lyrics", vol.Required("entity_id"): str})

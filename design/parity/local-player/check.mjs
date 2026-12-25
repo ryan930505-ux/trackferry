@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
+import { inPairs, launchBrowser } from '../../../web/tests/browser.mjs';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(dir, '../../..');
-const { chromium } = createRequire(path.join(root, 'web/package.json'))('playwright');
 const load = async (name) => JSON.parse(await readFile(path.join(dir, name), 'utf8'));
 const target = await load('targets.json');
 const cases = await load('cases.json');
@@ -19,7 +18,7 @@ const headers = { 'X-Requested-With': 'trackferry', 'X-TrackFerry-Experience': '
 const password = 'listen-' + Math.random().toString(36).slice(2);
 const failures = [];
 const spec = { viewport: target.viewport, elements: {} };
-const browser = await chromium.launch();
+const browser = await launchBrowser();
 const session = async (context) => (await context.request.get(base + '/api/session', { headers })).json();
 
 async function newSession(preset = 'night', local = true) {
@@ -88,8 +87,8 @@ async function newSession(preset = 'night', local = true) {
 
 async function compare(page, image, name) {
   const file = path.join(dir, 'reference', name + '.png');
-  if (write) return writeFile(file, image);
-  const reference = await readFile(file);
+  const reference = await readFile(file).catch(() => null);
+  if (!reference && write) return writeFile(file, image);
   const ratio = await page.evaluate(async (images) => {
     const [first, second] = await Promise.all(images.map(async (base64) => {
       const image = new Image();
@@ -107,12 +106,13 @@ async function compare(page, image, name) {
     }
     return count * 4 / first.length;
   }, [image.toString('base64'), reference.toString('base64')]);
+  if (ratio > target.tolerance && write) { console.log(`  ${name} 变了 ${(ratio * 100).toFixed(2)}%，已更新`); return writeFile(file, image); }
   if (ratio > target.tolerance) failures.push(`${name} ${(ratio * 100).toFixed(2)}%`);
 }
 
 async function screens() {
   await mkdir(path.join(dir, 'reference'), { recursive: true });
-  for (const preset of Object.keys(cases.themes)) {
+  await inPairs(Object.keys(cases.themes), async (preset) => {
     const context = await newSession(preset);
     for (const [name, config] of Object.entries(target.pages)) {
       if (name !== 'home' && !['night', 'mist'].includes(preset)) continue;
@@ -136,7 +136,7 @@ async function screens() {
       await page.close();
     }
     await context.close();
-  }
+  });
   if (write) await writeFile(path.join(dir, 'spec.json'), JSON.stringify(spec, null, 2) + '\n');
   else assert.deepEqual(spec, await load('spec.json'));
 }
@@ -267,14 +267,15 @@ async function interactions() {
   const full = await newSession('mist', false);
   const control = await full.newPage();
   await control.goto(base + '/#/account');
-  await control.getByRole('button', { name: '展开家庭成员' }).click();
+  await control.getByRole('button', { name: '展开账号与成员' }).click();
+  await control.getByRole('tab', { name: '家庭成员' }).click();
   await control.locator('#set-family .fam-summary').filter({ hasText: '成员播放权限' }).click();
   await control.getByText('添加成员', { exact: true }).waitFor();
   await control.getByRole('button', { name: '关闭', exact: true }).first().click();
   const mode = control.locator('#set-experience');
   for (const width of [320, 375, 412, 1280]) {
     await control.setViewportSize({ width, height: 850 });
-    assert.ok(await mode.evaluate((row) => row.offsetHeight <= 56 && row.scrollWidth <= row.clientWidth), `模式入口过高 ${width}`);
+    assert.ok(await mode.evaluate((row) => row.offsetHeight <= 64 && row.scrollWidth <= row.clientWidth), `模式入口过高 ${width}`);
     if (width === 375) await preview('mode', mode.locator('..'));
   }
   await mode.click();
@@ -291,7 +292,7 @@ try {
   assert.ok(!await fetch(base).catch(() => null), '演示端口已被占用');
   child = spawn('go', ['run', './cmd/demo', 'preview'], {
     cwd: root, detached: true, stdio: ['ignore','ignore','inherit'],
-    env: { ...process.env, TRACKFERRY_PREVIEW_OFFLINE:'1', TRACKFERRY_PREVIEW_PASSWORD:password, TRACKFERRY_PREVIEW_PORT:port },
+    env: { ...process.env, TRACKFERRY_PREVIEW_OFFLINE:'1', TRACKFERRY_PREVIEW_NO_MV:'1', TRACKFERRY_PREVIEW_PASSWORD:password, TRACKFERRY_PREVIEW_PORT:port },
   });
   for (let count = 0; ; count++) {
     if (await fetch(base + '/api/session').then((response) => response.ok).catch(() => false)) break;

@@ -29,6 +29,7 @@ public sealed partial class SearchPage : Page
         public int Page { get; set; } = 1;
         public bool Busy { get; set; }
         public bool Searched { get; set; }
+        public string? Error { get; set; }
     }
 
     public SearchPage()
@@ -58,6 +59,7 @@ public sealed partial class SearchPage : Page
         var repository = _services.ActiveRepository;
         bool IsCurrent() => !request.IsCancellationRequested && ReferenceEquals(repository, _services.ActiveRepository);
         var normalized = query.Trim();
+        SearchFailure.Visibility = Visibility.Collapsed;
         BindLocal([]);
         BindRemaining([], [], []);
         _shelfQuery = normalized;
@@ -77,6 +79,18 @@ public sealed partial class SearchPage : Page
                 var merged = CoreMusicRepository.MergeSearchTracks(local, result.LocalTracks);
                 if (!local.SequenceEqual(merged)) BindLocal(merged);
                 BindRemaining(result.OnlineTracks, result.Albums, result.Artists);
+                if (result.OnlineError is not null || result.LibraryError is not null)
+                {
+                    var errors = new List<string>();
+                    if (result.LibraryError is not null) errors.Add($"曲库搜索失败，{result.LibraryError}");
+                    if (result.OnlineError is not null)
+                    {
+                        errors.Add($"在线搜索未完成，{result.OnlineError}");
+                        if (result.OnlineTracks.Count == 0) OnlinePivotItem.Header = "在线聚合（搜索失败）";
+                    }
+                    SearchErrorText.Text = string.Join("　", errors);
+                    SearchFailure.Visibility = Visibility.Visible;
+                }
             }
             else
             {
@@ -104,6 +118,7 @@ public sealed partial class SearchPage : Page
         var state = _shelves[kind];
         if (state.Busy) return;
         state.Busy = true;
+        state.Error = null;
         RenderShelves(kind);
         try
         {
@@ -117,12 +132,12 @@ public sealed partial class SearchPage : Page
             state.Page = got.Page;
         }
         catch (OperationCanceledException) { return; }
-        catch { }
+        catch (InvalidOperationException error) { state.Error = error.Message; }
         finally
         {
             state.Busy = false;
             state.Searched = true;
-            if (ReferenceEquals(state, _shelves[kind])) RenderShelves(kind);
+            if (!ct.IsCancellationRequested && ReferenceEquals(state, _shelves[kind])) RenderShelves(kind);
         }
     }
 
@@ -137,6 +152,18 @@ public sealed partial class SearchPage : Page
         if (artist) OnlineArtistsPivotItem.Header = $"在线歌手 ({label})";
         else OnlineAlbumsPivotItem.Header = $"在线专辑 ({label})";
         panel.Children.Clear();
+        if (state.Error is { } reason)
+        {
+            panel.Children.Add(new TextBlock { Text = reason, TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(p.Ink3) });
+            var retry = new Button { Content = "再搜一次" };
+            retry.Click += async (_, _) =>
+            {
+                if (_services.ActiveRepository is CoreMusicRepository core && ReferenceEquals(state, _shelves[kind]))
+                    await LoadShelvesAsync(core, kind, _shelfQuery, state.Items.Count == 0 ? 1 : state.Page + 1, CancellationToken.None);
+            };
+            panel.Children.Add(retry);
+            if (state.Items.Count == 0) return;
+        }
         if (state.Items.Count == 0)
         {
             var text = state.Busy ? "正在到在线音源上找…" : state.Searched ? (artist ? "在线音源里没找到这位歌手。" : "在线音源里没找到这张专辑。") : "";
@@ -147,7 +174,7 @@ public sealed partial class SearchPage : Page
         {
             panel.Children.Add(ShelfRow(state.Items[i], i));
         }
-        if (state.More)
+        if (state.More && state.Error is null)
         {
             var more = new Button
             {
@@ -353,6 +380,12 @@ public sealed partial class SearchPage : Page
             btn.Click += (_, _) => Frame.Navigate(typeof(ArtistDetailPage), art);
             ArtistResultsPanel.Children.Add(btn);
         }
+    }
+
+    private async void OnRetrySearchClick(object sender, RoutedEventArgs e)
+    {
+        SearchInputBox.Text = _shelfQuery;
+        await ExecuteSearchAsync(_shelfQuery);
     }
 
     private async void OnSearchClick(object sender, RoutedEventArgs e)

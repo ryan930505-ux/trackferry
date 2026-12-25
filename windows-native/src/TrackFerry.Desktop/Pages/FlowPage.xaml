@@ -5,7 +5,7 @@
     xmlns:controls="using:TrackFerry.Desktop.Controls"
     Background="Transparent">
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <ScrollViewer x:Name="Scroller" VerticalScrollBarVisibility="Auto">
         <StackPanel HorizontalAlignment="Stretch" Spacing="20" Padding="32,8,32,116">
             <!-- 1. 音箱筛选条（对应 Web FlowPage Ears） -->
             <Grid>
@@ -15,6 +15,11 @@
                     <TextBlock x:Name="LivePulseSummaryText" Text="实时监听中" FontSize="12" Foreground="{ThemeResource TfInk2Brush}" />
                 </StackPanel>
             </Grid>
+
+            <!-- 听到 → 去哪找 → 接管 → 出声的连线，点最近记录可以重看 -->
+            <Border CornerRadius="20" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}" BorderThickness="1" Padding="12">
+                <controls:FlowRiverControl x:Name="River" />
+            </Border>
 
             <!-- 2. 主聚焦舞台：原话 + 命中来源 + 渡河节点 + 分段耗时比例时间轴 Scrub -->
             <Border x:Name="FocusPanel" Visibility="Collapsed" CornerRadius="20" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}" BorderThickness="1" Padding="26,22">
@@ -46,6 +51,8 @@
                         <StackPanel Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Top" Spacing="2">
                             <TextBlock x:Name="FocusTotalMsText" Text="1,180 ms" FontSize="18" FontWeight="Bold" Foreground="{ThemeResource TfInkBrush}" HorizontalAlignment="Right" />
                             <TextBlock x:Name="FocusDeviceTimeText" Text="客厅小爱 · 10:41" FontSize="11.5" Foreground="{ThemeResource TfInk3Brush}" HorizontalAlignment="Right" />
+                            <Button x:Name="NewerBtn" Style="{StaticResource TfSecondaryButtonStyle}" Content="有新的，回到最新" FontSize="11.5" Padding="8,3" Margin="0,4,0,0" HorizontalAlignment="Right"
+                                Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" Click="OnNewerClick" />
                         </StackPanel>
                     </Grid>
 
@@ -67,7 +74,7 @@
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <TextBox x:Name="TryRouteInput" PlaceholderText="试一句，看它怎么走（例如：播放陈奕迅的富士山下）" KeyDown="OnTryKeyDown" CornerRadius="12" />
+                    <TextBox x:Name="TryRouteInput" PlaceholderText="试一句，看它怎么走（例如：播放陈奕迅的富士山下）" PlaceholderForeground="{ThemeResource TfInk2Brush}" KeyDown="OnTryKeyDown" CornerRadius="12" />
                     <Button Style="{StaticResource TfPrimaryButtonStyle}" x:Name="TryRouteBtn" Grid.Column="1" Content="试走一遍" Click="OnTryRouteClick" />
                 </Grid>
             </Border>
@@ -75,7 +82,12 @@
             <!-- 4. 最近流转记录列表 -->
             <StackPanel Spacing="10">
                 <TextBlock Text="最近记录" FontSize="15" FontWeight="SemiBold" Foreground="{ThemeResource TfInkBrush}" />
-                <StackPanel x:Name="HistoryListPanel" Spacing="8" />
+                <!-- 只画看得见的行，展开几百首也不卡 -->
+                <ItemsRepeater x:Name="HistoryList">
+                    <ItemsRepeater.Layout>
+                        <StackLayout Spacing="8" />
+                    </ItemsRepeater.Layout>
+                </ItemsRepeater>
             </StackPanel>
         </StackPanel>
     </ScrollViewer>

@@ -220,13 +220,43 @@ public sealed partial class TvCastPage : Page
 
     private async void OnPairTvClick(object sender, RoutedEventArgs e)
     {
-        var res = await _services.ApiClient.PairTvByCodeAsync(PairCodeBox.Text, TvAliasBox.Text);
-        TvFeedbackText.Text = res.Message;
-        if (res.Ok)
+        if (sender is not Button button || !button.IsEnabled || !_services.CanSettings) return;
+        var code = PairCodeBox.Text;
+        var alias = TvAliasBox.Text;
+        button.IsEnabled = PairCodeBox.IsEnabled = TvAliasBox.IsEnabled = false;
+        try
         {
-            PairCodeBox.Text = string.Empty;
-            TvAliasBox.Text = string.Empty;
-            await RefreshAllAsync(false);
+            var res = await _services.ApiClient.PairTvByCodeAsync(code, alias);
+            if (res.PasswordRequired && IsLoaded)
+            {
+                var input = new PasswordBox { Header = "核对电视上的配对码后，输入管理员密码" };
+                var dialog = new ContentDialog
+                {
+                    XamlRoot = XamlRoot, RequestedTheme = DialogLook.Theme, Foreground = DialogLook.Ink,
+                    BorderBrush = DialogLook.Line, CornerRadius = DialogLook.Corner,
+                    Title = "配对电视需要验证", Content = input, PrimaryButtonText = "确认配对",
+                    IsPrimaryButtonEnabled = false, CloseButtonText = "取消"
+                };
+                input.PasswordChanged += (_, _) => dialog.IsPrimaryButtonEnabled = input.Password.Length > 0;
+                if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+                {
+                    input.Password = string.Empty;
+                    return;
+                }
+                var retry = _services.ApiClient.PairTvByCodeAsync(code, alias, input.Password);
+                input.Password = string.Empty;
+                res = await retry;
+            }
+            TvFeedbackText.Text = res.Message;
+            if (res.Ok)
+            {
+                PairCodeBox.Text = TvAliasBox.Text = string.Empty;
+                await RefreshAllAsync(false);
+            }
+        }
+        finally
+        {
+            button.IsEnabled = PairCodeBox.IsEnabled = TvAliasBox.IsEnabled = true;
         }
     }
 }

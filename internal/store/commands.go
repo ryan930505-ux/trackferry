@@ -62,9 +62,9 @@ func (s *Store) AddCommand(ctx context.Context, c *Command) (bool, error) {
 	return true, nil
 }
 
-const commandCols = `c.id, c.device_id, COALESCE(NULLIF(d.alias, ''), d.name, ''), c.request_key, c.query, c.answer, c.answer_types,
+const commandCols = `c.id, c.device_id, COALESCE(NULLIF(d.alias, ''), d.name, x.name, ''), c.request_key, c.query, c.answer, c.answer_types,
 	c.upstream_ms, c.prev_poll_ms, c.seen_ms, c.stale, c.intent_kind, c.intent_title, c.intent_artist, c.intent_control, c.stage, c.native_note, c.route
-	FROM commands c LEFT JOIN devices d ON d.device_id = c.device_id`
+	FROM commands c LEFT JOIN devices d ON d.device_id = c.device_id LEFT JOIN removed_devices x ON x.device_id = c.device_id`
 
 // Commands lists recent commands, newest first. before (an id) pages backwards; 0 = newest.
 func (s *Store) Commands(ctx context.Context, deviceID string, before int64, limit int) ([]Command, error) {

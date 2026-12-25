@@ -77,6 +77,7 @@ import com.trackferry.nativeapp.design.TfVectorIcon
 import com.trackferry.nativeapp.design.rememberIosFlingBehavior
 import com.trackferry.nativeapp.model.ChartBoard
 import com.trackferry.nativeapp.model.Track
+import com.trackferry.nativeapp.model.byName
 import com.trackferry.nativeapp.stage.CoverArtwork
 
 private data class ChartPlatformSpec(
@@ -126,6 +127,7 @@ fun ChartsScreen(
     var savedNotice by remember { mutableStateOf<String?>(null) }
     var loadingBoard by remember { mutableStateOf(false) }
     var boardError by remember { mutableStateOf<String?>(null) }
+    var retryTick by remember { mutableIntStateOf(0) }
 
     // 正式模式下缓存服务端返回的各平台榜单列表与单榜详情，彻底解决正式模式 100% 空白
     val livePlatformBoards = remember { mutableStateMapOf<String, List<ChartBoard>>() }
@@ -134,7 +136,7 @@ fun ChartsScreen(
     val activePlatform = platforms.firstOrNull { it.key == selectedPlatformKey } ?: platforms.first()
     val isLive = AdminApiHelper.rememberIsLive(app)
 
-    LaunchedEffect(selectedPlatformKey, isLive) {
+    LaunchedEffect(selectedPlatformKey, isLive, retryTick) {
         if (!isLive || app == null) return@LaunchedEffect
         if (livePlatformBoards[selectedPlatformKey].isNullOrEmpty()) {
             loadingBoard = true
@@ -200,7 +202,7 @@ fun ChartsScreen(
     }
     val activeBoard = boards.getOrNull(selectedBoardIdx) ?: boards.firstOrNull()
 
-    LaunchedEffect(selectedPlatformKey, activeBoard?.key, isLive) {
+    LaunchedEffect(selectedPlatformKey, activeBoard?.key, isLive, retryTick) {
         if (!isLive || app == null) return@LaunchedEffect
         val key = activeBoard?.key.orEmpty()
         if (key.isBlank()) return@LaunchedEffect
@@ -345,6 +347,7 @@ fun ChartsScreen(
                                         selectedBoardIdx = 0
                                         onlyLibrary = false
                                         savedNotice = null
+                                        boardError = null
                                     }
                                     .padding(horizontal = DesignTokens.Layout.dockCapsulePaddingDp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -404,9 +407,11 @@ fun ChartsScreen(
                         modifier = Modifier
                             .clip(RoundedCornerShape(DesignTokens.Layout.trackCoverRadiusDp))
                             .clickable {
+                                if (selected && boardError != null) retryTick++
                                 selectedBoardIdx = idx
                                 onlyLibrary = false
                                 savedNotice = null
+                                boardError = null
                             }
                             .padding(horizontal = DesignTokens.Layout.dockCapsulePaddingDp, vertical = DesignTokens.Layout.sheetHandleHeightDp),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -567,12 +572,17 @@ fun ChartsScreen(
 
                 Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
 
+                if (!onlyLibrary) AcquireAll(playableVisible.filter { it.state == "online" && it.why.isNullOrBlank() }.map { it.track })
                 // 5. 更新时间与平台说明 `.bd-when`
                 Text(
                     text = "${activeBoard.platform} · ${activeBoard.updatedLabel}",
                     color = palette.ink3,
                     fontSize = DesignTokens.TypeSize.micro,
                 )
+                activeBoard.about?.let {
+                    Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
+                    ListAboutBlock(it)
+                }
                 if (!activePlatform.playsDirectly) {
                     Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
                     Text(
@@ -603,6 +613,7 @@ fun ChartsScreen(
                                 )
                                 .padding(horizontal = DesignTokens.Layout.playerCoverRadiusDp, vertical = DesignTokens.Layout.trackCoverRadiusDp),
                             verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
                         ) {
                             Text(
                                 text = noticeText,
@@ -610,6 +621,17 @@ fun ChartsScreen(
                                 fontSize = DesignTokens.TypeSize.micro,
                                 modifier = Modifier.weight(1f),
                             )
+                            if (!boardError.isNullOrBlank()) {
+                                PwaButton(
+                                    text = "重试",
+                                    kind = PwaBtnKind.Default,
+                                    small = true,
+                                    onClick = {
+                                        boardError = null
+                                        retryTick++
+                                    },
+                                )
+                            }
                             TfVectorIcon(
                                 icon = TfIcon.Close,
                                 tint = palette.ink3,
@@ -652,6 +674,59 @@ fun ChartsScreen(
                         .height(DesignTokens.Glass.borderWidth * 0.7f)
                         .background(palette.line),
                 )
+            } else {
+                Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
+                when {
+                    loadingBoard -> LoadingState(title = "正在读取榜单…")
+                    !boardError.isNullOrBlank() -> Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp))
+                            .background(palette.stone.copy(alpha = 0.10f))
+                            .border(
+                                DesignTokens.Glass.borderWidth * 0.7f,
+                                palette.stone.copy(alpha = 0.30f),
+                                RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp),
+                            )
+                            .padding(DesignTokens.Layout.gutterDp),
+                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
+                        horizontalAlignment = Alignment.Start,
+                    ) {
+                        Text(
+                            text = boardError.orEmpty(),
+                            color = palette.bad,
+                            fontSize = DesignTokens.TypeSize.caption,
+                        )
+                        PwaButton(
+                            text = "重试",
+                            kind = PwaBtnKind.Default,
+                            small = true,
+                            onClick = {
+                                boardError = null
+                                retryTick++
+                            },
+                        )
+                    }
+                    isLive -> Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = DesignTokens.Layout.gutterDp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "暂无榜单数据。",
+                            color = palette.ink3,
+                            fontSize = DesignTokens.TypeSize.body,
+                        )
+                        PwaButton(
+                            text = "重试",
+                            kind = PwaBtnKind.Default,
+                            small = true,
+                            onClick = { retryTick++ },
+                        )
+                    }
+                }
             }
                 }
             }
@@ -795,6 +870,8 @@ fun ChartsScreen(
                                                     fontWeight = FontWeight(560),
                                                 )
                                             }
+                                        } else if (item.track.byName) {
+                                            Text("按歌名找", color = palette.ink3, fontSize = DesignTokens.TypeSize.micro, maxLines = 1)
                                         } else {
                                             PlatformDrawableIcon(
                                                 platformKeyOrName = item.track.sourceKey.ifBlank { activeBoard.platform },

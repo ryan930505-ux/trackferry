@@ -10,7 +10,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -24,15 +23,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Fill
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -61,30 +66,60 @@ private val originLabels = mapOf(
 internal fun resolveOrigin(origin: String): String? = origin.trim().lowercase().takeIf { it in originLabels }
 internal fun isServer(source: String) = source.startsWith("subsonic-")
 
-/** 一首歌出自哪：先写原始平台，没有再写音源或服务器的名字。 */
-internal fun tvSourceName(source: String, origin: String = ""): String {
-    resolveOrigin(origin)?.let { up -> originLabels[up]?.let { return it } }
-    return when (source.trim().lowercase()) {
-        "kuwo" -> "酷我"
-        "kugou" -> "酷狗"
-        "migu" -> "咪咕"
-        "netease" -> "网易云"
-        "feiniu" -> "飞牛音乐"
-        "folder" -> "音乐文件夹"
-        "xiaomi", "xiaoai" -> "小爱"
-        "navidrome" -> "Navidrome"
-        "jellyfin" -> "Jellyfin"
-        "emby" -> "Emby"
-        "library", "" -> "曲库"
-        else -> tvLabels[source] ?: if (isServer(source)) "我的服务器" else source
+/** 平台和曲库的标准名字，和网页 route.ts 的 builtIn 一样。 */
+private val builtInLabels = mapOf(
+    "library" to "曲库", "kuwo" to "酷我", "kugou" to "酷狗", "migu" to "咪咕", "netease" to "网易云",
+    "xiaomi" to "小爱", "xiaoai" to "小爱", "feiniu" to "飞牛音乐", "folder" to "音乐文件夹",
+    "navidrome" to "Navidrome", "jellyfin" to "Jellyfin", "emby" to "Emby", "link" to "外部音频", "online" to "在线音源",
+)
+
+/** 来源键统一成小写；文件夹接口把本机的音乐文件夹叫 files，这里算作 folder。 */
+internal fun sourceKey(source: String): String = source.trim().lowercase().let { if (it == "files") "folder" else it }
+
+/** 音源或服务器自己的名字，不看背后的原始平台。 */
+internal fun stopName(source: String): String {
+    val key = sourceKey(source)
+    return when {
+        key.isEmpty() -> ""
+        key in builtInLabels -> builtInLabels.getValue(key)
+        else -> tvLabels[key] ?: tvLabels[source.trim()] ?: if (isServer(key)) "我的服务器" else originLabels[key] ?: source.trim()
     }
 }
 
-/** 名字后面补一句经过哪台服务器，和网页悬停提示一样：「QQ 音乐（经 家里的 Navidrome）」。 */
+/** 一首歌出自哪：先写原始平台，没有再写音源或服务器的名字。 */
+internal fun tvSourceName(source: String, origin: String = ""): String =
+    resolveOrigin(origin)?.let { originLabels[it] } ?: stopName(source)
+
+/** 在线歌出自哪个音源：接口没单独写时从键的开头认（subsonic-x:… 是 subsonic-x），只知道歌名的认不出。 */
+internal fun onlineSource(key: String, source: String = ""): String {
+    if (source.isNotBlank()) return source.trim()
+    val head = key.trim().removePrefix("online:").substringBefore(':', "").trim()
+    return if (head.equals("name", ignoreCase = true)) "" else head
+}
+
+/** 正在放的这首从哪来：图标用的键、背后的平台、服务器软件，以及已经定好的名字（空的按键去查）。 */
+internal data class PlayedFrom(val source: String, val origin: String = "", val brand: String = "", val label: String = "")
+
+/**
+ * 播放页、首页、跟随页同一套：在线歌写实际放它的那一家，曲库歌写它存在哪（飞牛、文件夹、哪台服务器）。
+ * 还没问到（曲库歌没有音质回答、按歌名找的还没找到）时不写，免得过一会儿又变。
+ */
+internal fun playedFrom(onlineKey: String?, source: String, origin: String, tech: TvTech?): PlayedFrom? {
+    if (onlineKey != null) {
+        val from = tech?.source?.ifBlank { null } ?: onlineSource(onlineKey, source)
+        return from.takeIf { it.isNotBlank() }?.let { PlayedFrom(it, tech?.upstream?.ifBlank { null } ?: origin) }
+    }
+    return when (tech?.origin ?: return null) {
+        "server" -> PlayedFrom("server", brand = tech.brand, label = tech.originName.ifBlank { "曲库" })
+        "feiniu", "folder" -> PlayedFrom(tech.origin, label = tech.originName)
+        else -> PlayedFrom("library")
+    }
+}
+
+/** 名字后面补一句经过哪台服务器：「QQ 音乐（家里的 Navidrome）」，选音质时几份同平台的才分得清。 */
 internal fun tvSourceVia(source: String, origin: String): String {
     val up = resolveOrigin(origin)
-    if (up != null && originLabels[up] != null && isServer(source)) return "${originLabels[up]}（经 ${tvLabels[source] ?: "我的服务器"}）"
-    return tvSourceName(source, origin)
+    return if (up != null && isServer(sourceKey(source))) "${originLabels[up]}（${stopName(source)}）" else tvSourceName(source, origin)
 }
 
 /** 平台自己的图标。 */
@@ -105,38 +140,28 @@ private fun platformIcon(key: String): Int? = when (key.trim().lowercase()) {
     else -> null
 }
 
-private fun isBuiltInTile(key: String): Boolean = key in setOf("apple", "xiami", "folder")
+/** 矢量品牌色块，颜色和图形照网页 SourceIcon.tsx 的 tiles。 */
+private class Tile(val from: Long, val to: Long, val stroke: Boolean, path: String) {
+    val glyph: Path = PathParser().parsePathString(path).toPath().apply { fillType = PathFillType.EvenOdd }
+}
+private val tiles: Map<String, Tile> by lazy {
+    mapOf(
+        "folder" to Tile(0xFFF7CF72, 0xFFE08A3C, false, "M5 8.2A1.7 1.7 0 0 1 6.7 6.5h3.1c.45 0 .88.18 1.2.5l1 1h5.3A1.7 1.7 0 0 1 19 9.7v6.6a1.7 1.7 0 0 1-1.7 1.7H6.7A1.7 1.7 0 0 1 5 16.3zm8.4 2.3v3.05a1.55 1.55 0 1 0 1.1 1.48V12.1l1.5.45v-1.1z"),
+        "link" to Tile(0xFF8FB4E8, 0xFF3F62A8, true, "M10.6 13.4a2.9 2.9 0 0 0 4.1 0l2.6-2.6a2.9 2.9 0 0 0-4.1-4.1l-1 1M13.4 10.6a2.9 2.9 0 0 0-4.1 0l-2.6 2.6a2.9 2.9 0 0 0 4.1 4.1l1-1"),
+        "online" to Tile(0xFF9BC7D8, 0xFF3B7488, false, "M7.6 17.2a3.4 3.4 0 0 1-.3-6.8 4.9 4.9 0 0 1 9.4 1.1 2.9 2.9 0 0 1-.4 5.7z"),
+        "apple" to Tile(0xFFFA586A, 0xFFD82243, false, "M16.6 5.7v8.75a2.35 2.35 0 1 1-1.5-2.2V8.6l-4.6 1.05v5.85a2.35 2.35 0 1 1-1.5-2.2V7.8c0-.54.37-1.01.9-1.13l5.7-1.3a.8.8 0 0 1 1 .3z"),
+        "xiami" to Tile(0xFFFF8F2B, 0xFFE0580C, false, "M14.4 5.7v8.2a2.85 2.85 0 1 1-1.7-2.61V7.3l2.9-.75v1.6l-1.2.31z"),
+    )
+}
 
-/** 矢量品牌色块：与网页 SourceIcon.tsx 保持一致（Apple Music / 虾米 / 音乐文件夹）。 */
 @Composable
-private fun BuiltInTile(kind: String, modifier: Modifier) {
-    val brush = when (kind) {
-        "apple" -> Brush.verticalGradient(listOf(Color(0xFFFA586A), Color(0xFFD82243)))
-        "xiami" -> Brush.verticalGradient(listOf(Color(0xFFFF8F2B), Color(0xFFE0580C)))
-        "folder" -> Brush.verticalGradient(listOf(Color(0xFFF7CF72), Color(0xFFE08A3C)))
-        else -> Brush.verticalGradient(listOf(Color(0xFF8FDCC0), Color(0xFF2B7A66)))
-    }
-    Box(modifier.background(brush), contentAlignment = Alignment.Center) {
-        Canvas(Modifier.fillMaxSize()) {
-            val s = size.minDimension / 24f
-            when (kind) {
-                "folder" -> {
-                    drawRoundRect(Color.White, Offset(5f * s, 8.2f * s), Size(14f * s, 9.8f * s), CornerRadius(1.7f * s))
-                    drawRoundRect(Color.White, Offset(5f * s, 6.5f * s), Size(6.4f * s, 3.6f * s), CornerRadius(1.2f * s))
-                }
-                "apple", "xiami" -> {
-                    drawCircle(Color.White, radius = 2.5f * s, center = Offset(9.5f * s, 16.4f * s))
-                    drawLine(Color.White, Offset(11.8f * s, 16f * s), Offset(11.8f * s, 6.8f * s), strokeWidth = 2f * s)
-                    drawLine(Color.White, Offset(11.4f * s, 7.2f * s), Offset(16.8f * s, 5.8f * s), strokeWidth = 2.2f * s)
-                }
-            }
+private fun BuiltInTile(tile: Tile, modifier: Modifier) {
+    Canvas(modifier.background(Brush.verticalGradient(listOf(Color(tile.from), Color(tile.to))))) {
+        scale(size.minDimension / 24f, Offset.Zero) {
+            drawPath(tile.glyph, Color.White, style = if (tile.stroke) Stroke(1.7f, cap = StrokeCap.Round) else Fill)
         }
     }
 }
-
-private fun isKnownServerBrand(key: String): Boolean = key.trim().lowercase() in setOf(
-    "navidrome", "gonic", "airsonic", "airsonic-advanced", "funkwhale", "jellyfin", "emby", "subsonic",
-)
 
 /** 服务器软件的徽标，认不出的用 Subsonic 的。 */
 private fun serverIcon(brand: String): Int = when (brand) {
@@ -164,7 +189,7 @@ private fun decodeBadge(data: String): ImageBitmap? = try {
 } catch (e: Exception) { null }
 
 @Composable
-private fun ServerMark(source: String, modifier: Modifier, brand: String = "") {
+private fun ServerMark(source: String, modifier: Modifier, inset: Dp, brand: String = "") {
     val mark = tvServers[source]
     val data = mark?.badge?.takeIf { it.startsWith("data:image/") }
     var custom by remember(data) { mutableStateOf(data?.let { badges.get(it) }) }
@@ -174,7 +199,7 @@ private fun ServerMark(source: String, modifier: Modifier, brand: String = "") {
     val shown = custom
     val resolvedBrand = brand.ifBlank { mark?.brand.orEmpty() }.lowercase()
     if (shown != null) Image(shown, null, modifier, contentScale = ContentScale.Crop)
-    else Image(painterResource(serverIcon(resolvedBrand)), null, modifier.background(Color.White).padding(1.dp), contentScale = ContentScale.Fit)
+    else Image(painterResource(serverIcon(resolvedBrand)), null, modifier.background(Color.White).padding(inset), contentScale = ContentScale.Fit)
 }
 
 /**
@@ -184,26 +209,26 @@ private fun ServerMark(source: String, modifier: Modifier, brand: String = "") {
  */
 @Composable
 internal fun SourceIcon(source: String, origin: String, size: Dp, modifier: Modifier = Modifier, brand: String = "") {
-    val normSource = source.trim().lowercase()
+    val normSource = sourceKey(source).ifEmpty { "library" }
     val up = resolveOrigin(origin)
     val mainKey = up ?: normSource
     val mainRes = platformIcon(mainKey)
-    val mainTile = if (mainRes == null && isBuiltInTile(mainKey)) mainKey else null
+    val mainTile = if (mainRes == null) tiles[mainKey] else null
     val hasMain = mainRes != null || mainTile != null
     val subsonicServer = isServer(normSource)
-    val libraryServer = normSource == "server" || isKnownServerBrand(normSource)
-    val corner = size * .52f
+    val corner = size * .56f
     Box(modifier.size(size + if (subsonicServer && hasMain) corner * .3f else 0.dp)) {
         val shape = RoundedCornerShape(size * .24f)
         when {
+            mainKey == "library" -> Image(rememberTvBrandPainter(), null, Modifier.size(size).clip(shape), contentScale = ContentScale.Fit)
             mainRes != null -> Image(painterResource(mainRes), null, Modifier.size(size).clip(shape), contentScale = ContentScale.Crop)
             mainTile != null -> BuiltInTile(mainTile, Modifier.size(size).clip(shape))
-            subsonicServer -> ServerMark(source, Modifier.size(size).clip(shape), brand = brand)
-            libraryServer -> ServerMark("", Modifier.size(size).clip(shape), brand = brand.ifBlank { normSource })
-            else -> Box(Modifier.size(size).clip(shape).background(Teal.copy(alpha = .3f)))
+            subsonicServer -> ServerMark(source, Modifier.size(size).clip(shape), size * .13f, brand = brand)
+            // navidrome、jellyfin 这类曲库服务器直接拿名字当品牌；认不出的和网页一样画通用服务器徽标
+            else -> ServerMark("", Modifier.size(size).clip(shape), size * .13f, brand = brand.ifBlank { normSource })
         }
         if (subsonicServer && hasMain) ServerMark(source, Modifier.align(Alignment.BottomEnd).size(corner).clip(CircleShape)
-            .border(1.dp, Color(0xFF16222B), CircleShape), brand = brand)
+            .border(1.dp, Color(0xFF16222B), CircleShape), corner * .1f, brand = brand)
     }
 }
 
@@ -225,8 +250,28 @@ internal fun SourceTag(
     }
 }
 
-/** 列表右侧那一格：在线歌的来源图标加名字。 */
+/** 这一列里既有曲库歌又有在线歌，才值得在曲库歌上标「曲库」。 */
+internal fun List<NasTrack>.mixed(): Boolean = any { it.id > 0 } && any { it.id <= 0 }
+
+/**
+ * 列表右侧的来源，和网页、手机同一套写法：
+ * - 曲库歌只在混着在线歌的列表里标一枚金色「曲库」；整列都是曲库的（专辑、歌手、曲库搜索）不标，标了也分不出什么；
+ * - 在线歌写图标加平台名，Subsonic 的叠服务器角标；
+ * - 自己平台放不了、放的时候再按歌名找的，写「按歌名找」。
+ */
 @Composable
-internal fun TrackOrigin(t: NasTrack, modifier: Modifier = Modifier) {
-    if (t.id <= 0 && !t.byName && t.source.isNotBlank()) SourceTag(t.source, t.origin, modifier)
+internal fun TrackOrigin(t: NasTrack, modifier: Modifier = Modifier, mixed: Boolean = true) {
+    val source = if (t.id > 0) "" else onlineSource(t.online, t.source)
+    when {
+        t.id > 0 -> if (mixed) LibraryPill(modifier)
+        !t.byName && source.isNotBlank() -> SourceTag(source, t.origin, modifier)
+        else -> FitText("按歌名找", modifier, color = Muted, fontSize = 12.sp)
+    }
+}
+
+/** 「曲库」小标：颜色和底色照网页列表里的那枚。 */
+@Composable
+internal fun LibraryPill(modifier: Modifier = Modifier) {
+    Text("曲库", modifier.clip(CircleShape).background(CurrentTrackInk.copy(alpha = .12f)).padding(horizontal = 8.dp, vertical = 2.dp),
+        color = CurrentTrackInk, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
 }

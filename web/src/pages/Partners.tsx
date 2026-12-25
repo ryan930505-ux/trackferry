@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import type { Partner } from '../api';
 import { hueOf, PartnerFace } from '../components/PartnerFace';
 import { useFunding } from '../components/useFunding';
-import fish from '../assets/brand/fish-mark.webp';
+import { useBrand } from '../brand';
 import laozuArt from '../assets/brand/laozu.webp';
 import qrWX from '../assets/brand/qr-wx.webp';
 import { qqGroup } from '../copy';
@@ -71,6 +71,7 @@ const RINGS = [
 const FLAT = .34; // how squashed the rings look from this angle
 
 function Orbit({ mates, onPick }: { mates: Mate[]; onPick: (m: Mate) => void }) {
+  const { markUrl } = useBrand();
   const box = useRef<HTMLDivElement>(null);
   const slots = useMemo(() => RINGS.flatMap(({ from, seats }, r) => {
     const who = mates.slice(from, RINGS[r + 1]?.from ?? from + seats);
@@ -114,7 +115,7 @@ function Orbit({ mates, onPick }: { mates: Mate[]; onPick: (m: Mate) => void }) 
     <div className="pt-orbit" ref={box}>
       <div className="pt-pool" aria-hidden="true" />
       {RINGS.map((ring, r) => <div key={r} className="pt-ring" data-ring={r} style={{ '--r': ring.radius } as CSSProperties} aria-hidden="true" />)}
-      <div className="pt-core" aria-hidden="true"><img src={fish} alt="" width={150} height={150} /></div>
+      <div className="pt-core" aria-hidden="true"><img src={markUrl} alt="" width={150} height={150} /></div>
       {slots.map(({ r, m }, i) => (
         <span key={i} className="pt-sat" data-ring={r}>
           {m ? (
@@ -201,6 +202,26 @@ function Pass({ m, of, onClose }: { m: Mate; of: number; onClose: () => void }) 
   );
 }
 
+/** The page's shape while the list is on its way: the same places, still empty. */
+function Waiting() {
+  return (
+    <div className="pt-wait" aria-hidden="true">
+      <section className="pt-sec">
+        <h2 className="pt-h"><span>心意榜</span><small>最亮的三盏灯</small></h2>
+        <ol className="pt-podium">
+          {[2, 1, 3].map((n) => <li key={n} data-place={n}><div><i className="pt-bone pt-bone-face" /><i className="pt-bone" /><i className="pt-bone pt-bone-short" /><span className="pt-step" /></div></li>)}
+        </ol>
+      </section>
+      <section className="pt-sec">
+        <h2 className="pt-h"><span>光荣墙</span></h2>
+        <ul className="pt-wall">
+          {Array.from({ length: 8 }, (_, i) => <li key={i} className="pt-bone-card" style={{ '--i': i } as CSSProperties}><i className="pt-bone pt-bone-face" /><span><i className="pt-bone" /><i className="pt-bone pt-bone-short" /></span></li>)}
+        </ul>
+      </section>
+    </div>
+  );
+}
+
 /** 同路人: everyone who tipped, given the room they deserve. */
 export function Partners({ navigate, backLabel = '设置' }: { navigate: (p: Place) => void; backLabel?: string }) {
   const { f, failed } = useFunding(true);
@@ -243,14 +264,16 @@ export function Partners({ navigate, backLabel = '设置' }: { navigate: (p: Pla
     wallHeadRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
+  const waiting = !f && !failed;
   const back = () => navigate({ page: 'account' });
   return (
-    <div className="pt">
+    <div className="pt" aria-busy={waiting || undefined}>
       <div className="pt-sky" aria-hidden="true"><i /><i /><i /></div>
       <nav className="pt-top">
         <button type="button" className="pt-back glass" onClick={back}>
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M15 6l-6 6 6 6" /></svg>{backLabel}
         </button>
+        <span className="row-title" aria-hidden="true">同路人</span>
         <a className="pt-claim glass" href="https://tfapi.iuio.de/claim" target="_blank" rel="noreferrer">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg>
           凭单号修改我的名片
@@ -269,10 +292,12 @@ export function Partners({ navigate, backLabel = '设置' }: { navigate: (p: Pla
               {f.updated && <div><b className="num">{day(f.updated)}</b><small>最近一笔</small></div>}
             </div>
           )}
+          {waiting && <p className="pt-loading" role="status"><span className="spinner spinner-tiny" />正在请同路人登船…</p>}
         </div>
-        {mates.length > 0 && <Orbit mates={mates} onPick={setPick} />}
+        {(mates.length > 0 || waiting) && <Orbit mates={mates} onPick={setPick} />}
       </header>
 
+      {waiting && <Waiting />}
       {failed && <p className="pt-empty">名单暂时读不到，等一下再来看。</p>}
       {f && mates.length === 0 && !failed && <p className="pt-empty">第一个名字，还在等一个人。</p>}
 

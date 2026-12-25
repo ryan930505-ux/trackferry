@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { alsoPlaying, barOutput, HERE_ID, shownOutput, takesNewTV, type OutputNow } from '../src/output-rule.ts';
+import { alsoPlaying, barOutput, heardSpeaker, HERE_ID, shownOutput, takesNewTV, type OutputNow } from '../src/output-rule.ts';
 
 const here = (playing = false, song = playing): OutputNow => ({ id: HERE_ID, song, playing });
 const out = (id: string, playing: boolean, song = true): OutputNow => ({ id, song, playing });
@@ -51,4 +51,10 @@ test('音效：每个预设五段，先压低最大增益，不认识的回原�
   assert.deepEqual(eqWidth(1), { a: 1, b: 0 });
   const w = eqWidth(1.6);
   assert.ok(w.a > 1 && w.b < 0 && Math.abs(w.a + w.b - 1) < 1e-9); // 单声道内容不变响
+});
+
+test('流转只看音箱：选的是电视、本机或拿走的音箱时看全部', () => {
+  const speakers = new Set(['客厅', '卧室']);
+  assert.equal(heardSpeaker('卧室', speakers), '卧室');
+  for (const pick of ['tv:1', HERE_ID, '书房', '']) assert.equal(heardSpeaker(pick, speakers), '');
 });

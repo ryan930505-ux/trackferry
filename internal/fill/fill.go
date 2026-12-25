@@ -7,9 +7,11 @@ package fill
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
+	"trackferry/internal/audio"
 	"trackferry/internal/library"
 	"trackferry/internal/names"
 	"trackferry/internal/online"
@@ -200,8 +202,8 @@ func (f *Filler) Lyrics(ctx context.Context, t store.TrackRow) (text, from strin
 		return kept.Lyrics, kept.LyricsFrom
 	}
 	text, from = f.LookLyrics(ctx, t.Title, t.Artist, t.DurationMS, "")
-	if ctx.Err() != nil && text == "" {
-		return "", "" // ran out of time: asked again next play, not kept as a miss
+	if ctx.Err() != nil && !audio.HasTimedLyrics(text) {
+		return text, from // ran out of time without timed lyrics: show plain if any, don't store
 	}
 	_ = f.Store.LyricsTried(context.WithoutCancel(ctx), t.ID, text, from)
 	return text, from
@@ -215,17 +217,21 @@ func (f *Filler) LookLyrics(ctx context.Context, title, artist string, durationM
 	for range 4 {
 		c, ok := f.Online.Lookup(ctx, title, artist, durationMS, func(s string) bool { return asked[s] }, func(online.Candidate) bool { return true })
 		if !ok {
-			return "", ""
+			break
 		}
 		asked[c.Source] = true
-		if text, _ = f.Online.LyricsOf(ctx, c); text != "" {
-			return text, c.Source
+		candidate, _ := f.Online.LyricsOf(ctx, c)
+		if audio.HasTimedLyrics(candidate) {
+			return candidate, c.Source
+		}
+		if text == "" && strings.TrimSpace(candidate) != "" {
+			text, from = candidate, c.Source
 		}
 		if ctx.Err() != nil {
-			return "", ""
+			break
 		}
 	}
-	return "", ""
+	return text, from
 }
 
 // SongCover is the cover a song shows everywhere when where it came from has none: the

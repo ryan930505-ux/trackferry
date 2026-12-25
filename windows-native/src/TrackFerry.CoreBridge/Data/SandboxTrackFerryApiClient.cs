@@ -54,6 +54,7 @@ public sealed partial class SandboxTrackFerryApiClient : ITrackFerryApiClient
     public string BaseUrl => "sandbox://trackferry-local";
 
     public event EventHandler<CommandFlowRecord>? LiveFlowReceived;
+    public event EventHandler? LiveConnected { add { } remove { } } // 没有真的连接，不会断
 
     public SandboxTrackFerryApiClient()
     {
@@ -95,7 +96,7 @@ public sealed partial class SandboxTrackFerryApiClient : ITrackFerryApiClient
             Provider: "chat",
             BaseUrl: "https://api.deepseek.com/v1",
             Model: "deepseek-chat",
-            TriggerPhrase: "问一下",
+            TriggerPhrase: "超级变化形态",
             SystemPrompt: "先给结论，再用一两句自然口语解释。用用户提问时的语言，避免每轮都打招呼。",
             HasApiKey: true,
             Identity: "你是 TrackFerry 的家庭语音助手。",
@@ -109,7 +110,8 @@ public sealed partial class SandboxTrackFerryApiClient : ITrackFerryApiClient
             SpeechHasKey: false,
             Fallback: "xiaoai",
             Devices: new[] { new AiTargetDevice("spk-living", true) },
-            StreamReady: true);
+            StreamReady: true,
+            Triggers: new[] { "请问", "问一下" });
 
         _aiHistory = new List<AiHistoryItem>
         {
@@ -123,12 +125,12 @@ public sealed partial class SandboxTrackFerryApiClient : ITrackFerryApiClient
                 new[]
                 {
                     new FlowStageNode("hear", "听到口令", "done", 95, "小爱识别：播放林渡的夜渡青溪"),
-                    new FlowStageNode("library", "检索曲库", "arrived", 42, "命中飞牛音乐 FLAC 96kHz/24bit"),
+                    new FlowStageNode("library", "检索曲库", "arrived", 42, "命中飞牛音乐 FLAC 96kHz/24bit", Asked: true),
                     new FlowStageNode("online", "线上兜底", "skipped", 0, "曲库已命中，跳过线上源"),
                     new FlowStageNode("hush", "静音压制", "done", 310, "普通静音 + 停止小爱原答复"),
                     new FlowStageNode("stream", "推送取流", "done", 240, "音箱已拉取短期流令牌"),
                     new FlowStageNode("confirm", "回读确认", "done", 155, "状态回读确认正在播放")
-                })
+                }, Progress: new FlowProgress(Taking: true, Landed: true, HeardMs: 95, LookupMs: 42, TakeoverMs: 705))
         };
 
         _tvs = new List<TvPairedDevice>
@@ -204,12 +206,26 @@ public sealed partial class SandboxTrackFerryApiClient : ITrackFerryApiClient
         return Task.FromResult(new ApiActionResult(true, $"已将「{_speakers[idx].Name}」接入模式切换为 {mode}。"));
     }
 
-    public Task<ApiActionResult> UpdateSpeakerOptionsAsync(string deviceId, string hushMode, bool losslessToMp3, CancellationToken ct = default)
+    public Task<ApiActionResult> DeleteSpeakerAsync(string deviceId, CancellationToken ct = default)
+    {
+        var removed = _speakers.RemoveAll(s => s.DeviceId == deviceId && !s.InAccount) > 0;
+        return Task.FromResult(removed ? new ApiActionResult(true, "已删除这台音箱。") : new ApiActionResult(false, "这台音箱还在小米账号里，不能删除。"));
+    }
+
+    public Task<ApiActionResult> UpdateSpeakerHushAsync(string deviceId, string hushMode, CancellationToken ct = default)
     {
         var idx = _speakers.FindIndex(s => s.DeviceId == deviceId);
         if (idx < 0) return Task.FromResult(new ApiActionResult(false, "未找到该音箱。"));
-        _speakers[idx] = _speakers[idx] with { HushMode = hushMode, LosslessToMp3 = losslessToMp3 };
-        return Task.FromResult(new ApiActionResult(true, $"已更新「{_speakers[idx].Name}」压制策略与转码选项。"));
+        _speakers[idx] = _speakers[idx] with { HushMode = hushMode };
+        return Task.FromResult(new ApiActionResult(true, "音箱静音策略已保存。"));
+    }
+
+    public Task<ApiActionResult> UpdateSpeakerMp3Async(string deviceId, bool losslessToMp3, CancellationToken ct = default)
+    {
+        var idx = _speakers.FindIndex(s => s.DeviceId == deviceId);
+        if (idx < 0) return Task.FromResult(new ApiActionResult(false, "未找到该音箱。"));
+        _speakers[idx] = _speakers[idx] with { LosslessToMp3 = losslessToMp3 };
+        return Task.FromResult(new ApiActionResult(true, $"已更新「{_speakers[idx].Name}」转码选项。"));
     }
 
     public Task<ApiActionResult> UpdateSpeakerCoverAudioIdAsync(string deviceId, string coverAudioId, CancellationToken ct = default)
@@ -329,7 +345,7 @@ public sealed partial class SandboxTrackFerryApiClient : ITrackFerryApiClient
     public Task<ApiActionResult> CreateAlarmAsync(string name, string deviceId, int hour, int minute, string repeatKind, string sourceLabel, int volume, CancellationToken ct = default, int weekdaysMask = 0b0111110, string sourceKind = "favorites", bool shuffle = true, string endMode = "duration", int endValue = 30, bool restoreVolume = true, bool fallbackTone = true, string conflictMode = "interrupt", string sourceRef = "")
     {
         var spk = _speakers.FirstOrDefault(s => s.DeviceId == deviceId);
-        var alarm = new SpeakerAlarm(_nextAlarmId++, string.IsNullOrWhiteSpace(name) ? "新音乐闹钟" : name.Trim(), true, deviceId, spk?.Name ?? "客厅 Sound Pro", Math.Clamp(hour, 0, 23), Math.Clamp(minute, 0, 59), repeatKind, sourceKind, string.IsNullOrWhiteSpace(sourceLabel) ? "我的收藏" : sourceLabel, Math.Clamp(volume, 5, 100), restoreVolume, shuffle, $"下次响铃 {hour:00}:{minute:00}", null, weekdaysMask, endMode, endValue, conflictMode, fallbackTone, sourceRef);
+        var alarm = new SpeakerAlarm(_nextAlarmId++, string.IsNullOrWhiteSpace(name) ? "新音乐闹钟" : name.Trim(), true, deviceId, spk?.Name ?? "客厅 Sound Pro", Math.Clamp(hour, 0, 23), Math.Clamp(minute, 0, 59), repeatKind, sourceKind, string.IsNullOrWhiteSpace(sourceLabel) ? "我的收藏" : sourceLabel, Math.Clamp(volume, 0, 100), restoreVolume, shuffle, $"下次响铃 {hour:00}:{minute:00}", null, weekdaysMask, endMode, endValue, conflictMode, fallbackTone, sourceRef);
         _alarms.Insert(0, alarm);
         return Task.FromResult(new ApiActionResult(true, $"已创建音乐闹钟「{alarm.Name}」。"));
     }
@@ -361,7 +377,7 @@ public sealed partial class SandboxTrackFerryApiClient : ITrackFerryApiClient
     public Task<ApiActionResult> RefreshAlarmCalendarAsync(CancellationToken ct = default)
         => Task.FromResult(new ApiActionResult(true, "已刷新 2026 年中国法定节假日调休日历（演示模式）。"));
 
-    public Task<AiModeConfig> GetAiConfigAsync(CancellationToken ct = default) => Task.FromResult(_aiConfig);
+    public Task<(AiModeConfig? Config, string Error)> GetAiConfigAsync(CancellationToken ct = default) => Task.FromResult<(AiModeConfig?, string)>((_aiConfig, ""));
 
     public Task<ApiActionResult> SaveAiConfigAsync(AiModeConfig config, string? apiKey = null, string? speechApiKey = null, CancellationToken ct = default)
     {
@@ -433,14 +449,15 @@ public sealed partial class SandboxTrackFerryApiClient : ITrackFerryApiClient
 
     public Task<SongTech?> GetSongTechAsync(string trackId, CancellationToken ct = default) => Task.FromResult<SongTech?>(null);
 
-    public Task<IReadOnlyList<CommandFlowRecord>> GetRecentFlowsAsync(CancellationToken ct = default)
-        => Task.FromResult<IReadOnlyList<CommandFlowRecord>>(_flows.ToList());
+    public Task<FlowReading> GetRecentFlowsAsync(CancellationToken ct = default)
+        => Task.FromResult(new FlowReading(_flows.ToList(), true, true));
 
     public Task<CommandFlowRecord> SimulateVoiceCommandAsync(string deviceId, string spokenText, CancellationToken ct = default)
     {
         var spk = _speakers.FirstOrDefault(s => s.DeviceId == deviceId) ?? _speakers[0];
         var record = new CommandFlowRecord($"f-{_nextFlowSeq++}", spk.DeviceId, spk.Name, spokenText, $"点歌解析：{spokenText}", "takeover", "library", spokenText.Replace("播放", "").Trim(), "曲库命中", "已确认播放", 760, DateTimeOffset.Now,
-            new[] { new FlowStageNode("hear", "听到口令", "done", 88, $"识别来源：{spk.Name}"), new FlowStageNode("library", "检索曲库", "arrived", 36, "曲库命中") });
+            new[] { new FlowStageNode("hear", "听到口令", "done", 88, $"识别来源：{spk.Name}"), new FlowStageNode("library", "检索曲库", "arrived", 36, "曲库命中", Asked: true) },
+            Progress: new FlowProgress(Taking: true, Landed: true, HeardMs: 88, LookupMs: 36, TakeoverMs: 636));
         _flows.Insert(0, record);
         LiveFlowReceived?.Invoke(this, record);
         return Task.FromResult(record);
@@ -452,12 +469,12 @@ public sealed partial class SandboxTrackFerryApiClient : ITrackFerryApiClient
     public Task<IReadOnlyList<TvPairedDevice>> GetTvDevicesAsync(CancellationToken ct = default)
         => Task.FromResult<IReadOnlyList<TvPairedDevice>>(_tvs.ToList());
 
-    public Task<ApiActionResult> PairTvByCodeAsync(string pairCode, string alias, CancellationToken ct = default)
+    public Task<TvPairResult> PairTvByCodeAsync(string pairCode, string alias, string? password = null, CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(pairCode)) return Task.FromResult(new ApiActionResult(false, "请输入 6 位配对码。"));
+        if (string.IsNullOrWhiteSpace(pairCode)) return Task.FromResult(new TvPairResult(false, "请输入 6 位配对码。"));
         var name = string.IsNullOrWhiteSpace(alias) ? $"Android TV ({pairCode.Trim()})" : alias.Trim();
         _tvs.Insert(0, new TvPairedDevice($"tv-{Guid.NewGuid():N}"[..10], name, true, DateTime.Now.ToString("yyyy-MM-dd"), "idle", null, null, 40, "loop"));
-        return Task.FromResult(new ApiActionResult(true, $"已配对电视「{name}」（演示模式）。"));
+        return Task.FromResult(new TvPairResult(true, $"已配对电视「{name}」（演示模式）。"));
     }
 
     public Task<ApiActionResult> RenameTvDeviceAsync(string tvId, string newName, CancellationToken ct = default)
@@ -541,6 +558,9 @@ public sealed partial class SandboxTrackFerryApiClient : ITrackFerryApiClient
     public Task<IReadOnlyList<TrackItem>> GetFollowTracksAsync(CancellationToken ct = default) =>
         Task.FromResult<IReadOnlyList<TrackItem>>(Array.Empty<TrackItem>());
 
+    public Task<ListAboutModel?> GetListAboutAsync(string listId, CancellationToken ct = default)
+        => Task.FromResult<ListAboutModel?>(null);
+
     public Task<IReadOnlyList<TrackItem>> GetChartTracksAsync(string platform, string chartKey, CancellationToken ct = default)
         => Task.FromResult<IReadOnlyList<TrackItem>>(Array.Empty<TrackItem>());
 
@@ -581,7 +601,8 @@ public sealed partial class SandboxTrackFerryApiClient : ITrackFerryApiClient
             _cacheLimitMb, _haHasToken, _listsHome, true, _onlineQuality, _castMp3, true, _fillMetaOn,
             _everyMinutes, _folderEnabled, true, null, "/music", false, _feiniuEnabled,
             _feiniu, _mediaServers.ToList(), _subsonics.ToList(), _listening, _playing, acquire,
-            _commentsSettings, storage, _deviceName, _updateProxy, null, _neteaseLinked, _neteaseName, true));
+            _commentsSettings, storage, _deviceName, _updateProxy, null, _neteaseLinked, _neteaseName, true,
+            MusicFolders: new MusicFolderState("/music", _musicFolders.ToList(), false)));
     }
 
     public Task<ApiActionResult> ToggleLibrarySourceAsync(string sourceId, bool enabled, CancellationToken ct = default)
@@ -622,6 +643,29 @@ public sealed partial class SandboxTrackFerryApiClient : ITrackFerryApiClient
 
     public Task<ApiActionResult> ForgetEmptyFolderAsync(CancellationToken ct = default)
         => Task.FromResult(new ApiActionResult(true, "已清掉来自音乐文件夹的曲目记录（演示模式）。"));
+
+    private readonly List<MusicFolder> _musicFolders = [new("现场录音", "/music-live")];
+
+    public Task<(MusicFolderBrowse? Folder, string Error)> BrowseMusicFoldersAsync(string dir, CancellationToken ct = default)
+        => Task.FromResult<(MusicFolderBrowse?, string)>((dir.Length == 0
+            ? new MusicFolderBrowse("", "", [new("music", "/music"), new("music-kids", "/music-kids"), new("music-live", "/music-live")], [])
+            : new MusicFolderBrowse(dir, "", [], []), ""));
+
+    public Task<ApiActionResult> AddMusicFolderAsync(string dir, CancellationToken ct = default)
+    {
+        dir = dir.Trim().TrimEnd('/');
+        if (!dir.StartsWith('/')) return Task.FromResult(new ApiActionResult(false, "请填写以 / 开头的完整路径。"));
+        if (dir == "/music" || _musicFolders.Any(folder => folder.Path == dir))
+            return Task.FromResult(new ApiActionResult(false, "这个文件夹已经在曲库里了。"));
+        _musicFolders.Add(new MusicFolder(dir[(dir.LastIndexOf('/') + 1)..], dir));
+        return Task.FromResult(new ApiActionResult(true, "已添加文件夹（演示模式）。"));
+    }
+
+    public Task<ApiActionResult> RemoveMusicFolderAsync(string name, CancellationToken ct = default)
+    {
+        _musicFolders.RemoveAll(folder => folder.Name == name);
+        return Task.FromResult(new ApiActionResult(true, "已移出曲库（演示模式）。"));
+    }
 
     public Task<IReadOnlyList<FeiniuDiscoveredServer>> DiscoverFeiniuAsync(CancellationToken ct = default)
         => Task.FromResult<IReadOnlyList<FeiniuDiscoveredServer>>(new[] { new FeiniuDiscoveredServer("http://192.168.1.18:5666", "NAS 飞牛音乐", "1.4.2", false) });
@@ -757,6 +801,9 @@ public sealed partial class SandboxTrackFerryApiClient : ITrackFerryApiClient
         return Task.FromResult(new ApiActionResult(true, "网易云 Cookie 登录成功（演示模式）。"));
     }
 
+    public Task<ApiActionResult> SetNeteasePreferVipAsync(bool prefer, CancellationToken ct = default)
+        => Task.FromResult(new ApiActionResult(true, "会员优先已保存（演示模式）。"));
+
     public Task<ApiActionResult> LogoutNeteaseAsync(CancellationToken ct = default)
     {
         _neteaseLinked = false;
@@ -859,13 +906,13 @@ public sealed partial class SandboxTrackFerryApiClient : ITrackFerryApiClient
     public Task<(bool Ok, string? Token, string Message)> GenerateHomeAssistantTokenAsync(CancellationToken ct = default)
         => Task.FromResult<(bool, string?, string)>((false, null, "演示模式不签发伪造令牌：请连接真实 TrackFerry 服务器后由 /api/home/token 签发真实令牌。"));
 
-    public Task<ApiActionResult> SaveWebhookAsync(string provider, string name, string url, string? keyword, string? signingSecret, string? botToken, string? chatId, int? threadId, IReadOnlyList<string> events, bool on = true, string? id = null, IReadOnlyDictionary<string, string>? templates = null, CancellationToken ct = default)
+    public Task<ApiActionResult> SaveWebhookAsync(string provider, string name, string url, string? keyword, string? signingSecret, string? botToken, string? chatId, int? threadId, IReadOnlyList<string> events, bool on = true, string? id = null, IReadOnlyDictionary<string, string>? templates = null, bool clearSigningSecret = false, CancellationToken ct = default)
     {
         var newId = id ?? $"hk-{_webhooks.Count + 1}";
         var existing = _webhooks.FirstOrDefault(w => w.Id == newId);
         var effectiveUrl = string.IsNullOrWhiteSpace(url) ? (existing?.RawUrl ?? existing?.TargetUrl ?? "") : url.Trim();
         _webhooks.RemoveAll(w => w.Id == newId);
-        _webhooks.Add(new WebhookTargetItem(newId, string.IsNullOrWhiteSpace(name) ? provider : name.Trim(), provider, provider == "telegram" ? $"telegram:{chatId}" : effectiveUrl, on, events, existing?.LastResult ?? "尚未测试", keyword, !string.IsNullOrWhiteSpace(signingSecret) || (existing?.HasSigningSecret ?? false), chatId, threadId, existing?.Secret, existing?.RecentHistory, provider == "generic" ? effectiveUrl : null, templates ?? existing?.Templates));
+        _webhooks.Add(new WebhookTargetItem(newId, string.IsNullOrWhiteSpace(name) ? provider : name.Trim(), provider, provider == "telegram" ? $"telegram:{chatId}" : effectiveUrl, on, events, existing?.LastResult ?? "尚未测试", keyword, !clearSigningSecret && (!string.IsNullOrWhiteSpace(signingSecret) || existing?.HasSigningSecret == true), chatId, threadId, existing?.Secret, existing?.RecentHistory, provider == "generic" ? effectiveUrl : null, templates ?? existing?.Templates ?? new Dictionary<string, string>()));
         return Task.FromResult(new ApiActionResult(true, "事件推送目标已保存（演示模式）。"));
     }
 
@@ -935,6 +982,18 @@ public sealed partial class SandboxTrackFerryApiClient : ITrackFerryApiClient
 
     public Task<ApiActionResult> ChangeAdminPasswordAsync(string currentPassword, string newPassword, CancellationToken ct = default)
         => Task.FromResult(new ApiActionResult(true, "管理密码已更新（演示模式）。"));
+
+    private string _sandboxBrandPreset = "koi";
+
+    public Task<BrandConfigModel?> GetBrandAsync(CancellationToken ct = default)
+        => Task.FromResult<BrandConfigModel?>(new BrandConfigModel(_sandboxBrandPreset, false, 0, null, null));
+
+    public Task<(ApiActionResult Result, BrandConfigModel? Brand)> SetBrandPresetAsync(string preset, CancellationToken ct = default)
+    {
+        _sandboxBrandPreset = string.IsNullOrWhiteSpace(preset) ? "koi" : preset.Trim();
+        var model = new BrandConfigModel(_sandboxBrandPreset, false, 0, null, null);
+        return Task.FromResult((new ApiActionResult(true, "已切换界面形象（演示模式）"), (BrandConfigModel?)model));
+    }
 
     public Task<FundingInfo?> GetFundingAsync(CancellationToken ct = default)
     {

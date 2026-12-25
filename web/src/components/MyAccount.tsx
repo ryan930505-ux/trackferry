@@ -118,9 +118,11 @@ export function MyAccountCard({ onLogout, playerOptions }: { onLogout: () => voi
               const key = `${d.kind}:${d.id}`;
               return (
                 <li key={key} className="kv-list-row">
-                  <div>
-                    <strong>{d.name}</strong>
-                    {d.current && <span className="pill">当前设备</span>}
+                  <div className="kv-list-main">
+                    <span className="kv-list-title">
+                      <strong>{d.name}</strong>
+                      {d.current && <span className="kv-badge">当前设备</span>}
+                    </span>
                     <small className="muted">
                       {platformText(d)}
                       {d.last_seen_at ? ` · 最近活跃 ${timeAgo(d.last_seen_at)}` : d.created_at ? ` · 登录于 ${timeAgo(d.created_at)}` : ''}
@@ -128,7 +130,7 @@ export function MyAccountCard({ onLogout, playerOptions }: { onLogout: () => voi
                   </div>
                   <button
                     type="button"
-                    className="btn btn-small btn-quiet"
+                    className="btn btn-small btn-quiet kv-list-act"
                     disabled={kicking === key}
                     onClick={() => void kick(d)}
                   >

@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,10 +39,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.trackferry.nativeapp.TrackFerryApp
 import com.trackferry.nativeapp.design.DesignTokens
 import com.trackferry.nativeapp.design.LiquidGlassSurface
 import com.trackferry.nativeapp.design.LocalPalette
@@ -51,11 +54,13 @@ import com.trackferry.nativeapp.design.TfVectorIcon
 import com.trackferry.nativeapp.design.ThemePreset
 import com.trackferry.nativeapp.design.rememberIosFlingBehavior
 import com.trackferry.nativeapp.design.spec
+import com.trackferry.nativeapp.model.ClientMeInfo
 import com.trackferry.nativeapp.model.DiscoveredServer
 import com.trackferry.nativeapp.model.PerformanceTier
 import com.trackferry.nativeapp.model.RouteStatus
 import com.trackferry.nativeapp.model.SandboxSimulationState
 import com.trackferry.nativeapp.model.ServerConfig
+import kotlinx.coroutines.flow.MutableStateFlow
 
 enum class MoreSubPage {
     Speakers,
@@ -67,13 +72,45 @@ enum class MoreSubPage {
     About,
 }
 
-private data class MoreRowSpec(
+internal data class MoreRowSpec(
     val page: MoreSubPage? = null,
     val label: String,
     val note: String,
     val iconPath: String,
     val listen: SheetRoute? = null,
 )
+
+internal fun canAccessMoreSubPage(
+    page: MoreSubPage,
+    canSettings: Boolean,
+    canManageAnyAlarm: Boolean,
+): Boolean {
+    if (canSettings) return true
+    return when (page) {
+        MoreSubPage.TV, MoreSubPage.Flow -> false
+        MoreSubPage.Speakers -> canManageAnyAlarm
+        MoreSubPage.Say, MoreSubPage.Settings, MoreSubPage.Diagnostics, MoreSubPage.About -> true
+    }
+}
+
+internal fun visibleMoreRows(
+    canSettings: Boolean,
+    canManageAnyAlarm: Boolean,
+): List<MoreRowSpec> = moreRows.filter { row ->
+    val page = row.page ?: return@filter true
+    canAccessMoreSubPage(page, canSettings = canSettings, canManageAnyAlarm = canManageAnyAlarm)
+}.map { row ->
+    when {
+        row.page == MoreSubPage.Speakers && !canSettings -> row.copy(
+            label = "音乐闹钟",
+            note = "管理授权音箱的音乐闹钟",
+        )
+        row.page == MoreSubPage.Settings && !canSettings -> row.copy(
+            note = "这台设备、我的账号、音质、关于",
+        )
+        else -> row
+    }
+}
 
 private val listeningRows = listOf(
     MoreRowSpec(label = "最近播放", note = "在这台设备上听过的歌", iconPath = "M12 7v5l4 2M4 9a8 8 0 1 1 0 6M4 4v5h5", listen = SheetRoute.History),
@@ -147,11 +184,24 @@ fun MoreScreen(
     onConsumePendingSubPage: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val app = remember(context) { context.applicationContext as? TrackFerryApp }
+    val currentMe by (app?.currentMe ?: remember { MutableStateFlow(ClientMeInfo()) }).collectAsState()
+    val canSettings = currentMe.canSettings
+    val canManageAnyAlarm = currentMe.canManageAnyAlarm
     var activeSubPage by remember { mutableStateOf<MoreSubPage?>(null) }
     LaunchedEffect(activeSubPage) { activeSubPage?.let { com.trackferry.nativeapp.core.DiagLog.i("页面", "更多 · ${it.name}") } }
-    androidx.compose.runtime.LaunchedEffect(pendingSubPage) {
+    LaunchedEffect(canSettings, canManageAnyAlarm) {
+        val cur = activeSubPage
+        if (cur != null && !canAccessMoreSubPage(cur, canSettings = canSettings, canManageAnyAlarm = canManageAnyAlarm)) {
+            activeSubPage = null
+        }
+    }
+    androidx.compose.runtime.LaunchedEffect(pendingSubPage, canSettings, canManageAnyAlarm) {
         if (pendingSubPage != null) {
-            activeSubPage = pendingSubPage
+            if (canAccessMoreSubPage(pendingSubPage, canSettings = canSettings, canManageAnyAlarm = canManageAnyAlarm)) {
+                activeSubPage = pendingSubPage
+            }
             onConsumePendingSubPage()
         }
     }
@@ -194,6 +244,8 @@ fun MoreScreen(
                 null -> MoreHomeContent(
                         themePreset = themePreset,
                         themeMode = themeMode,
+                        canSettings = canSettings,
+                        canManageAnyAlarm = canManageAnyAlarm,
                         onOpenThemeSheet = { actions?.openThemeSheet() },
                         onOpenSubPage = { activeSubPage = it },
                         onListen = if (localPlayerMode) actions?.openPlayerPanel else null,
@@ -245,11 +297,13 @@ fun MoreScreen(
 internal fun MoreHomeContent(
     themePreset: ThemePreset,
     themeMode: String = "system",
+    canSettings: Boolean = true,
+    canManageAnyAlarm: Boolean = true,
     onOpenThemeSheet: () -> Unit,
     onOpenSubPage: (MoreSubPage) -> Unit,
     onListen: ((SheetRoute) -> Unit)? = null,
 ) {
-    val rows = if (onListen == null) moreRows else listeningRows
+    val rows = if (onListen == null) visibleMoreRows(canSettings = canSettings, canManageAnyAlarm = canManageAnyAlarm) else listeningRows
     val palette = LocalPalette.current
     val fling = rememberIosFlingBehavior()
     val bottomClearance = contentBottomClearance(hasNowBar = true)

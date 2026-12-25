@@ -1,5 +1,10 @@
-.source-state .ne { display: flex; flex-wrap: wrap; gap: 0 10px; align-items: baseline; } .ne-name { max-width: 16em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.source-state .ne { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; } .ne-name { max-width: 16em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ne button { position: relative; padding: 0; border: 0; background: none; font: inherit; color: var(--stone); } .ne button::after { content: ''; position: absolute; inset: -11px -6px; } .ne button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.ne .ne-pref { display: inline-flex; align-items: center; gap: 5px; color: var(--ink2); cursor: pointer; } .ne .ne-pref:hover { text-decoration: none; color: var(--ink); } .ne .ne-pref:disabled { opacity: .55; cursor: default; }
+.ne .ne-pref i { position: relative; display: inline-block; width: 28px; height: 16px; border-radius: 99px; background: var(--switch-track); transition: background .2s; flex: none; }
+.ne .ne-pref i::after { content: ''; position: absolute; width: 12px; height: 12px; top: 2px; left: 2px; border-radius: 50%; background: var(--switch-knob); box-shadow: var(--switch-knob-shadow); transition: transform .25s var(--out); }
+.ne .ne-pref[aria-checked="true"] i { background: var(--stone); } .ne .ne-pref[aria-checked="true"] i::after { transform: translateX(12px); }
+.ne .ne-pref:focus-visible i { outline: 2px solid var(--stone); outline-offset: 2px; }
 .ne-login { margin: auto; padding: 0; width: min(320px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); border: 0; border-radius: 10px; background: var(--elevated); color: var(--ink); }
 .ne-login::backdrop { background: var(--backdrop-strong); } .ne-login > div { display: grid; justify-items: center; gap: 12px; padding: 24px; text-align: center; } .ne-login h3 { font-size: 18px; font-weight: 520; } .ne-login small { color: var(--ink3); }
 .ne-code { position: relative; display: grid; place-items: center; width: 208px; aspect-ratio: 1; border-radius: 8px; overflow: hidden; background: #fff; } .ne-code svg { width: 100%; height: 100%; } .ne-code.stale svg { opacity: .12; } .ne-code .btn { position: absolute; color: var(--node-origin); }

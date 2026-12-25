@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { api, type ApiError } from '../api';
 import { DARK_PRESETS, LIGHT_PRESETS, setThemeMode, setThemePreset, useTheme, type ThemeMode } from '../theme';
+import { forgetLists } from '../here';
 import { PhoneIcon, Setting } from './Setting';
 
 const MODES: readonly { value: ThemeMode; label: string }[] = [
@@ -35,6 +36,11 @@ export function ThisDevice() {
     } finally {
       setBusy(false);
     }
+  };
+  const [forgot, setForgot] = useState('');
+  const forget = async () => {
+    if (!confirm('清掉这台设备的播放列表？正在本机放的会停下，歌单和收藏不受影响。')) return;
+    try { await forgetLists(); setForgot('已清掉'); } catch (err) { setForgot((err as ApiError).message); }
   };
   const modeHint = theme.mode === 'system'
     ? `当前随系统为「${theme.preset.label}」`
@@ -90,7 +96,11 @@ export function ThisDevice() {
           ))}
         </div>
       </div>
-      <div className="kept"><div><b>各台设备自己记着的</b><small>外观主题、播放位置、本机列表、音效和歌词字号只在这台设备上；设置、收藏和歌单全家共用</small></div></div>
+      <div className="st-row">
+        <span><b>播放列表</b><small role="status">{forgot || '本机的播放列表和放到哪存在 NAS 上，只有这台设备能看到；30 天没用会自动删掉'}</small></span>
+        <button type="button" className="btn" onClick={forget}>清掉</button>
+      </div>
+      <div className="kept"><div><b>各台设备自己记着的</b><small>外观主题、音效和歌词字号只在这台设备上；设置、收藏和歌单全家共用</small></div></div>
     </Setting>
   );
 }

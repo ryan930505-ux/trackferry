@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
-	"os"
 	"testing"
 	"time"
 
@@ -121,9 +120,6 @@ func TestMP3(t *testing.T) {
 			t.Fatal("no frame at", at)
 		}
 		at += 144*128000/44100 + int(b[at+2]>>1&1)
-	}
-	if p := os.Getenv("TRACKFERRY_TEST_MP3"); p != "" { // to listen to
-		os.WriteFile(p, b, 0o644)
 	}
 	if _, err := MP3([]byte("no"), time.Minute); !errors.Is(err, ErrFormat) {
 		t.Fatal(err)

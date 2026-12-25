@@ -1,11 +1,19 @@
 import type { Command, Layer, LayerName, Route, TakeoverRun } from './api';
 import { phaseText, type Flow } from './live';
-import { isServer, pushed, stopLabel } from './route';
+import { isServer, pushed, stopLabel, type Lane } from './route';
 
-export type SourceName = LayerName;
+export type SourceName = Lane;
 export interface Visit { name: SourceName; from: number; to: number | null; layer: Layer | null }
 export interface Story {
   key: string; kind: 'command' | 'test' | 'try' | 'push'; said: string; device: string; deviceId?: string; commandId?: number;
+  /** The browser that put it on. */
+  by?: string;
+  /** 音箱自己接着放的，没有人点。 */
+  auto?: boolean;
+  /** 只用来断开连播，不显示。 */
+  cut?: boolean;
+  /** 实时编号，见 isStory。 */
+  flow?: string;
   /** Times are epoch ms on the server's clock. */
   start: number; seen: number; visits: Visit[]; decided: number | null; route: Route | null;
   run: TakeoverRun | null; landed: number | null; failed: boolean; end: number; open: boolean;
@@ -52,7 +60,8 @@ function make(s: Omit<Story, 'landed' | 'failed' | 'end' | 'visits' | 'decided'>
   }
   const steps = s.run?.steps ?? [];
   const runAt = s.run?.started_ms ?? 0;
-  const hit = steps.find((x) => x.step === 'confirmed') ?? steps.find((x) => x.step === 'fetched');
+  // 取流只说明音箱来取了数据，确认播放后才显示出声。
+  const hit = steps.find((x) => x.ok && x.step === 'confirmed');
   const landed = hit ? runAt + hit.at_ms : null;
   const decided = s.route ? (decidedAt ?? s.seen + s.route.ms) : null;
   const marks = [s.seen, decided ?? 0, ...visits.map((v) => v.to ?? 0), ...steps.filter((x) => !after.has(x.step) && (landed === null || runAt + x.at_ms <= landed + 1500)).map((x) => runAt + x.at_ms)];
@@ -61,7 +70,7 @@ function make(s: Omit<Story, 'landed' | 'failed' | 'end' | 'visits' | 'decided'>
 
 export function fromFlow(f: Flow): Story {
   return make({
-    key: f.command_id ? `c${f.command_id}` : f.kind === 'push' && f.run ? `r${f.run.id}` : `f${f.id}`, kind: f.kind, said: f.said, device: f.device ?? '', deviceId: f.device_id, commandId: f.command_id,
+    key: f.command_id ? `c${f.command_id}` : f.kind === 'push' && f.run ? `r${f.run.id}` : `f${f.id}`, kind: f.kind, said: f.said, by: f.by, auto: f.auto, flow: `f${f.id}`, device: f.device ?? '', deviceId: f.device_id, commandId: f.command_id,
     start: f.upstream_ms && f.upstream_ms < f.seen_ms ? f.upstream_ms : f.seen_ms, seen: f.seen_ms, layers: f.layers,
     route: f.route ?? pushed(f.run), decidedAt: f.route ? f.seen_ms + f.route.ms : f.seen_ms, run: f.run ?? null, open: !f.done, audio: f.audio, player: f.player, note: f.note,
   });
@@ -77,8 +86,11 @@ export function fromCommand(c: Command, run?: TakeoverRun): Story {
 }
 
 export function fromPush(r: TakeoverRun): Story {
-  return make({ key: `r${r.id}`, kind: 'push', said: r.song?.title ?? r.source, device: r.device_name, deviceId: r.device_id, start: r.started_ms, seen: r.started_ms, layers: {}, route: pushed(r), decidedAt: r.started_ms, run: r, open: false });
+  return make({ key: `r${r.id}`, kind: 'push', said: r.song?.title ?? r.source, auto: r.song?.auto, device: r.device_name, deviceId: r.device_id, start: r.started_ms, seen: r.started_ms, layers: {}, route: pushed(r), decidedAt: r.started_ms, run: r, open: false });
 }
+
+/** 口令和试音的接管记录。口令本身可能已经排到读取范围之外，留着断开前后两段连播。 */
+export const fromRun = (r: TakeoverRun): Story => r.kind === 'push' ? fromPush(r) : { ...fromPush(r), key: r.command_id ? `c${r.command_id}` : `r${r.id}`, auto: false, cut: true };
 
 /** In one phrase, what is going on at t. */
 export function phase(s: Story, t: number): string {
@@ -86,11 +98,11 @@ export function phase(s: Story, t: number): string {
   if (s.kind !== 'test' && s.kind !== 'push' && (s.decided === null || t < s.decided)) {
     const v = s.visits.filter((x) => t >= x.from && (x.to === null || t < x.to));
     if (v.some((x) => x.layer?.opinion)) return '曲库里有同名歌，正在问原唱是谁';
-    return v.length && s.visits.length ? `正在问${v.map((x) => stopLabel[x.name]).join('和')}` : '正在想';
+    return v.length && s.visits.length ? `正在问${v.map((x) => stopLabel[x.name as LayerName]).join('和')}` : '正在想';
   }
   if (s.route?.decision === 'native') return s.route.reason || '交给小爱';
   if (!s.run) return s.note || (s.route?.preview ? '只观察，没有出声' : s.open ? '准备音频' : '没有接管');
-  const done = (s.run.steps ?? []).filter((x) => s.run!.started_ms + x.at_ms <= t).map((x) => x.step);
+  const done = (s.run.steps ?? []).filter((x) => x.ok && s.run!.started_ms + x.at_ms <= t).map((x) => x.step);
   const last = s.open ? s.player?.phase : undefined;
   if (last && s.landed && t >= s.landed) return phaseText[last];
   if (done.includes('ended')) return '放完了';
@@ -99,7 +111,9 @@ export function phase(s: Story, t: number): string {
   if (done.includes('released')) return '让给小爱';
   if (done.includes('confirmed')) return s.open ? '已经放上' : '放过了';
   if (s.failed && t >= s.end - 900) return '没有接管成功';
-  if (done.includes('fetched')) return '音箱在取歌';
+  if (s.run.outcome === 'cancelled' && t >= s.end - 900) return '已取消';
+  if (done.includes('fetched')) return s.open ? '音箱在取歌' : '已取流，播放未确认';
+  if (!s.open && s.run.outcome === 'dispatched' && t >= s.end - 900) return '已下发，播放未确认';
   if (done.includes('play')) return '已推给音箱，等它来取';
   if (done.includes('mute')) return '小爱已静音，正在停下';
   return '正在接管';

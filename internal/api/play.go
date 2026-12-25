@@ -60,18 +60,19 @@ func (s *Server) speaker(w http.ResponseWriter, r *http.Request, id string) (sto
 
 // playRequest is what is to be played on a speaker.
 type playRequest struct {
-	Source   string  `json:"source"` // favorites | playlist | artist | album | picks | track | online
-	ID       string  `json:"id"`     // the playlist, album or online song
-	Name     string  `json:"name"`   // the artist
-	Track    int64   `json:"track_id"`
-	Ref      string  `json:"ref"` // the song of a list to begin with, when it is not in the library
-	Position int64   `json:"position_ms"`
-	Only     string  `json:"only"`      // "library": only the library's songs of the list
-	Order    string  `json:"order"`     // "title": an album's songs by their titles
-	Tracks   []int64 `json:"track_ids"` // the discovery draw already on screen
-	Title    string  `json:"title"`
-	Artist   string  `json:"artist"`
-	Songs    []struct {
+	Source    string  `json:"source"` // favorites | playlist | artist | album | folder | library | picks | track | online
+	ID        string  `json:"id"`     // the playlist, album or online song
+	Name      string  `json:"name"`   // the artist
+	Track     int64   `json:"track_id"`
+	Ref       string  `json:"ref"` // the song of a list to begin with, when it is not in the library
+	Position  int64   `json:"position_ms"`
+	FromStart bool    `json:"from_start"`
+	Only      string  `json:"only"`      // "library": only the library's songs of the list
+	Order     string  `json:"order"`     // "title": an album's songs by their titles; library: added | name
+	Tracks    []int64 `json:"track_ids"` // the discovery draw already on screen
+	Title     string  `json:"title"`
+	Artist    string  `json:"artist"`
+	Songs     []struct {
 		Key     string `json:"key"`
 		TrackID int64  `json:"track_id"`
 		Title   string `json:"title"`
@@ -172,7 +173,7 @@ func (s *Server) playOn(w http.ResponseWriter, r *http.Request, d store.Device, 
 		s.answerRun(w, r, d)(s.Dispatcher.Push(r.Context(), d, routing.FromOnline(found)))
 		return
 	}
-	list, songs, ok := s.collectSongs(w, r, req.Source, req.ID, req.Name, req.Tracks, req.Only, req.Order)
+	list, songs, ok := s.collectSongs(w, r, req.Source, req.ID, req.Name, req.Tracks, req.Only, req.Order, true)
 	if !ok {
 		return
 	}
@@ -182,10 +183,12 @@ func (s *Server) playOn(w http.ResponseWriter, r *http.Request, d store.Device, 
 		return
 	}
 	answer := s.answerRun(w, r, d) // who had the speaker, before it changes hands
-	key, rules := s.playlistScope(r, req.Source, req.ID)
+	key, rules := s.playlistScope(r, req.Source, req.ID, req.Only)
 	scope := takeover.Continuation{}
-	if rules.Ordered {
+	if rules.Ordered || req.Source == "folder" && req.FromStart {
 		scope.Mode = takeover.ModeOrder
+	} else if req.Source == "library_random" {
+		scope.Mode = takeover.ModeShuffle
 	}
 	if rules.Remember {
 		scope.PlaylistID, scope.SessionMS = key, time.Now().UnixMilli()
@@ -195,6 +198,9 @@ func (s *Server) playOn(w http.ResponseWriter, r *http.Request, d store.Device, 
 		return
 	}
 	pos := req.Position
+	if at < 0 && req.FromStart && req.Source == "folder" {
+		at, pos = 0, 0
+	}
 	if at < 0 && pos == 0 {
 		if idx, savedPos, ok := resumeStart(songs, s.resumeOf(r.Context(), key, rules, songs)); ok {
 			at, pos = idx, savedPos

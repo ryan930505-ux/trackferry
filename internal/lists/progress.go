@@ -3,12 +3,15 @@ package lists
 import (
 	"context"
 	"errors"
+	"iter"
 	"slices"
 	"strings"
 	"time"
 
 	"golang.org/x/text/collate"
 	"golang.org/x/text/language"
+
+	"trackferry/internal/library"
 	"trackferry/internal/store"
 )
 
@@ -19,12 +22,13 @@ type Listening struct {
 }
 
 type Resume struct {
-	Ref      string `json:"ref"`
-	TrackID  int64  `json:"track_id,omitempty"`
-	Online   string `json:"online,omitempty"`
-	Title    string `json:"title"`
-	Position int64  `json:"position_ms"`
-	Index    int    `json:"index"`
+	Ref       string `json:"ref"`
+	TrackID   int64  `json:"track_id,omitempty"`
+	Online    string `json:"online,omitempty"`
+	Title     string `json:"title"`
+	Position  int64  `json:"position_ms"`
+	Index     int    `json:"index"`
+	Recursive bool   `json:"recursive,omitempty"`
 }
 
 // PlaylistKey retains the server identity even if library priorities are reordered.
@@ -47,8 +51,21 @@ func (s *Service) ListAliases(ctx context.Context, id string) []string {
 	return out
 }
 
+const recursiveSuffix = ":recursive"
+
+// FolderPlaybackKey shares listening rules but keeps progress per scope.
+func FolderPlaybackKey(id string, recursive bool) string {
+	if recursive {
+		return FolderKey(id) + recursiveSuffix
+	}
+	return FolderKey(id)
+}
+
 func (s *Service) PlaylistListening(ctx context.Context, id string) Listening {
 	id = s.PlaylistKey(ctx, id)
+	if strings.HasPrefix(id, libFolderPrefix) {
+		id = strings.TrimSuffix(id, recursiveSuffix)
+	}
 	v, _ := s.St.Setting(ctx, "lists.listening:"+id)
 	return Listening{Ordered: strings.Contains(v, "o"), Remember: strings.Contains(v, "r"), ByTitle: strings.Contains(v, "t")}
 }
@@ -57,7 +74,14 @@ func (s *Service) SetPlaylistListening(ctx context.Context, id string, rules Lis
 	if fixedOnline(id) {
 		return ErrReadOnly
 	}
-	if _, _, err := s.Playlist(ctx, id); err != nil {
+	if fid, folder := strings.CutPrefix(id, libFolderPrefix); folder {
+		if s.Lib == nil || fid == "" {
+			return ErrNoList
+		}
+		if _, ok := s.Lib.Snapshot().FolderNode(fid); !ok {
+			return ErrNoList
+		}
+	} else if _, _, err := s.Playlist(ctx, id); err != nil {
 		return err
 	}
 	id = s.PlaylistKey(ctx, id)
@@ -80,42 +104,104 @@ func sortPlaylist(entries []Entry) {
 }
 
 func (s *Service) ResumePlaylist(ctx context.Context, id string, entries []Entry) *Resume {
+	return s.ResumeEntries(ctx, id, slices.Values(entries))
+}
+
+func (s *Service) ResumeEntries(ctx context.Context, id string, rows iter.Seq[Entry]) *Resume {
 	if !s.PlaylistListening(ctx, id).Remember {
 		return nil
 	}
-	key := s.PlaylistKey(ctx, id)
-	progress, err := s.St.PlaylistProgress(ctx, key)
-	if err != nil || progress.SessionMS == 0 {
+	p, err := s.St.PlaylistProgress(ctx, s.PlaylistKey(ctx, id))
+	if err != nil {
 		return nil
 	}
-	track := progress.TrackID
-	if t, ok := s.Lib.Track(track); ok {
-		track = t.ID
+	return s.resumeRows(p, rows, strings.HasPrefix(id, libFolderPrefix) && strings.HasSuffix(id, recursiveSuffix))
+}
+
+func (s *Service) progressTrack(p store.PlaylistProgress) int64 {
+	if p.TrackID == 0 || s.Lib == nil {
+		return p.TrackID
 	}
+	if t, ok := s.Lib.Track(p.TrackID); ok {
+		return t.ID
+	}
+	if p.TrackPath != "" {
+		if t, ok := s.Lib.ByListPath(p.TrackPath); ok {
+			return t.ID
+		}
+	}
+	return p.TrackID
+}
+
+func (s *Service) resumeRows(p store.PlaylistProgress, rows iter.Seq[Entry], recursive bool) *Resume {
+	if p.SessionMS == 0 {
+		return nil
+	}
+	track := s.progressTrack(p)
 	found := false
-	for i, e := range entries {
+	i := -1
+	for e := range rows {
+		i++
 		if !found {
-			if !(e.Track != nil && track > 0 && e.Track.ID == track || e.Key != "" && e.Key == progress.Online) {
+			if !(e.Track != nil && track > 0 && e.Track.ID == track || e.Key != "" && e.Key == p.Online) {
 				continue
 			}
 			found = true
-			if progress.Finished {
+			if p.Finished {
 				continue
 			}
 		}
 		if e.State == StateMissing {
 			continue
 		}
-		out := &Resume{Ref: e.Ref, Title: e.Title, Online: e.Key, Index: i}
+		out := &Resume{Ref: e.Ref, Title: e.Title, Online: e.Key, Index: i, Recursive: recursive}
 		if e.Track != nil {
 			out.TrackID = e.Track.ID
 		}
-		if !progress.Finished {
-			out.Position = progress.Position
+		if !p.Finished {
+			out.Position = p.Position
 		}
 		return out
 	}
 	return nil
+}
+
+// The overview shows the newest session. An explicit queue only resumes
+// its own session, including when the last direct track has finished.
+func (s *Service) FolderResume(ctx context.Context, view library.SyncSnapshot, detail library.FolderDetail, only, sort string) *Resume {
+	id := detail.Folder.ID
+	read := func(rec bool) store.PlaylistProgress {
+		p, _ := s.St.PlaylistProgress(ctx, s.PlaylistKey(ctx, FolderPlaybackKey(id, rec)))
+		return p
+	}
+	rec := only == "recursive"
+	p := read(rec)
+	if only == "" {
+		sub := read(true)
+		if sub.SessionMS > p.SessionMS || sub.SessionMS == p.SessionMS && sub.SampleMS > p.SampleMS {
+			rec, p = true, sub
+		} else if p.SessionMS != 0 {
+			// Legacy clients used the direct key for a descendant.
+			track := s.progressTrack(p)
+			rec = !slices.ContainsFunc(detail.Tracks, func(t store.TrackRow) bool { return t.ID == track })
+		}
+	}
+	if p.SessionMS == 0 {
+		return nil
+	}
+	rows := slices.Values(detail.Tracks)
+	if rec && only == "" {
+		rows = view.FolderRows(id, true, sort)
+	}
+	return s.resumeRows(p, func(yield func(Entry) bool) {
+		// Only the current row is needed while the iterator is suspended.
+		var row store.TrackRow
+		for row = range rows {
+			if !yield(Entry{Ref: refLibrary + row.ListPath(), Title: row.Title, Track: &row, State: StateLibrary}) {
+				return
+			}
+		}
+	}, rec)
 }
 
 func (s *Service) RecordPlaylistProgress(ctx context.Context, id string, p store.PlaylistProgress) error {
@@ -125,6 +211,15 @@ func (s *Service) RecordPlaylistProgress(ctx context.Context, id string, p store
 	}
 	if !s.PlaylistListening(ctx, id).Remember {
 		return nil
+	}
+	if p.TrackID > 0 && s.Lib != nil {
+		t, ok := s.Lib.Track(p.TrackID)
+		if !ok && strings.HasPrefix(id, libFolderPrefix) {
+			return nil
+		}
+		if ok && t.GUID == "" {
+			p.TrackPath = t.ListPath()
+		}
 	}
 	return s.St.SavePlaylistProgress(ctx, s.PlaylistKey(ctx, id), p)
 }

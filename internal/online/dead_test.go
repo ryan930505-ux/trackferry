@@ -3,7 +3,10 @@ package online
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -110,4 +113,47 @@ func TestTwoSongsAreGotReady(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+}
+
+// 列表靠这个版本号认出「能放／不能放」变了：每种变化都要变，没变化时不动，到期也算。
+func TestDeadRevision(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := New(slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+		was := s.DeadRevision()
+		changed := func(want bool, what string) {
+			t.Helper()
+			now := s.DeadRevision()
+			if (now != was) != want {
+				t.Fatal(what, was, now)
+			}
+			was = now
+		}
+		s.clearDead("kuwo:1", "甲", "乙")
+		s.forgetDead()
+		changed(false, "本来就没有")
+		s.markDead("kuwo:1", "甲", "乙", "没有版权")
+		changed(true, "记下")
+		time.Sleep(time.Hour)
+		s.markDead("kuwo:1", "甲", "乙", "没有版权")
+		s.markDead("kuwo:2", "丙", "丁", "没有版权")
+		changed(true, "又一首")
+		s.clearDead("kuwo:2", "丙", "丁")
+		changed(true, "又能放了")
+		s.markDead("kuwo:1", "甲", "乙", "没有版权")
+		changed(false, "再记一次同样的")
+		time.Sleep(deadFor - time.Minute)
+		changed(false, "还没到期")
+		if _, dead := s.Dead("kuwo:1", "", ""); !dead {
+			t.Fatal("提前忘了")
+		}
+		time.Sleep(2 * time.Minute)
+		if _, dead := s.Dead("kuwo:1", "", ""); dead {
+			t.Fatal("到期还记着")
+		}
+		changed(true, "到期")
+		s.markDead("kuwo:3", "", "", "x")
+		changed(true, "到期后再记")
+		s.forgetDead()
+		changed(true, "全忘掉")
+	})
 }

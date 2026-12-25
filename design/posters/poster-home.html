@@ -1,0 +1,43 @@
+<!doctype html><meta charset="utf-8">
+<style>
+#cottage{width:27vw;left:4%;bottom:26%;filter:drop-shadow(0 1vw 1vw #06111466);-webkit-box-reflect:below 0 linear-gradient(transparent 72%,#0006)}
+#network{width:100%;top:0;stroke:#95f4eb;stroke-width:4;fill:none;filter:drop-shadow(0 0 12px #76edfb)}
+#player{left:43.8%;width:12.4%;bottom:26%}
+#player img{width:65%;position:absolute;left:18%;top:31%;z-index:2;filter:drop-shadow(0 0 1vw #77edf980)}
+#message{left:73%;width:10%;bottom:25%;container-type:inline-size;transform:perspective(1600px) rotateY(-10deg) rotate(6deg);-webkit-box-reflect:below 0 linear-gradient(transparent 76%,#0005)}
+#message .screen{aspect-ratio:1/1.94;background:radial-gradient(ellipse at 60% 88%,#ffdb90,transparent 35%),linear-gradient(150deg,#08202d,#367685 60%,#de845b)}
+#message .screen:before{content:'';position:absolute;inset:74% 0 0;background:linear-gradient(#346473,#0c2232);clip-path:polygon(0 10%,40% 54%,60% 45%,100% 8%,100% 100%,0 100%)}
+#notice{width:20%;left:71.5%;top:39%;padding:1.05vw 1.3vw;background:#fff9ec;border-radius:1.3vw;color:#102128;font-size:2.1vw;line-height:1.38;box-shadow:0 .8vw 2vw #06101770}
+#notice b{display:block;font:650 1.8vw system-ui;color:#35626c;margin-bottom:.25vw}
+.caption{top:78%;width:32%;font:650 3.05vw/1.2 TF,system-ui;text-align:center;text-shadow:0 3px 16px #03121b}
+.caption p{margin:.45vw 0 0;font-size:2.1vw;color:#e5f6fa}
+</style>
+<main data-size="2400x1000" data-light=".23" data-horizon=".70" data-base="#112339 #061624 #10293b" data-tint="#ffaf77" data-sky="#3b8b91">
+  <header class="center" style="top:4%"><h1>把音乐，<em>接进家里。</em></h1></header>
+  <svg id="network" viewBox="0 0 2400 1000">
+    <ellipse cx="1200" cy="706" rx="330" ry="54" opacity=".38"/><ellipse cx="1200" cy="706" rx="246" ry="40" opacity=".6"/>
+    <path d="M634 507H754C859 507 820 373 956 373H1200C1470 373 1456 529 1628 529H1780"/>
+    <g fill="#ffe7ad"><circle cx="855" cy="424" r="12"/><circle cx="1538" cy="507" r="12"/></g>
+    <path d="M1134 294q66-64 132 0 M1165 318q35-34 70 0" stroke-linecap="round" stroke-width="9"/>
+  </svg>
+  <svg id="cottage" viewBox="0 0 640 400">
+    <defs>
+      <linearGradient id="wood" x2="0" y2="1"><stop stop-color="#32505e"/><stop offset="1" stop-color="#091d28"/></linearGradient>
+      <linearGradient id="light" x2=".2" y2="1"><stop stop-color="#ffe8af"/><stop offset=".42" stop-color="#e79854"/><stop offset="1" stop-color="#875037"/></linearGradient>
+    </defs>
+    <path fill="url(#wood)" d="M39 390V199L225 32H411L533 183H602V390Z"/>
+    <path fill="#081720" d="M39 203L225 31L399 193V390H39Z"/>
+    <path fill="#152c38" stroke="#668390" stroke-width="4" d="M11 200L222 9H428L578 198H393L224 43L40 213Z"/>
+    <path fill="url(#light)" d="M74 360V207L222 76L364 207V360Z M431 360V245H573V360Z"/>
+    <path stroke="#192631" stroke-width="13" d="M222 62V375M146 127V375M296 124V375M66 232H369M502 230V370"/>
+    <path stroke="#131c24" stroke-width="4" d="M184 123V159M327 182V217"/>
+    <path fill="#23201c" d="M161 178L176 157H191L205 178Z M311 225L322 211H332L343 225Z"/>
+    <path fill="#0e1e27" d="M95 368V320H120V303H249V320H273V366ZM440 368V332H551V366Z M383 190H629V218H383ZM0 383H640V400H0Z"/>
+  </svg>
+  <div id="player" class="speaker" data-art="fish"></div>
+  <div id="message" class="phone"><div class="shell"><div class="screen"></div></div></div>
+  <div id="notice"><b>TrackFerry</b>客厅开始放歌了</div>
+  <div class="caption" style="left:1.5%">Home Assistant<p>音箱接入智能家居</p></div>
+  <div class="caption" style="left:34%">开放接口<p>点歌、切歌、调音量</p></div>
+  <div class="caption" style="left:63%">事件推送<p>播放消息推到群里</p></div>
+</main>

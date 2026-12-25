@@ -290,8 +290,58 @@ private fun fundingSourceLabel(f: FundingViewData): String {
         "self" -> "实时"
         "github" -> "来自 GitHub"
         "mirror" -> "来自 GitHub 镜像"
+        FUNDING_LOADING -> "正在读取最新进度…"
         "saved" -> "网络不通，显示 $whenText 读到的"
         else -> "网络不通，显示这个版本自带的"
+    }
+}
+
+internal const val FUNDING_LOADING = "loading"
+
+/** 占位条：内容还在路上，一道光从左往右扫。 */
+@Composable
+private fun WaitingBone(modifier: Modifier, shape: androidx.compose.ui.graphics.Shape = CircleShape) {
+    val ink = LocalPalette.current.ink
+    val sweep by rememberInfiniteTransition(label = "WaitingBone").animateFloat(
+        initialValue = -0.6f,
+        targetValue = 1.6f,
+        animationSpec = infiniteRepeatable(tween(1_600, easing = LinearEasing), RepeatMode.Restart),
+        label = "WaitingSweep",
+    )
+    Canvas(modifier.clip(shape)) {
+        val x = size.width * sweep
+        val half = size.width * 0.4f
+        drawRect(ink.copy(alpha = 0.07f))
+        drawRect(
+            Brush.horizontalGradient(
+                listOf(Color.Transparent, ink.copy(alpha = 0.12f), Color.Transparent),
+                startX = x - half,
+                endX = x + half,
+            ),
+        )
+    }
+}
+
+/** 名片形状的占位：圆头像加两行字。 */
+@Composable
+private fun WaitingCard() {
+    val palette = LocalPalette.current
+    val layout = DesignTokens.Layout
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(layout.gutterDp))
+            .background(palette.ink.copy(alpha = 0.035f))
+            .border(DesignTokens.Glass.borderWidth, palette.line, RoundedCornerShape(layout.gutterDp))
+            .padding(layout.gutterDp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(layout.dockBottomMarginDp),
+    ) {
+        WaitingBone(Modifier.size(layout.nowBarCoverSizeDp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(layout.trackCoverRadiusDp)) {
+            WaitingBone(Modifier.fillMaxWidth().height(layout.playerCoverRadiusDp))
+            WaitingBone(Modifier.fillMaxWidth(0.56f).height(layout.playerCoverRadiusDp))
+        }
     }
 }
 
@@ -302,7 +352,8 @@ object FundingCache {
     @Volatile
     private var lastKey: String = ""
 
-    fun current(): FundingViewData = cached ?: builtinFundingData()
+    /** 还没读到时标成 loading，界面据此显示等待动画，不把 ¥0 当成结果。 */
+    fun current(): FundingViewData = cached ?: builtinFundingData().copy(from = FUNDING_LOADING)
 
     suspend fun prefetch(app: TrackFerryApp): FundingViewData {
         val cfg = app.serverConfig.value
@@ -352,6 +403,7 @@ fun FundingAndCrewSection(
     val top = goals.lastOrNull()?.at?.coerceAtLeast(1.0) ?: 1.0
     val progress = (funding.raised / top).toFloat().coerceIn(0f, 1f)
     val nextGoal = goals.firstOrNull { it.at > funding.raised }
+    val waiting = funding.from == FUNDING_LOADING
     val isLiveSource = funding.from == "self" || funding.from == "github" || funding.from == "mirror"
 
     // 独立微光容器 .fund（严格对齐 funding.css:1-8 深浅双主题）
@@ -438,7 +490,10 @@ fun FundingAndCrewSection(
                     verticalAlignment = Alignment.Bottom,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text(
+                    if (waiting) WaitingBone(
+                        Modifier.width(DesignTokens.Layout.playerCoverDp * 1.6f).height(DesignTokens.Layout.nowBarCoverSizeDp),
+                        RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp),
+                    ) else Text(
                         text = formatYuan(funding.raised),
                         style = TextStyle(
                             brush = Brush.verticalGradient(
@@ -450,7 +505,7 @@ fun FundingAndCrewSection(
                             letterSpacing = DesignTokens.TypeSize.dockLabel * (-0.06f),
                         ),
                     )
-                    if (nextGoal != null) {
+                    if (nextGoal != null && !waiting) {
                         Column(horizontalAlignment = Alignment.End) {
                             Text("这一程", color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
                             Text(
@@ -469,7 +524,9 @@ fun FundingAndCrewSection(
                         fontSize = DesignTokens.TypeSize.caption,
                     )
                     Text(
-                        text = if (nextGoal != null) {
+                        text = if (waiting) {
+                            "正在读取最新进度…"
+                        } else if (nextGoal != null) {
                             "离「${nextGoal.title}」还差 ${formatYuan((nextGoal.at - funding.raised).coerceAtLeast(0.0))}"
                         } else {
                             "全部解锁，开工！"
@@ -528,7 +585,7 @@ fun FundingAndCrewSection(
 
             // .fund-goals（深浅双主题卡片，funding.css:17-18 & 89-96）
             Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp)) {
-                goals.forEachIndexed { idx, g ->
+                if (waiting) repeat(2) { WaitingCard() } else goals.forEachIndexed { idx, g ->
                     val reached = funding.raised >= g.at
                     val doing = !reached && g == nextGoal
                     val badgeLabel = when {
@@ -639,7 +696,7 @@ fun FundingAndCrewSection(
             }
 
             // .fund-door（同路人登船票：深浅双主题纸质船票 + 上下半圆撕口 + 打孔虚线 + 淡金存根与条形码）
-            PartnersBoardingTicket(
+            if (waiting) WaitingCard() else PartnersBoardingTicket(
                 partners = funding.partners,
                 backers = funding.backers,
                 onClick = onOpenPartners,
@@ -1157,7 +1214,7 @@ private fun FundingRiverStage(
         val fishX = (totalW * visualP - DesignTokens.Layout.trackCoverSizeDp * 0.7f)
             .coerceIn(DesignTokens.Layout.dockCapsulePaddingDp, (totalW - DesignTokens.Layout.trackCoverSizeDp).coerceAtLeast(DesignTokens.Layout.dockCapsulePaddingDp))
         Image(
-            painter = painterResource(id = R.drawable.fish_mark),
+            painter = com.trackferry.nativeapp.core.rememberBrandMarkPainter(),
             contentDescription = null,
             contentScale = ContentScale.Fit,
             modifier = Modifier
@@ -1742,6 +1799,7 @@ fun PartnersFullScreen(
             )
         }
     }
+    val waiting = funding.from == FUNDING_LOADING
     val total = max(funding.backers, mates.size)
     val top = mates.take(3)
     val latest = remember(mates) {
@@ -1878,7 +1936,12 @@ fun PartnersFullScreen(
                         fontSize = DesignTokens.TypeSize.caption,
                         lineHeight = DesignTokens.TypeSize.bodyMediumLineHeight,
                     )
-                    Row(
+                    if (waiting) Text(
+                        text = "正在请同路人登船…",
+                        color = palette.ink2,
+                        fontSize = DesignTokens.TypeSize.body,
+                        modifier = Modifier.padding(top = DesignTokens.Layout.trackCoverRadiusDp),
+                    ) else Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = DesignTokens.Layout.trackCoverRadiusDp),
@@ -1916,6 +1979,9 @@ fun PartnersFullScreen(
                     }
                 }
             }
+
+        // 名单还在路上：先摆好名片的位置
+        if (waiting) items(6) { WaitingCard() }
 
         // 3. 前三名领奖台（1:1 复刻 Partners.tsx Podium + partners.css:71-95 & 185-190）
         if (top.isNotEmpty()) {
@@ -2889,7 +2955,7 @@ private fun PartnersOrbitStage(
         // 锦鲤居中悬停在光柱顶（zIndex = 100f，后半环头像自动藏在鱼后、前半环浮在鱼前）
         val fishSize = DesignTokens.Layout.playerCoverDp
         Image(
-            painter = painterResource(id = R.drawable.fish_mark),
+            painter = com.trackferry.nativeapp.core.rememberBrandMarkPainter(),
             contentDescription = null,
             contentScale = ContentScale.Fit,
             modifier = Modifier

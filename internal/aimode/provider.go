@@ -23,6 +23,13 @@ type providerHTTPError struct{ code int }
 
 func (e *providerHTTPError) Error() string { return fmt.Sprintf("服务返回 HTTP %d", e.code) }
 
+var (
+	errConnect = errors.New("无法连接服务，请确认地址和 NAS 网络")
+	errDenied  = errors.New("服务拒绝访问，请检查 API 密钥和权限")
+	errMissing = errors.New("服务接口或模型不存在，请核对地址、协议和模型 ID")
+	errLimited = errors.New("服务达到调用频率或额度限制")
+)
+
 var providerClient = &http.Client{Timeout: 45 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 func validChat(kind string) bool {
@@ -75,7 +82,7 @@ func call(ctx context.Context, p Provider, method, path string, data any) (*http
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, errors.New("无法连接服务，请确认地址和 NAS 网络")
+		return nil, errConnect
 	}
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return resp, nil
@@ -83,11 +90,11 @@ func call(ctx context.Context, p Provider, method, path string, data any) (*http
 	resp.Body.Close()
 	switch resp.StatusCode {
 	case 401, 403:
-		return nil, errors.New("服务拒绝访问，请检查 API 密钥和权限")
+		return nil, errDenied
 	case 404:
-		return nil, errors.New("服务接口或模型不存在，请核对地址、协议和模型 ID")
+		return nil, errMissing
 	case 429:
-		return nil, errors.New("服务达到调用频率或额度限制")
+		return nil, errLimited
 	default:
 		return nil, &providerHTTPError{code: resp.StatusCode}
 	}

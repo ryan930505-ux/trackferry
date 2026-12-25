@@ -10,7 +10,7 @@ object ListRules {
     const val FOLLOW = 500
     /** 把不在曲库里的一串在线歌推到音箱或电视时，从选中那首起最多带多少首 */
     const val PUSH_MOST = 200
-    /** 一个播放列表最多多少首 */
+    /** 把整份列表发给设备自己放时最多多少首；网页本机、音箱和投屏的列表留在服务端，不受它限制 */
     const val MAX_QUEUE = 20000
     /** 「接下来」先列当前之后的歌；只有列表循环时，才把当前之前的歌接在后面。随机放完一轮会重新打乱，所以不接。 */
     val WRAP_MODES: Set<String> = setOf("loop")

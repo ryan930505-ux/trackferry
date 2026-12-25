@@ -4,8 +4,7 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 zero=0000000000000000000000000000000000000000
 remote="${1:-origin}"
-tested=
-native_checked=
+test=0
 while read -r _ sha ref old; do
   case "$ref" in
     refs/tags/v*)
@@ -22,31 +21,12 @@ while read -r _ sha ref old; do
       ;;
   esac
   [ "$sha" != "$zero" ] || continue
-  if [ "$old" != "$zero" ] && git cat-file -e "$old" 2>/dev/null; then
-    node scripts/check-commits.mjs "$old..$sha"
-    changed="$(git diff --name-only "$old" "$sha")"
-  else
-    node scripts/check-commits.mjs "$sha" --not --remotes="$remote"
-    changed="$(git log --name-only --format= "$sha" --not --remotes="$remote")"
-  fi
-  if grep -Eq '^(native-core/|windows-native/|android-native/|android-tv/|web/src/(lyrics|playlist|playback|here|api|handoff|tv)\.ts|web/tests/sharedPlayback|scripts/(.*native|publish|release|hooks/)|internal/(api|lists|tv|names|update)/|docs/openapi-client-v1.yaml|\.github/workflows/)' <<< "$changed"; then
-    revision="$(git rev-parse "$sha^{commit}")"
-    if [ "$native_checked" != "$revision" ] &&
-       { git cat-file -e "$revision:scripts/check-native.sh" 2>/dev/null || git cat-file -e "$old:scripts/check-native.sh" 2>/dev/null; }; then
-      python3 scripts/check-native.py --revision "$revision"
-      native_checked="$revision"
-    fi
-  fi
-  # 网页界面、设计基准或演示数据动了：实测布局、截图和基准比，原生端以 spec.json 为准
-  if [ -z "${parity:-}" ] && printf '%s\n' "$changed" | grep -Eq '^(web/src/|web/index\.html|design/|cmd/demo/)'; then
-    parity=1
-    echo "核对设计基准…"
-    node design/parity/parity.mjs all || { echo "✗ 网页和设计基准对不上，见上面；有意改的用 --write 更新基准并提交" >&2; exit 1; }
-  fi
-  if [ -z "$tested" ]; then
-    tested=1
-    echo "测试中…"
-    go vet ./... && go test ./... >/dev/null || { echo "✗ Go 测试没有通过：go test ./..." >&2; exit 1; }
-    (cd web && npm run --silent typecheck && npm test --silent >/dev/null) || { echo "✗ 管理页检查没有通过：cd web && npm test" >&2; exit 1; }
-  fi
+  if [ "$old" != "$zero" ] && git cat-file -e "$old" 2>/dev/null; then range=("$old..$sha"); else range=("$sha" --not --remotes="$remote"); fi
+  node scripts/check-commits.mjs "${range[@]}"
+  [ -z "$(git rev-list -1 "${range[@]}")" ] || test=1 # 标签指向已推送的提交时没有新内容，不用再测
 done
+if [ $test = 1 ]; then
+  [ -z "$(git status --porcelain)" ] || echo "注意：工作区有没提交的改动，下面测的是工作区，不是要推送的提交" >&2
+  echo "验证中（测过且没变的会跳过）…"
+  scripts/verify.sh || { echo "✗ 验证没有通过，见上" >&2; exit 1; }
+fi

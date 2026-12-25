@@ -26,8 +26,11 @@
             <!-- AI 问答分区时：总开关和保存放在页头右侧 -->
             <StackPanel x:Name="AiHeaderActions" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Spacing="12" Visibility="Collapsed">
                 <TextBlock Text="AI 问答" FontSize="13" Foreground="{ThemeResource TfInk2Brush}" VerticalAlignment="Center" />
-                <ToggleSwitch x:Name="AiEnabledToggle" OnContent="已开启" OffContent="已关闭" MinWidth="0" VerticalAlignment="Center" />
-                <Button Style="{StaticResource TfPrimaryButtonStyle}" Content="保存" Click="OnSaveAiConfigClick" FontSize="13" />
+                <Border CornerRadius="999" BorderThickness="1" BorderBrush="{ThemeResource TfLineBrush}" Padding="8,1" VerticalAlignment="Center">
+                    <TextBlock Text="仅供娱乐" FontSize="11" Foreground="{ThemeResource TfStoneBrush}" />
+                </Border>
+                <ToggleSwitch x:Name="AiEnabledToggle" IsEnabled="False" OnContent="已开启" OffContent="已关闭" MinWidth="0" VerticalAlignment="Center" />
+                <Button x:Name="SaveAiBtn" IsEnabled="False" Style="{StaticResource TfPrimaryButtonStyle}" Content="保存" Click="OnSaveAiConfigClick" FontSize="13" />
             </StackPanel>
         </Grid>
 
@@ -64,7 +67,7 @@
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
                                 <Button Content="刷新节假日日历" Click="OnRefreshCalendarClick" CornerRadius="10" Padding="12,7" FontSize="12.5" />
                                 <Button x:Name="CancelEditAlarmBtn" Content="取消编辑" Click="OnCancelEditAlarmClick" CornerRadius="10" Padding="12,7" FontSize="12.5" Visibility="Collapsed" />
-                                <Button Style="{StaticResource TfPrimaryButtonStyle}" x:Name="SaveAlarmBtn" Content="创建闹钟" Click="OnCreateAlarmClick" FontSize="13" />
+                                <Button Style="{StaticResource TfPrimaryButtonStyle}" x:Name="SaveAlarmBtn" IsEnabled="False" Content="创建闹钟" Click="OnCreateAlarmClick" FontSize="13" />
                             </StackPanel>
                         </Grid>
 
@@ -112,10 +115,10 @@
                             </ComboBox>
                             <StackPanel Grid.Row="1" Grid.Column="4" VerticalAlignment="Bottom" Spacing="4">
                                 <Grid>
-                                    <TextBlock Text="唤醒音量" FontSize="12" Foreground="{ThemeResource TfInk2Brush}" />
+                                    <TextBlock x:Name="AlarmVolumeTitleText" Text="唤醒音量" FontSize="12" Foreground="{ThemeResource TfInk2Brush}" />
                                     <TextBlock x:Name="AlarmVolumeValueText" Text="40%" FontSize="12" Foreground="{ThemeResource TfStoneBrush}" HorizontalAlignment="Right" />
                                 </Grid>
-                                <Slider x:Name="AlarmVolumeSlider" Minimum="10" Maximum="100" Value="40" ValueChanged="OnAlarmVolumeChanged" />
+                                <Slider x:Name="AlarmVolumeSlider" Minimum="0" Maximum="100" Value="40" ValueChanged="OnAlarmVolumeChanged" />
                             </StackPanel>
                         </Grid>
 
@@ -152,7 +155,11 @@
                 <ColumnDefinition Width="*" MaxWidth="1120" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <Border CornerRadius="18" Background="{ThemeResource TfPanelBrush}" BorderBrush="{ThemeResource TfLineBrush}" BorderThickness="1">
+            <StackPanel x:Name="AiLoadPanel" Spacing="12">
+                <TextBlock x:Name="AiLoadText" Text="正在读取 AI 配置…" TextWrapping="Wrap" />
+                <Button x:Name="RetryAiBtn" Content="重试" Click="OnRetryAiClick" Visibility="Collapsed" />
+            </StackPanel>
+            <Border x:Name="AiEditor" Visibility="Collapsed" CornerRadius="18" Background="{ThemeResource TfPanelBrush}" BorderBrush="{ThemeResource TfLineBrush}" BorderThickness="1">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="200" />
@@ -174,9 +181,14 @@
                             <Button x:Name="AiSecHistoryBtn" Content="运行记录" Tag="history" Click="OnAiSectionClick" />
                         </StackPanel>
                         <StackPanel Grid.Row="1" Spacing="6" Padding="12,12,8,2" BorderBrush="{ThemeResource TfLineBrush}" BorderThickness="0,1,0,0">
+                            <TextBlock Text="实际测试体验较差，仅供娱乐。不同音箱表现不一，出问题时附上&#x201C;运行记录&#x201D;反馈。" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,8" Foreground="{ThemeResource TfInk3Brush}" />
                             <TextBlock Text="进入口令" FontSize="11" CharacterSpacing="90" Foreground="{ThemeResource TfInk3Brush}" />
                             <TextBlock FontSize="13" TextWrapping="Wrap" Foreground="{ThemeResource TfInk2Brush}">
                                 <Run Text="小爱同学，" /><Run x:Name="AiCuePhraseRun" Text="进入 AI 模式" FontWeight="SemiBold" Foreground="{ThemeResource TfStoneBrush}" />
+                            </TextBlock>
+                            <TextBlock x:Name="AiCueOnceLabel" Text="只问一句" FontSize="11" CharacterSpacing="90" Margin="0,4,0,0" Visibility="Collapsed" Foreground="{ThemeResource TfInk3Brush}" />
+                            <TextBlock x:Name="AiCueOnceText" FontSize="13" TextWrapping="Wrap" Visibility="Collapsed" Foreground="{ThemeResource TfInk2Brush}">
+                                <Run Text="小爱同学，" /><Run x:Name="AiCueOnceRun" Text="请问" FontWeight="SemiBold" Foreground="{ThemeResource TfStoneBrush}" /><Run Text="……" />
                             </TextBlock>
                             <TextBlock Text="退出口令" FontSize="11" CharacterSpacing="90" Margin="0,4,0,0" Foreground="{ThemeResource TfInk3Brush}" />
                             <TextBlock Text="退出 AI 模式" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource TfStoneBrush}" />
@@ -184,7 +196,7 @@
                     </Grid>
 
                     <!-- 右：当前分区 -->
-                    <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto">
+                    <ScrollViewer x:Name="AiEditorScroll" Grid.Column="1" VerticalScrollBarVisibility="Auto">
                         <Grid Padding="28,24,28,28">
 
                     <!-- 分区 1：回答模型 -->
@@ -330,6 +342,10 @@
                             <TextBlock Text="只有设为「观察」或「接管」的音箱才能进入 AI 问答。" FontSize="13.5" TextWrapping="Wrap" Foreground="{ThemeResource TfInk2Brush}" />
                         </StackPanel>
                         <TextBox x:Name="AiTriggerBox" Header="进入口令（小爱同学，…）" PlaceholderText="进入 AI 模式" MaxWidth="360" HorizontalAlignment="Stretch" MaxLength="30" TextChanged="OnAiTriggerChanged" />
+                        <StackPanel x:Name="AiOpenersPanel" Spacing="6" Visibility="Collapsed">
+                            <TextBox x:Name="AiOpenersBox" Header="一句话提问的开头（多个用顿号隔开）" PlaceholderText="留空就关闭" MaxWidth="360" HorizontalAlignment="Stretch" TextChanged="OnAiOpenersChanged" />
+                            <TextBlock Text="只问一句：说「小爱同学，请问……」，直接回答，答完就结束。连着聊：先说进入口令，听到「已进入」再问。" FontSize="12.5" TextWrapping="Wrap" Foreground="{ThemeResource TfInk2Brush}" />
+                        </StackPanel>
                         <StackPanel x:Name="AiTargetDevicesStack" Spacing="8" />
                         <Border CornerRadius="10" Padding="14,10" Background="{ThemeResource TfElevatedBrush}">
                             <StackPanel Spacing="2">

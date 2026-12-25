@@ -70,6 +70,8 @@ type ready struct {
 type ahead struct {
 	mu     sync.Mutex
 	dead   map[string]deadMark
+	rev    uint64    // changes with what dead says
+	expiry time.Time // when the first of dead runs out
 	next   map[string]Want
 	ready  map[string]ready
 	asking map[string]bool
@@ -88,43 +90,84 @@ func (s *Service) Dead(key, title, artist string) (string, bool) {
 	a := &s.ahead
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	now := time.Now()
-	for _, k := range []string{key, nameMark(title, artist)} {
-		if k == "" {
-			continue
-		}
-		if m, ok := a.dead[k]; ok {
-			if now.Before(m.until) {
-				return m.why, true
-			}
-			delete(a.dead, k)
-		}
-	}
+	a.expire()
+	marks := []string{key, nameMark(title, artist)}
 	if t, ar, ok := ByName(key); ok {
-		if m, ok := a.dead[nameMark(t, ar)]; ok && now.Before(m.until) {
+		marks = append(marks, nameMark(t, ar))
+	}
+	for _, k := range marks {
+		if m, ok := a.dead[k]; ok && k != "" {
 			return m.why, true
 		}
 	}
 	return "", false
 }
 
+// DeadRevision changes whenever Dead may answer differently than before, also when a mark
+// runs out by itself.
+func (s *Service) DeadRevision() uint64 {
+	a := &s.ahead
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.expire()
+	return a.rev
+}
+
+// expire drops the marks that ran out. a.mu is held.
+func (a *ahead) expire() {
+	now := time.Now()
+	if len(a.dead) == 0 || now.Before(a.expiry) {
+		return
+	}
+	a.expiry = now.Add(deadFor)
+	for k, m := range a.dead {
+		if !now.Before(m.until) {
+			delete(a.dead, k)
+			a.rev++
+		} else if m.until.Before(a.expiry) {
+			a.expiry = m.until
+		}
+	}
+}
+
+// mark notes that a song does not play. a.mu is held.
+func (a *ahead) mark(k string, m deadMark) {
+	if len(a.dead) == 0 {
+		a.expiry = m.until
+	}
+	if was, ok := a.dead[k]; !ok || was.why != m.why {
+		a.rev++
+	}
+	a.dead[k] = m
+}
+
+// unmark takes that back. a.mu is held.
+func (a *ahead) unmark(k string) {
+	if _, ok := a.dead[k]; ok {
+		delete(a.dead, k)
+		a.rev++
+	}
+}
+
 func (s *Service) markDead(key, title, artist, why string) {
 	a := &s.ahead
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.expire()
 	if a.dead == nil {
 		a.dead = map[string]deadMark{}
 	}
 	if len(a.dead) > followMost {
 		clear(a.dead)
+		a.rev++
 	}
 	m := deadMark{until: time.Now().Add(deadFor), why: why}
-	a.dead[key] = m
+	a.mark(key, m)
 	if t, ar, ok := ByName(key); ok {
 		title, artist = t, ar
 	}
 	if n := nameMark(title, artist); n != "" {
-		a.dead[n] = m
+		a.mark(n, m)
 	}
 	delete(a.ready, key)
 	s.log.Info("音源　记下放不了的歌", "歌名", title, "歌手", artist, "原因", why)
@@ -134,12 +177,12 @@ func (s *Service) clearDead(key, title, artist string) {
 	a := &s.ahead
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	delete(a.dead, key)
+	a.unmark(key)
 	if t, ar, ok := ByName(key); ok {
 		title, artist = t, ar
 	}
 	if n := nameMark(title, artist); n != "" {
-		delete(a.dead, n)
+		a.unmark(n)
 	}
 }
 
@@ -147,7 +190,10 @@ func (s *Service) clearDead(key, title, artist string) {
 func (s *Service) forgetDead() {
 	a := &s.ahead
 	a.mu.Lock()
-	clear(a.dead)
+	if len(a.dead) > 0 {
+		clear(a.dead)
+		a.rev++
+	}
 	a.mu.Unlock()
 }
 
@@ -157,7 +203,13 @@ func (s *Service) Follow(order []Want) {
 	a := &s.ahead
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.next == nil || len(a.next)+len(order) > followMost {
+	online := 0 // only these are kept: a long list of the library's songs pushes nobody else's out
+	for _, w := range order {
+		if w.Key != "" {
+			online++
+		}
+	}
+	if a.next == nil || len(a.next)+online > followMost {
 		a.next = map[string]Want{}
 	}
 	for i := 0; i+1 < len(order); i++ {

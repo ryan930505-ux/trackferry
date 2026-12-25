@@ -1,6 +1,7 @@
 package com.trackferry.nativeapp.ui
 
 import android.os.Build
+import com.trackferry.nativeapp.network.AdminApiHelper
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -79,10 +80,8 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -95,6 +94,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -121,7 +121,6 @@ import com.trackferry.nativeapp.design.spec
 import com.trackferry.nativeapp.design.toIcon
 import com.trackferry.nativeapp.model.CommentItem
 import com.trackferry.nativeapp.model.LyricLine
-import com.trackferry.nativeapp.model.LyricWord
 import com.trackferry.nativeapp.model.OutputKind
 import com.trackferry.nativeapp.model.OutputTarget
 import com.trackferry.nativeapp.model.PerformanceTier
@@ -134,10 +133,8 @@ import com.trackferry.nativeapp.stage.SpectrumOverlay
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
-import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 private enum class LyricFontSize(val label: String, val activeSp: Float, val idleSp: Float, val lineHeightSp: Float) {
     Small("小", 20f, 18f, 27f),
@@ -145,55 +142,50 @@ private enum class LyricFontSize(val label: String, val activeSp: Float, val idl
     Large("大", 28f, 24f, 37f),
 }
 
-private data class FloatingBubbleState(
-    val key: Int,
-    val comment: CommentItem,
-    val xFraction: Float,
-    val bornSec: Float,
-    val lifeSec: Float,
-)
-
-private val BUBBLE_SPOTS = floatArrayOf(0.04f, 0.42f, 0.18f, 0.56f, 0.08f, 0.32f, 0.50f, 0.24f)
-private val BubbleRiseEasing = CubicBezierEasing(0.3f, 0.1f, 0.5f, 1f)
-private val BubbleShape = RoundedCornerShape(
-    topStart = 18.dp,
-    topEnd = 18.dp,
-    bottomEnd = 18.dp,
-    bottomStart = 6.dp,
-)
-
-private fun commentGlyphCount(text: String): Int = text.count { !it.isWhitespace() }
-
-private fun bubbleRiseLifeSec(comment: CommentItem): Float =
-    (8f + commentGlyphCount(comment.content) / 14f).coerceIn(9f, 14f)
-
-private val YEAR_REGEX = Regex("(19|20)\\d{2}")
-
-internal fun extractCommentYear(timeLabel: String): String {
-    val trimmed = timeLabel.trim()
-    if (trimmed.isEmpty()) return ""
-    return YEAR_REGEX.find(trimmed)?.value ?: trimmed
-}
-
 /**
- * 格式化点赞数（对齐 `Comments.tsx:likes`）：3.2万、12万、1,234。
+ * 顶部品牌栏：播放页和手机竖屏 MV 共用，图案与字标位置、大小、边距完全重合。
  */
-internal fun formatLikesCount(n: Int): String = when {
-    n >= 100_000_000 -> {
-        val v = n / 100_000_000.0
-        val s = String.format(Locale.US, "%.1f", v).removeSuffix(".0")
-        "${s}亿"
+@Composable
+internal fun BrandTopBar(
+    modifier: Modifier = Modifier,
+    withSpec: Boolean = false,
+    end: @Composable () -> Unit = {},
+) {
+    val palette = LocalPalette.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(
+                top = DesignTokens.Layout.trackCoverRadiusDp,
+                start = DesignTokens.Layout.trackCoverRadiusDp * 2,
+                end = DesignTokens.Layout.gutterDp,
+            )
+            .height(DesignTokens.Layout.topbarBrandIconDp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Image(
+            painter = com.trackferry.nativeapp.core.rememberBrandMarkPainter(),
+            contentDescription = "TrackFerry",
+            modifier = Modifier
+                .size(DesignTokens.Layout.topbarBrandIconDp)
+                .then(if (withSpec) Modifier.spec(id = "topbar.fish") else Modifier),
+        )
+        Spacer(Modifier.width(DesignTokens.Layout.dockCapsulePaddingDp + DesignTokens.Layout.dockCapsulePaddingDp / 2))
+        Image(
+            painter = painterResource(R.drawable.brand_wordmark),
+            contentDescription = "TrackFerry",
+            contentScale = ContentScale.Fit,
+            colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(palette.inkBright),
+            modifier = Modifier
+                .width(DesignTokens.Layout.controlMainIconDp * 2 + DesignTokens.Layout.gutterDp + DesignTokens.Layout.dockCapsulePaddingDp / 2)
+                .height(DesignTokens.Layout.dockLensRadiusDp)
+                .then(if (withSpec) Modifier.spec(id = "topbar.wordmark") else Modifier),
+        )
+        Box(
+            contentAlignment = Alignment.CenterEnd,
+            modifier = Modifier.weight(1f).padding(start = DesignTokens.Layout.spaceLgDp),
+        ) { end() }
     }
-    n >= 10_000 -> {
-        val v = n / 10_000.0
-        val s = if (n >= 100_000) {
-            String.format(Locale.US, "%.0f", v)
-        } else {
-            String.format(Locale.US, "%.1f", v).removeSuffix(".0")
-        }
-        "${s}万"
-    }
-    else -> String.format(Locale.US, "%,d", n)
 }
 
 @Composable
@@ -214,7 +206,7 @@ fun HomeScreen(
     onOpenEqSheet: () -> Unit,
     onOpenOutputSheet: () -> Unit,
     onOpenSwitchOutputSheet: () -> Unit = onOpenOutputSheet,
-    onOpenCommentsSheet: () -> Unit,
+    onOpenCommentsSheet: (at: String?) -> Unit,
     onToggleCommentBubbles: () -> Unit,
     onOpenHistorySheet: () -> Unit,
     onOpenFlowPage: () -> Unit = {},
@@ -235,11 +227,15 @@ fun HomeScreen(
     onToggleTranslation: () -> Unit = {},
     dockClearance: androidx.compose.ui.unit.Dp = DesignTokens.Layout.dockHeightDp + DesignTokens.Layout.dockBottomMarginDp,
     modifier: Modifier = Modifier,
+    /** 顶栏右侧的空位，和品牌字同一行，不盖住任何内容。 */
+    topBarEnd: @Composable () -> Unit = {},
 ) {
     val palette = LocalPalette.current
     val tabActive = LocalTabActive.current
     val context = androidx.compose.ui.platform.LocalContext.current
     val app = remember(context) { context.applicationContext as? com.trackferry.nativeapp.TrackFerryApp }
+    val currentMe = app?.currentMe?.collectAsState()?.value ?: com.trackferry.nativeapp.model.ClientMeInfo()
+    val canOpenFlow = canAccessMoreSubPage(MoreSubPage.Flow, currentMe.canSettings, currentMe.canManageAnyAlarm)
     val clockFlow = LocalPlaybackClock.current
     val clockAnchor = clockFlow?.collectAsState()?.value
     val overridePosMs: Long? = when {
@@ -260,6 +256,16 @@ fun HomeScreen(
     var songTech by remember(track?.id, playback.qualityTier) { mutableStateOf<SongTech?>(null) }
     var acquireBusy by remember(track?.id) { mutableStateOf(false) }
     var acquireDone by remember(track?.id) { mutableStateOf(false) }
+    val isLive = AdminApiHelper.rememberIsLive(app)
+    var acquireReady by remember(app, listen, isLive) { mutableStateOf(!listen && !isLive) }
+    LaunchedEffect(app, listen, isLive) {
+        acquireReady = when {
+            listen || app == null -> false
+            !isLive -> true
+            else -> AdminApiHelper.requestJson(app, "GET", "/api/acquire")
+                .getOrNull()?.optJSONObject("status")?.optBoolean("ready", false) == true
+        }
+    }
     var inlineVolumeOpen by remember(activeOutput.id) { mutableStateOf(false) }
     var inlineVolumeLastTouch by remember(activeOutput.id) { mutableIntStateOf(0) }
 
@@ -345,37 +351,9 @@ fun HomeScreen(
                 + DesignTokens.Layout.spaceXlDp),
     ) {
         // 手机横屏高度很紧，品牌栏让位给歌词和播控
-        if (!isShortWide || cfg.screenHeightDp >= 480)
-        // 1. 顶栏 .topbar（严格对齐 spec.json：topbar.fish x=16 y=8 40×40，topbar.wordmark x=62 y=14.5 100×27）
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(
-                    top = DesignTokens.Layout.trackCoverRadiusDp,
-                    start = DesignTokens.Layout.trackCoverRadiusDp * 2,
-                    end = DesignTokens.Layout.gutterDp,
-                )
-                .height(DesignTokens.Layout.topbarBrandIconDp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Image(
-                painter = painterResource(R.drawable.fish_mark),
-                contentDescription = "TrackFerry",
-                modifier = Modifier
-                    .size(DesignTokens.Layout.topbarBrandIconDp)
-                    .spec(id = "topbar.fish"),
-            )
-            Spacer(Modifier.width(DesignTokens.Layout.dockCapsulePaddingDp + DesignTokens.Layout.dockCapsulePaddingDp / 2))
-            Image(
-                painter = painterResource(R.drawable.brand_wordmark),
-                contentDescription = "TrackFerry",
-                contentScale = ContentScale.Fit,
-                colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(palette.inkBright),
-                modifier = Modifier
-                    .width(DesignTokens.Layout.controlMainIconDp * 2 + DesignTokens.Layout.gutterDp + DesignTokens.Layout.dockCapsulePaddingDp / 2)
-                    .height(DesignTokens.Layout.dockLensRadiusDp)
-                    .spec(id = "topbar.wordmark"),
-            )
+        if (!isShortWide || cfg.screenHeightDp >= 480) {
+            // 1. 顶栏 .topbar（严格对齐 spec.json：topbar.fish x=16 y=8 40×40，topbar.wordmark x=62 y=14.5 100×27）
+            BrandTopBar(withSpec = true, end = topBarEnd)
         }
 
         // 内外网切网提示条（仅模拟或真实切网时轻巧浮现）
@@ -664,7 +642,7 @@ fun HomeScreen(
                                 active = false,
                                 onClick = onOpenSwitchOutputSheet,
                             )
-                            if (isSpeakerOutput) {
+                            if (isSpeakerOutput && canOpenFlow) {
                                 DeckFootIconButton(
                                     icon = TfIcon.FlowRoute,
                                     active = false,
@@ -675,7 +653,7 @@ fun HomeScreen(
                                 active = playback.showCommentBubbles && comments.isNotEmpty(),
                                 hasComments = comments.isNotEmpty(),
                                 onToggleBubbles = onToggleCommentBubbles,
-                                onOpenComments = onOpenCommentsSheet,
+                                onOpenComments = { onOpenCommentsSheet(null) },
                             )
                         }
                         if (listen) Box(Modifier.spec("listen.home.history").semantics { contentDescription = "最近播放" }) {
@@ -716,7 +694,7 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.Center,
                 ) {
                     Image(
-                        painter = painterResource(R.drawable.fish_idle),
+                        painter = com.trackferry.nativeapp.core.rememberBrandHeroPainter(animate = tabActive),
                         contentDescription = "在本机上听",
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
@@ -785,7 +763,7 @@ fun HomeScreen(
                 ) {
                     Spacer(Modifier.height(DesignTokens.Layout.dockHeightDp + DesignTokens.Layout.dockCapsulePaddingDp / 2))
                     Image(
-                        painter = painterResource(R.drawable.fish_idle),
+                        painter = com.trackferry.nativeapp.core.rememberBrandHeroPainter(animate = tabActive),
                         contentDescription = "在本机上听",
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
@@ -851,7 +829,7 @@ fun HomeScreen(
                 ) {
                     val isOnlineTrack = track.id.contains(':') || track.id.toLongOrNull() == null
                     val tech = songTech
-                    val keyedFrom = if (isOnlineTrack) SourceCatalog.onlineFrom(track.id, track.sourceKey.takeIf { it != "library" }) else ""
+                    val keyedFrom = if (isOnlineTrack) SourceCatalog.onlineFrom(track.id, track.sourceKey.takeIf { it != "library" && it != "online" }) else ""
                     val playedFrom = if (!isOnlineTrack) {
                         when (tech?.origin) {
                             "server" -> tech.brand.ifBlank { "server" }
@@ -860,7 +838,8 @@ fun HomeScreen(
                             else -> track.sourceKey.ifBlank { "library" }
                         }
                     } else {
-                        tech?.source?.ifBlank { null } ?: keyedFrom.ifBlank { track.sourceKey }
+                        // 按歌名找的还没找到时不写来源，免得先写错、过一会儿又变
+                        tech?.source?.ifBlank { null } ?: keyedFrom
                     }
                     val resolvedUpstream = if (isOnlineTrack) {
                         SourceCatalog.resolveOrigin(tech?.upstream?.ifBlank { null } ?: track.origin)
@@ -981,8 +960,12 @@ fun HomeScreen(
                             size = DesignTokens.Layout.chipRadiusDp,
                         )
                     }
-                    // 对齐 Home.tsx:495 AcquireButton：在线歌曲展示「转存到曲库」下载键
-                    if (isOnlineTrack && !listen) {
+                    if (LocalMv.current.has(track)) {
+                        Spacer(Modifier.width(DesignTokens.Layout.dockCapsulePaddingDp))
+                        MvTag(track, big = true)
+                    }
+                    // 对齐 Home.tsx:495 AcquireButton：在线歌曲且服务端已配置转存时展示「转存到曲库」下载键
+                    if (isOnlineTrack && !listen && acquireReady) {
                         Spacer(Modifier.width(DesignTokens.Layout.dockCapsulePaddingDp / 2))
                         Box(
                             modifier = Modifier
@@ -1025,6 +1008,8 @@ fun HomeScreen(
                 }
             }
 
+            var showLyricPicker by remember(track.id) { mutableStateOf(false) }
+
             // 公共歌词右下角微调工具条
             @Composable
             fun LyricToolsAnchor(modifier: Modifier) {
@@ -1051,24 +1036,53 @@ fun HomeScreen(
                                     lyricFontSize = it
                                     app?.preferences?.saveLyricFontSize(it.name)
                                 },
+                                onOpenSourcePicker = { showLyricPicker = true },
                                 onClose = { showLyricTools = false },
                             )
                         } else {
-                            Box(
-                                modifier = Modifier
-                                    .size(DesignTokens.Layout.chipHeightDp)
-                                    .clip(CircleShape)
-                                    .clickable { showLyricTools = true },
-                                contentAlignment = Alignment.Center,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockCapsulePaddingDp),
                             ) {
-                                TfVectorIcon(
-                                    icon = TfIcon.LyricOffset,
-                                    tint = if (playback.lyricOffsetMs != 0L) palette.stone else palette.ink3,
-                                    size = DesignTokens.Layout.gutterDp,
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(DesignTokens.Layout.chipHeightDp)
+                                        .clip(CircleShape)
+                                        .clickable { showLyricPicker = true },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    TfVectorIcon(
+                                        icon = TfIcon.Search,
+                                        tint = palette.ink3,
+                                        size = DesignTokens.Layout.gutterDp,
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(DesignTokens.Layout.chipHeightDp)
+                                        .clip(CircleShape)
+                                        .clickable { showLyricTools = true },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    TfVectorIcon(
+                                        icon = TfIcon.LyricOffset,
+                                        tint = if (playback.lyricOffsetMs != 0L) palette.stone else palette.ink3,
+                                        size = DesignTokens.Layout.gutterDp,
+                                    )
+                                }
                             }
                         }
                     }
+                }
+                if (showLyricPicker) {
+                    LyricsPickerDialog(
+                        app = app,
+                        track = track,
+                        onApplied = { raw ->
+                            app?.networkRepository?.replaceLyrics(track.id, raw)
+                        },
+                        onDismiss = { showLyricPicker = false },
+                    )
                 }
             }
 
@@ -1466,6 +1480,7 @@ private fun LyricInlineToolsBar(
     onAdjustOffset: (Long) -> Unit,
     onResetOffset: () -> Unit,
     onSelectFontSize: (LyricFontSize) -> Unit,
+    onOpenSourcePicker: () -> Unit = {},
     onClose: () -> Unit,
 ) {
     val palette = LocalPalette.current
@@ -1521,6 +1536,11 @@ private fun LyricInlineToolsBar(
                     horizontalPad = DesignTokens.Layout.playerCoverRadiusDp,
                 ) { onToggleTranslation() }
             }
+            InlineToolChip(
+                label = "源",
+                active = false,
+                horizontalPad = DesignTokens.Layout.playerCoverRadiusDp,
+            ) { onOpenSourcePicker() }
         }
 
         Box(
@@ -1567,29 +1587,6 @@ private fun InlineToolChip(
             maxLines = 1,
         )
     }
-}
-
-/**
- * 根据逐字时间戳与当前有效播放进度计算平滑卡拉 OK 扫色比例 [0f, 1f]。
- */
-private fun computeKaraokeProgress(words: List<LyricWord>, effectivePositionMs: Long): Float {
-    if (words.isEmpty()) return 0f
-    var totalWeight = 0f
-    var litWeight = 0f
-    for (w in words) {
-        val weight = w.text.length.coerceAtLeast(1).toFloat()
-        totalWeight += weight
-        when {
-            effectivePositionMs >= w.endMs -> litWeight += weight
-            effectivePositionMs > w.startMs -> {
-                val span = (w.endMs - w.startMs).coerceAtLeast(1L).toFloat()
-                val frac = ((effectivePositionMs - w.startMs).toFloat() / span).coerceIn(0f, 1f)
-                litWeight += weight * frac
-            }
-        }
-    }
-    if (totalWeight <= 0f) return 0f
-    return (litWeight / totalWeight).coerceIn(0f, 1f)
 }
 
 @Composable
@@ -1713,7 +1710,7 @@ private fun LyricsStageArea(
                     .alpha(lineAlpha)
                     .padding(vertical = 2.dp),
             ) {
-                if (isActive && line.words.isNotEmpty()) {
+                if (isActive) {
                     KaraokeActiveLineText(
                         line = line,
                         align = align,
@@ -1722,15 +1719,16 @@ private fun LyricsStageArea(
                         fallbackPositionMs = fallbackPositionMs,
                         offsetMs = offsetMs,
                         fontSize = fontSize,
+                        everyFrame = line.words.isNotEmpty() || performanceTier != PerformanceTier.Low,
                     )
                 } else {
                     Text(
                         text = line.text,
                         textAlign = align,
                         color = smoothColor,
-                        fontSize = if (isActive) fontSize.activeSp.sp else fontSize.idleSp.sp,
+                        fontSize = fontSize.idleSp.sp,
                         lineHeight = fontSize.lineHeightSp.sp,
-                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                        fontWeight = FontWeight.Medium,
                     )
                 }
 
@@ -1757,8 +1755,8 @@ private fun LyricsStageArea(
 }
 
 /**
- * 独立卡拉 OK 逐字渐变活跃行：仅在存在逐字时间戳（line.words 非空）时局部以 30fps 更新当前这一行，
- * 绝不连带重组外层 HomeScreen 或整个歌词 LazyColumn。
+ * 正在唱的这一行：有逐字时间就跟着字走，没有就按这一句的时长匀速扫过。
+ * 进度只触发这一行重绘，绝不连带重组外层 HomeScreen 或整个歌词 LazyColumn。
  */
 @Composable
 private fun KaraokeActiveLineText(
@@ -1769,30 +1767,35 @@ private fun KaraokeActiveLineText(
     fallbackPositionMs: Long,
     offsetMs: Long,
     fontSize: LyricFontSize,
+    everyFrame: Boolean,
 ) {
     val palette = LocalPalette.current
     val tabActive = LocalTabActive.current
     // 进度只在绘制阶段读：每帧刷新扫色，但整行不重组、不重排（以前 33ms 一次重组，高刷屏上会一格一格跳）
     val progress = remember(line) {
-        val initPos = (overridePositionMs ?: clockAnchor?.positionAt(System.currentTimeMillis()) ?: fallbackPositionMs) + offsetMs
-        mutableFloatStateOf(computeKaraokeProgress(line.words, initPos))
+        val initPos = (overridePositionMs ?: clockAnchor?.positionAt(System.currentTimeMillis()) ?: fallbackPositionMs)
+        mutableFloatStateOf(LyricsParser.lineProgress(line, initPos, offsetMs))
     }
 
-    LaunchedEffect(line, clockAnchor, overridePositionMs, fallbackPositionMs, offsetMs, tabActive) {
+    LaunchedEffect(line, clockAnchor, overridePositionMs, fallbackPositionMs, offsetMs, tabActive, everyFrame) {
+        fun position() = overridePositionMs ?: clockAnchor?.positionAt(System.currentTimeMillis()) ?: fallbackPositionMs
         fun sample() {
-            val pos = (overridePositionMs ?: clockAnchor?.positionAt(System.currentTimeMillis()) ?: fallbackPositionMs) + offsetMs
-            progress.floatValue = computeKaraokeProgress(line.words, pos)
+            progress.floatValue = LyricsParser.lineProgress(line, position(), offsetMs)
         }
         sample()
         if (overridePositionMs != null || clockAnchor == null || !tabActive || !clockAnchor.isPlaying) {
             return@LaunchedEffect
         }
         while (progress.floatValue < 1f) {
+            // 前奏里还没开唱，不用每帧醒来；省电档的匀速扫过和网页一样每秒约 30 次
+            val wait = line.startMs - offsetMs - position()
+            if (wait > 0L) delay(wait) else if (!everyFrame) delay(33L)
             withFrameNanos { sample() }
         }
     }
 
     val glowColor = if (palette.isDark) palette.stoneSoft.copy(alpha = 0.95f) else palette.stone
+    var sweep by remember { mutableStateOf<Pair<TextLayoutResult, List<SweepRow>>?>(null) }
     Text(
         text = line.text,
         textAlign = align,
@@ -1802,358 +1805,20 @@ private fun KaraokeActiveLineText(
             lineHeight = fontSize.lineHeightSp.sp,
             fontWeight = FontWeight.Bold,
         ),
-        // 字形先画成亮色，再用同一条渐变按 SrcIn 着色：效果与渐变画笔写字一致，进度变化只触发重绘
-        modifier = Modifier
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithContent {
-                drawContent()
-                val p = progress.floatValue
-                when {
-                    p >= 0.999f -> Unit
-                    p <= 0.001f -> drawRect(color = palette.ink2, blendMode = BlendMode.SrcIn)
-                    else -> {
-                        val soft = 0.045f
-                        val lead = (p - soft).coerceIn(0f, 1f)
-                        val mid = p.coerceIn(lead, 1f)
-                        val tail = (p + soft).coerceIn(mid, 1f)
-                        drawRect(
-                            brush = Brush.horizontalGradient(
-                                0.00f to palette.inkBright,
-                                lead to palette.inkBright,
-                                mid to glowColor,
-                                tail to palette.ink2,
-                                1.00f to palette.ink2,
-                            ),
-                            blendMode = BlendMode.SrcIn,
-                        )
-                    }
-                }
-            },
+        onTextLayout = { sweep = it to sweepRows(it) },
+        modifier = Modifier.drawWithContent {
+            val (layout, rows) = sweep ?: return@drawWithContent
+            val soft = size.width * 0.045f
+            val total = rows.last().total.coerceAtLeast(1f)
+            // 没开唱时整句是暗的，唱完时整句是亮的，过渡色不留在两头
+            val p = when (val at = progress.floatValue) {
+                in 0f..0.001f -> -soft / total
+                in 0.999f..1f -> 1f + soft / total
+                else -> at
+            }
+            drawSweep(layout, rows, p, palette.inkBright, glowColor, palette.ink2, behind = soft, ahead = soft)
+        },
     )
-}
-
-/**
- * 热评飘浮气泡叠层（严格对齐 `Comments.tsx:78-135` + `comments.css:1-51`）：
- * - 手机端在舞台中部靠右区域升起（`left: 38% + x*0.3`，`max-width: 62% - x*0.3`），不压左侧歌词；
- * - 最多同时浮起 4 条（`AT_ONCE = 4`），每 2600ms 浮起 1 条，上升周期 9~14 秒，带 `-3dp ~ +3dp` 左右摇摆；
- * - 点击任意气泡立刻暂停全部气泡并横铺全宽展开（`lit` 态）：暖白/纯白高对比卡片，正文 `15.sp` 可滚动（最大 42% 屏高），
- *   底行显示用户名 + 点赞数 + 年份，底部胶囊按钮「全部热评 N」打开完整热评抽屉；点击空白处恢复浮起。
- */
-@Composable
-private fun CommentBubblesOverlay(
-    trackKey: String,
-    comments: List<CommentItem>,
-    paused: Boolean,
-    onOpenAllComments: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val palette = LocalPalette.current
-    val actions = LocalTrackFerryActions.current
-    val density = LocalDensity.current
-    val tabActive = LocalTabActive.current
-    val screenHeightDp = LocalConfiguration.current.screenHeightDp.dp
-
-    val ordered = remember(trackKey, comments) {
-        val short = comments.filter { commentGlyphCount(it.content) <= 120 }
-        val long = comments.filter { commentGlyphCount(it.content) > 120 }
-        short + long
-    }
-    var elapsedSec by remember(trackKey) { mutableFloatStateOf(0f) }
-    var nextCommentIdx by remember(trackKey) { mutableIntStateOf(0) }
-    var nextKey by remember(trackKey) { mutableIntStateOf(0) }
-    var litKey by remember(trackKey) { mutableStateOf<Int?>(null) }
-    val activeBubbles = remember(trackKey) { mutableStateListOf<FloatingBubbleState>() }
-
-    val still = !tabActive || paused || litKey != null
-
-    // 驱动气泡漂浮时钟与定时投放（AT_ONCE = 4，EVERY = 2600ms）
-    LaunchedEffect(trackKey, still, ordered) {
-        if (ordered.isEmpty()) return@LaunchedEffect
-        if (activeBubbles.isEmpty() && nextKey == 0) {
-            val first = ordered[0]
-            nextCommentIdx = 1
-            nextKey = 1
-            activeBubbles.add(
-                FloatingBubbleState(
-                    key = 0,
-                    comment = first,
-                    xFraction = BUBBLE_SPOTS[0],
-                    bornSec = elapsedSec,
-                    lifeSec = bubbleRiseLifeSec(first),
-                )
-            )
-        }
-        if (still) return@LaunchedEffect
-
-        var lastNanos = 0L
-        var lastSpawnSec = elapsedSec
-        while (true) {
-            withFrameNanos { frameNanos ->
-                if (lastNanos == 0L) {
-                    lastNanos = frameNanos
-                } else {
-                    val dt = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.06f)
-                    elapsedSec += dt
-                    lastNanos = frameNanos
-
-                    activeBubbles.removeAll { elapsedSec - it.bornSec >= it.lifeSec }
-                    // 物理防追尾调度：最多同时 2~3 条，且必须等上一条至少上升 38% 高度且新气泡不快于前一条，彻底杜绝叠字撞车
-                    val newest = activeBubbles.lastOrNull()
-                    val newestProgress = newest?.let { (elapsedSec - it.bornSec) / it.lifeSec } ?: 1f
-                    if (activeBubbles.size < 3 && elapsedSec - lastSpawnSec >= 3.8f && newestProgress >= 0.38f) {
-                        lastSpawnSec = elapsedSec
-                        val c = ordered[nextCommentIdx % ordered.size]
-                        nextCommentIdx++
-                        val k = nextKey++
-                        val baseLife = bubbleRiseLifeSec(c)
-                        val safeLife = newest?.let { maxOf(baseLife, it.lifeSec) } ?: baseLife
-                        activeBubbles.add(
-                            FloatingBubbleState(
-                                key = k,
-                                comment = c,
-                                xFraction = BUBBLE_SPOTS[k % BUBBLE_SPOTS.size],
-                                bornSec = elapsedSec,
-                                lifeSec = safeLife,
-                            )
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    BoxWithConstraints(modifier = modifier) {
-        val maxWpx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
-        val maxHpx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-        val maxWdp = with(density) { maxWpx.toDp() }
-        val wobbleAmpPx = with(density) { 3.dp.toPx() }
-        val litLiftPx = with(density) { 6.dp.toPx() }
-        val totalFormatted = remember(comments.size) { String.format(Locale.US, "%,d", comments.size) }
-
-        // 当有定格高亮气泡时，点击空白处关闭 lit 态并恢复气泡上升
-        if (litKey != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .zIndex(5f)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = { litKey = null },
-                    ),
-            )
-        }
-
-        activeBubbles.forEach { b ->
-            val isLit = litKey == b.key
-            val hasLit = litKey != null
-
-            // 手机端靠右区域：left = 36% + x*0.24，保证气泡绝不顶出右边界；lit 态横铺全宽
-            val rightStartFrac = 0.34f + b.xFraction * 0.22f
-            val rightMaxWidthDp = (maxWdp * (0.64f - b.xFraction * 0.22f)).coerceIn(156.dp, 240.dp)
-            val maxRightXPx = (maxWpx - with(density) { rightMaxWidthDp.toPx() }).coerceAtLeast(0f)
-            val wobblePeriod = if (b.key % 2 == 0) 5.5f else 6.5f
-            val wobblePhase = if (b.key % 2 == 0) 0f else -2f
-
-            // lit 态高对比卡片；普通态高实度柔雾底（直接绘制背景，避免嵌套在 hazeSource 内被 Haze 跳过导致透明穿帮）
-            val litCardBg = if (palette.isDark) Color(0xFFF2F6F7) else Color(0xFF152328)
-            val litInkPrimary = if (palette.isDark) Color(0xFF0F1A1D) else Color(0xFFF6F3EC)
-            val litInkSecondary = litInkPrimary.copy(alpha = 0.66f)
-            val litBorderColor = if (palette.isDark) {
-                Color.White.copy(alpha = 0.50f)
-            } else {
-                Color.White.copy(alpha = 0.16f)
-            }
-
-            val normalBg = if (palette.isDark) {
-                Color(0xFF0C1316).copy(alpha = 0.86f)
-            } else {
-                Color.White.copy(alpha = 0.90f)
-            }
-            val normalBorderColor = if (palette.isDark) {
-                Color.White.copy(alpha = 0.14f)
-            } else {
-                Color(0xFF152328).copy(alpha = 0.10f)
-            }
-
-            val dimBlurModifier = if (!isLit && hasLit && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                Modifier.blur(1.5.dp)
-            } else {
-                Modifier
-            }
-
-            val sizeModifier = if (isLit) {
-                Modifier.fillMaxWidth()
-            } else {
-                Modifier.widthIn(min = 132.dp, max = rightMaxWidthDp)
-            }
-
-            Box(
-                modifier = Modifier
-                    .offset {
-                        // 在布局阶段读取 elapsedSec，彻底消除气泡飘浮期 60–120fps 组合阶段重组
-                        val t = elapsedSec
-                        val rawProgress = ((t - b.bornSec) / b.lifeSec).coerceIn(0f, 1f)
-                        val easedProgress = BubbleRiseEasing.transform(rawProgress)
-                        val wobblePx = if (isLit) {
-                            0f
-                        } else {
-                            (sin((t + wobblePhase) * (2.0 * PI / wobblePeriod)) * wobbleAmpPx).toFloat()
-                        }
-                        val xPx = if (isLit) 0 else (maxWpx * rightStartFrac + wobblePx).coerceIn(0f, maxRightXPx).roundToInt()
-                        val baseYPx = maxHpx * (0.86f - easedProgress * 0.80f)
-                        val yPx = if (isLit) {
-                            (baseYPx - litLiftPx).coerceIn(maxHpx * 0.08f, maxHpx * 0.42f).roundToInt()
-                        } else {
-                            baseYPx.roundToInt()
-                        }
-                        IntOffset(xPx, yPx)
-                    }
-                    .then(sizeModifier)
-                    .zIndex(if (isLit) 10f else 1f)
-                    .then(dimBlurModifier)
-                    .graphicsLayer {
-                        val rawProgress = ((elapsedSec - b.bornSec) / b.lifeSec).coerceIn(0f, 1f)
-                        alpha = when {
-                            isLit -> 1f
-                            hasLit -> 0.28f
-                            rawProgress < 0.09f -> (rawProgress / 0.09f).coerceIn(0f, 1f)
-                            rawProgress <= 0.72f -> 1f - ((rawProgress - 0.09f) / 0.63f) * 0.08f
-                            else -> (0.92f * (1f - (rawProgress - 0.72f) / 0.28f)).coerceIn(0f, 1f)
-                        }
-                    }
-                    .shadow(
-                        elevation = if (isLit) 14.dp else 4.dp,
-                        shape = BubbleShape,
-                        ambientColor = Color.Black.copy(alpha = if (palette.isDark) 0.30f else 0.10f),
-                        spotColor = Color.Black.copy(alpha = if (palette.isDark) 0.36f else 0.12f),
-                    )
-                    .clip(BubbleShape)
-                    .background(if (isLit) litCardBg else normalBg)
-                    .border(
-                        width = DesignTokens.Glass.borderWidth,
-                        color = if (isLit) litBorderColor else normalBorderColor,
-                        shape = BubbleShape,
-                    )
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = { litKey = if (isLit) null else b.key },
-                    ),
-            ) {
-                Column(
-                    modifier = Modifier.padding(
-                        horizontal = if (isLit) 14.dp else 12.dp,
-                        vertical = if (isLit) 12.dp else 8.dp,
-                    ),
-                ) {
-                    if (isLit) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = screenHeightDp * 0.42f)
-                                .verticalScroll(rememberScrollState()),
-                        ) {
-                            Text(
-                                text = b.comment.content,
-                                color = litInkPrimary,
-                                fontSize = 15.sp,
-                                lineHeight = 25.5.sp,
-                            )
-                        }
-                    } else {
-                        Text(
-                            text = b.comment.content,
-                            color = palette.ink.copy(alpha = 0.92f),
-                            fontSize = 13.sp,
-                            lineHeight = 19.5.sp,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-
-                    Spacer(Modifier.height(if (isLit) 8.dp else 5.dp))
-
-                    val authorColor = if (isLit) litInkPrimary else palette.ink.copy(alpha = 0.56f)
-                    val metaColor = if (isLit) litInkSecondary else palette.ink.copy(alpha = 0.50f)
-                    val yearText = remember(b.comment.timeLabel) { extractCommentYear(b.comment.timeLabel) }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = b.comment.author.ifBlank { "网易云用户" },
-                            color = authorColor,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        if (b.comment.likeCount > 0) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                TfVectorIcon(
-                                    icon = TfIcon.HeartFilled,
-                                    tint = palette.heart,
-                                    size = 11.dp,
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = formatLikesCount(b.comment.likeCount),
-                                    color = metaColor,
-                                    fontSize = 11.5.sp,
-                                )
-                            }
-                        }
-                        if (isLit && yearText.isNotBlank()) {
-                            Text(
-                                text = yearText,
-                                color = metaColor,
-                                fontSize = 11.5.sp,
-                            )
-                        }
-                    }
-
-                    if (isLit) {
-                        Spacer(Modifier.height(10.dp))
-                        val pillBg = Color(0xFF0F1A1D)
-                        val pillInk = Color(0xFFF6F3EC)
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(99.dp))
-                                .background(pillBg)
-                                .clickable {
-                                    litKey = null
-                                    if (actions != null) {
-                                        actions.openCommentsSheet()
-                                    } else {
-                                        onOpenAllComments()
-                                    }
-                                }
-                                .padding(horizontal = 13.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Text(
-                                text = "全部热评",
-                                color = pillInk,
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            if (comments.isNotEmpty()) {
-                                Text(
-                                    text = totalFormatted,
-                                    color = pillInk.copy(alpha = 0.65f),
-                                    fontSize = 12.5.sp,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 @Composable

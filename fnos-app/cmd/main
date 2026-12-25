@@ -13,6 +13,7 @@ APPNAME=trackferry
 DEF_PORT=18561
 CACHE_DIRS="mp3 cache thumbs netcovers"
 CACHE_SETTING="${TRIM_PKGVAR}/cache_dir"
+MUSIC_SETTING="${TRIM_PKGVAR}/music_dir"
 
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "${LOG_FILE}"; }
 
@@ -209,6 +210,18 @@ norm_dir() {
     p="$(printf '%s' "${1:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
     while [ "${p}" != "${p%/}" ] && [ "${p}" != "/" ]; do p="${p%/}"; done
     printf '%s' "${p}"
+}
+
+# music_dir_ok：音乐文件夹必须在飞牛存储空间（/volN/…）下，且不含 . 或 .. 这样的路径段。
+music_dir_ok() {
+    case "$1" in
+        /vol[0-9]*/?*) ;;
+        *) return 1 ;;
+    esac
+    case "$1/" in
+        */../*|*/./*) return 1 ;;
+    esac
+    return 0
 }
 
 yaml_str() {
@@ -420,9 +433,29 @@ start() {
     else
         log "缓存目录：${CACHE_ROOT} 不可用（不存在或没授权），转存只列数据目录"
     fi
+    # 文件在就以文件为准（空文件＝设置里选了「不在这里指定」）；没有文件才看这次传进来的向导值（老版本升级上来）。
+    MUSIC_ROOT=""
+    if [ -f "${MUSIC_SETTING}" ]; then
+        MUSIC_ROOT="$(norm_dir "$(head -n 1 "${MUSIC_SETTING}" 2>/dev/null)")"
+    else
+        MUSIC_ROOT="$(norm_dir "${wizard_music_dir:-}")"
+    fi
+    # 只把存储空间里、真实存在且读得到的目录交给服务端：坏路径或没授权的目录交过去，
+    # 服务端会当成换了曲库目录，把网页里填的目录清掉。
+    if [ -n "${MUSIC_ROOT}" ]; then
+        if ! music_dir_ok "${MUSIC_ROOT}"; then
+            log "音乐文件夹：${MUSIC_ROOT} 不是存储空间里的目录（要以 /vol 开头、不含 ..），没有使用；网页里填的目录照旧"
+        elif [ -r "${MUSIC_ROOT}" ] && [ -d "${MUSIC_ROOT}" ]; then
+            export TRACKFERRY_MUSIC_DIR="${MUSIC_ROOT}"
+            log "音乐文件夹：${MUSIC_ROOT}"
+        else
+            log "音乐文件夹：${MUSIC_ROOT} 暂不可读，这次没有使用（请确认目录存在并已在飞牛「应用设置 → 授权目录」授予只读权限）；网页里填的目录照旧"
+        fi
+    fi
     FFMPEG_BIN="$(find_ffmpeg)"
     [ -z "${FFMPEG_BIN}" ] || export TRACKFERRY_FFMPEG="${FFMPEG_BIN}"
-    export TRIM_PKGVAR TRIM_APPDEST
+    # 用户在「授权目录」里加的目录：网页「添加文件夹」把它们列在最前面。
+    export TRIM_PKGVAR TRIM_APPDEST TRIM_DATA_ACCESSIBLE_PATHS
 
     local ruser ru rg
     if [ "$(id -u)" != "0" ]; then
@@ -466,7 +499,7 @@ start() {
         exit 1
     fi
 
-    log "已启动 pid=$(cat "${PID_FILE}") 端口=${PORT} 电视端口=${TVPORT} 监听=$([ "${LISTEN_HOST}" = "[::]" ] && echo "IPv4+IPv6（已在设置里打开 IPv6 访问）" || echo "仅 IPv4") 默认取歌地址=${PUBURL} 转码=${FFMPEG_BIN:-无}"
+    log "已启动 pid=$(cat "${PID_FILE}") 端口=${PORT} 电视端口=${TVPORT} 监听=$([ "${LISTEN_HOST}" = "[::]" ] && echo "IPv4+IPv6（已在设置里打开 IPv6 访问）" || echo "仅 IPv4（在外用 IPv6 DDNS 访问的，到「应用设置 → 网络」打开 IPv6 访问）") 默认取歌地址=${PUBURL} 转码=${FFMPEG_BIN:-无}"
     if setup_finished; then
         clear_code
     else

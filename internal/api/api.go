@@ -40,6 +40,7 @@ import (
 	"trackferry/internal/observe"
 	"trackferry/internal/online"
 	"trackferry/internal/routing"
+	"trackferry/internal/sessions"
 	"trackferry/internal/space"
 	"trackferry/internal/store"
 	"trackferry/internal/stream"
@@ -110,8 +111,9 @@ type Options struct {
 	SetupLog     func(code string) // prints the setup code where the owner finds it
 	Web          http.Handler      // embedded UI; nil serves nothing at /
 	Log          *slog.Logger
-	LogRing      *logx.Ring     // 网页实时日志与脱敏诊断报告数据源；nil 时返回空
-	Alarms       *alarm.Service // 服务端音乐闹钟；nil 时不启用
+	LogRing      *logx.Ring        // 网页实时日志与脱敏诊断报告数据源；nil 时返回空
+	Alarms       *alarm.Service    // 服务端音乐闹钟；nil 时不启用
+	Sessions     *sessions.Service // 播放会话；nil 时不启用
 }
 
 // Server serves the HTTP API.
@@ -178,6 +180,9 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle(pattern, h)
 	}
 	pub("GET /api/session", http.HandlerFunc(s.session))
+	pub("GET /api/brand", http.HandlerFunc(s.brandGet))
+	pub("GET /api/brand/image", http.HandlerFunc(s.brandImage))
+	pub("GET /api/brand/mark", http.HandlerFunc(s.brandMark))
 	pub("POST /api/setup", s.csrf(http.HandlerFunc(s.setup)))
 	pub("POST /api/login", s.csrf(http.HandlerFunc(s.login)))
 	pub("POST /api/logout", s.csrf(http.HandlerFunc(s.logout)))
@@ -201,6 +206,9 @@ func (s *Server) Handler() http.Handler {
 	member("DELETE /api/me/devices/{kind}/{devId}", s.meDeviceKick)
 	member("GET /api/status", s.status)
 
+	admin("PUT /api/brand", s.brandSave)
+	admin("PUT /api/brand/image", s.brandUpload)
+	admin("DELETE /api/brand/image", s.brandDelete)
 	admin("GET /api/users", s.usersList)
 	admin("POST /api/users", s.userCreate)
 	admin("PATCH /api/users/{id}", s.userUpdate)
@@ -360,6 +368,7 @@ func (s *Server) Handler() http.Handler {
 	member("GET /api/devices", s.devices)
 	admin("POST /api/devices/sync", s.devicesSync)
 	admin("PATCH /api/devices/{id}", s.deviceUpdate)
+	admin("DELETE /api/devices/{id}", s.deviceDelete)
 	if s.Live != nil {
 		member("GET /api/live", s.liveEvents)
 	}
@@ -448,14 +457,30 @@ func (s *Server) Handler() http.Handler {
 		admin("PUT /api/lists/{id}/managers", s.listManagersSet)
 	}
 	admin("PUT /api/library/cast", s.castUpdate)
+	if s.Library != nil {
+		member("GET /api/mv", s.mvList)
+		member("GET /api/mv/{track}", s.mvOf)
+		member("GET /api/mv/{track}/stream", s.mvStream)
+		admin("PUT /api/mv/{track}", s.mvSave)
+		admin("GET /api/mv/pool", s.mvPool)
+		admin("GET /api/mv/folders", s.mvFolders)
+		admin("PUT /api/mv/folders", s.mvFoldersSave)
+	}
 	if s.Library != nil && s.Router != nil {
 		member("GET /api/library", s.libraryStatus)
 		admin("PUT /api/library/sources", s.librarySources)
+		admin("PUT /api/library/folders/setting", s.libraryFoldersSetting)
+		admin("PUT /api/library/folder/dir", s.libraryFolderDir)
+		admin("POST /api/library/folder/extra", s.libraryFolderAdd)
+		admin("DELETE /api/library/folder/extra/{name}", s.libraryFolderRemove)
+		admin("GET /api/library/folder/browse", s.libraryFolderBrowse)
+		member("GET /api/library/folders/tree", s.libraryFoldersTree)
+		member("GET /api/library/folders/{id}", s.libraryFolderDetail)
 		member("GET /api/library/search", s.librarySearch)
 		admin("POST /api/library/scan", s.libraryScan)
 		admin("POST /api/library/forget-empty", s.libraryForgetEmpty)
 		admin("PUT /api/library/every", s.libraryEvery)
-		admin("PUT /api/library/tracks/{id}/lyrics", s.lyricsOffset)
+		member("PUT /api/library/tracks/{id}/lyrics", s.lyricsOffset)
 		if s.Stream != nil {
 			member("GET /api/here", s.hereList)
 			member("GET /api/here/audio", s.hereAudio)
@@ -478,9 +503,13 @@ func (s *Server) Handler() http.Handler {
 		member("GET /api/library/online/artists", s.onlineShelves("artist"))
 		member("GET /api/library/online/artists/{source}/{id}/albums", s.onlineArtistAlbums)
 		member("GET /api/library/tracks/{id}/lyrics", s.libraryLyrics)
+		member("GET /api/library/tracks/{id}/lyrics/candidates", s.trackLyricsCandidates)
+		member("PUT /api/library/tracks/{id}/lyrics/choice", s.trackLyricsChoiceSave)
 		member("POST /api/route/try", s.routeTry)
 		member("GET /api/intent", s.intentGuide)
 		member("POST /api/intent", s.intentExplain)
+		member("GET /api/intent/non-music", s.nonMusicWordsGet)
+		admin("PUT /api/intent/non-music", s.nonMusicWordsPut)
 		member("GET /api/library/tracks/{id}/favorite", s.isFavorite)
 		member("PUT /api/library/tracks/{id}/favorite", s.favorite)
 		member("GET /api/library/online/favorite", s.onlineFavorite)
@@ -488,8 +517,13 @@ func (s *Server) Handler() http.Handler {
 		member("GET /api/lists", s.listsView)
 		admin("PUT /api/lists/home", s.listsHome)
 		admin("POST /api/lists/copy-feiniu", s.listsCopy)
+		member("GET /api/lists/export.zip", s.listsExportZip)
+		member("GET /api/lists/{guid}/export", s.listExport)
+		member("POST /api/lists/import/preview", s.listImportPreview)
+		member("POST /api/lists/import/commit", s.listImportCommit)
 		member("POST /api/lists", s.listCreate)
 		member("POST /api/lists/playlist-writes", s.writePlaylists) // same rule as adding to one list
+		member("POST /api/lists/playlist-writes/batch", s.writePlaylistsBatch)
 		member("PATCH /api/lists/{id}", s.listRename)
 		member("DELETE /api/lists/{id}", s.listDelete)
 		member("POST /api/lists/{id}/items", s.listAdd)
@@ -547,11 +581,14 @@ func (s *Server) Handler() http.Handler {
 		admin("PUT /api/sources/quality", s.qualityUpdate)
 		admin("PUT /api/library/fill", s.fillUpdate)
 		member("GET /api/online/lyrics", s.onlineLyrics)
+		member("GET /api/online/lyrics/candidates", s.onlineLyricsCandidates)
+		member("PUT /api/online/lyrics/choice", s.onlineLyricsChoiceSave)
 		member("POST /api/online/prepared", s.onlinePrepared)
 		if s.Netease != nil {
 			admin("GET /api/sources/netease/account", s.neteaseAccount)
 			admin("DELETE /api/sources/netease/account", s.neteaseLogout)
 			admin("POST /api/sources/netease/account", s.neteaseSignIn)
+			admin("PUT /api/sources/netease/prefer", s.neteasePrefer)
 			admin("POST /api/sources/netease/qr", s.neteaseStart)
 			admin("GET /api/sources/netease/qr", s.neteaseQR)
 			admin("DELETE /api/sources/netease/qr", s.neteaseCancel)
@@ -630,9 +667,20 @@ func (s *Server) checks(ctx context.Context) []check {
 	}
 	data := fscheck.CheckData(s.Config.DataDir)
 	// The folder is optional: with 飞牛音乐 nothing is mounted.
-	if _, err := os.Stat(s.Config.MusicDir); err == nil {
-		music := fscheck.CheckMusic(s.Config.MusicDir)
-		out = append(out, check{Name: "music_read_only", OK: music.OK(), Error: music.Error})
+	if dir := s.musicDir(); dir != "" {
+		if _, err := os.Stat(dir); err == nil {
+			music := fscheck.CheckMusic(dir)
+			if s.Packaged {
+				// 飞牛可授权读写用于转存，Docker 仍检查只读挂载。
+				c := check{Name: "music_readable", OK: music.Readable}
+				if !c.OK {
+					c.Error = music.Error
+				}
+				out = append(out, c)
+			} else {
+				out = append(out, check{Name: "music_read_only", OK: music.OK(), Error: music.Error})
+			}
+		}
 	}
 	return append(out, db,
 		check{Name: "data_writable", OK: data.Writable, Error: data.Error})
@@ -658,7 +706,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		"started_at":         s.started.UTC(),
 		"uptime_s":           int(time.Since(s.started).Seconds()),
 		"process":            map[string]int{"uid": os.Getuid(), "gid": os.Getgid()},
-		"music":              fscheck.CheckMusic(s.Config.MusicDir),
+		"music":              fscheck.CheckMusic(s.musicDir()),
 		"data":               fscheck.CheckData(s.Config.DataDir),
 		"current_boot":       s.Boot,
 		"takeover_supported": len(s.Config.TakeoverSpeakers) > 0,
@@ -1180,9 +1228,91 @@ func (s *Server) deviceUpdate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.deviceView(d))
 }
 
+// deviceDelete removes a speaker that is no longer in the account, on the user's word only: Xiaomi's
+// list now and then leaves a speaker out, so being absent is no reason. Until it is certain that it
+// goes, nothing is touched.
+func (s *Server) deviceDelete(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	fail := func(err error) {
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			writeError(w, http.StatusNotFound, "no_device", "没有这台音箱")
+		case errors.Is(err, store.ErrInAccount):
+			writeError(w, http.StatusConflict, "in_account", "这台音箱还在小米账号里，不能删除。不想用可以设为「不接入」")
+		default:
+			writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		}
+	}
+	d, err := s.Store.Device(r.Context(), id)
+	if err == nil && !s.deletable(d) {
+		err = store.ErrInAccount
+	}
+	if err != nil {
+		fail(err)
+		return
+	}
+	// Asked again right before: if it was only left out, it is back with this and stays.
+	// Within what the apps wait for an answer (Windows: 18 s).
+	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	info := s.Xiaomi.Sync(ctx)
+	cancel()
+	var emptyAt time.Time
+	switch info.Outcome {
+	case xiaomi.SyncOK:
+	case xiaomi.SyncEmpty:
+		emptyAt = info.At
+	case xiaomi.SyncRelinkRequired:
+		// Nobody can be asked, now or later: the last list Xiaomi gave stands.
+		if !d.InAccount {
+			break
+		}
+		writeError(w, http.StatusConflict, "not_checked", "没有删除：要先向小米核对这台音箱是否还在账号里，但小米账号没有登录或登录已失效。重新登录后再删")
+		return
+	default:
+		writeError(w, http.StatusBadGateway, "not_checked", "没有删除：要先向小米核对这台音箱是否还在账号里，但这次没读到音箱列表。稍后再试")
+		return
+	}
+	var also func() error
+	if s.AI != nil {
+		also = func() error { return s.AI.Forget(id) } // a file of its own
+	}
+	if err := s.Store.DeleteDevice(r.Context(), id, emptyAt, time.Now(), also); err != nil {
+		fail(err)
+		return
+	}
+	// It is gone: what still runs on it ends too, even if the asker does not wait for that.
+	ctx, cancel = context.WithTimeout(context.WithoutCancel(r.Context()), 4*time.Second)
+	defer cancel()
+	if s.Alarms != nil {
+		s.Alarms.Forget(ctx, id, "")
+	}
+	if s.Dispatcher != nil {
+		s.Dispatcher.Halt(id)
+		s.Dispatcher.Forget(id)
+	}
+	if s.Engine != nil {
+		s.Engine.Yield(ctx, id)
+	}
+	s.Live.Forget(id)
+	s.Log.Info("音箱　删除了不在账号里的音箱", "音箱", firstNonEmpty(d.Alias, d.Name))
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// deletable reports whether a speaker may be deleted: it left the account, or Xiaomi's last answer
+// was a list without any speaker. That one is not taken as every speaker having left, as it also
+// comes from the wrong account being linked, but whoever unlinked the last one can say so.
+func (s *Server) deletable(d store.Device) bool {
+	if !d.InAccount {
+		return true
+	}
+	st := s.Xiaomi.Status()
+	return st.Linked && st.LastSync != nil && st.LastSync.Outcome == xiaomi.SyncEmpty
+}
+
 type deviceView struct {
 	store.Device
 	TakeoverAllowed bool `json:"takeover_allowed"`
+	Deletable       bool `json:"deletable"`
 	CanWake         bool `json:"can_wake"`
 	CanHush         bool `json:"can_hush"`
 	// CanMP3 is whether ffmpeg is there for the lossless-to-MP3 switch; ServerMP3 whether a
@@ -1194,7 +1324,12 @@ type deviceView struct {
 	Notes         []xiaomi.Note `json:"notes"`
 }
 
+// deviceView is a speaker as clients see it. One that left the account keeps its settings in the
+// database, but is offline and not connected to everyone, clients that do not look at in_account too.
 func (s *Server) deviceView(d store.Device) deviceView {
+	if !d.InAccount {
+		d.Presence, d.Mode = "offline", store.ModeOff
+	}
 	d.Hush = firstNonEmpty(takeover.HushStyle(d.Hush, d.Hardware, d.MiotDID), takeover.HushChosenNormal)
 	notes := xiaomi.Notes(d.Hardware)
 	if notes == nil {
@@ -1202,7 +1337,7 @@ func (s *Server) deviceView(d store.Device) deviceView {
 	}
 	d.MP3 = xiaomi.WantsMP3(d.Hardware, d.MP3, d.MP3Off) // what is done, chosen or not
 	hasBoth := s.Stream != nil && s.Stream.HasBothBases()
-	return deviceView{d, s.takeoverAllowed(d), xiaomi.CanWake(d.Hardware, d.MiotDID), xiaomi.CanHush(d.Hardware, d.MiotDID), s.Stream != nil && s.Stream.FFmpeg(), s.serverMP3(), xiaomi.UsesMusicAPI(d.Hardware), hasBoth, notes}
+	return deviceView{d, s.takeoverAllowed(d), s.deletable(d), xiaomi.CanWake(d.Hardware, d.MiotDID), xiaomi.CanHush(d.Hardware, d.MiotDID), s.Stream != nil && s.Stream.FFmpeg(), s.serverMP3(), xiaomi.UsesMusicAPI(d.Hardware), hasBoth, notes}
 }
 
 func (s *Server) deviceRoutePin(w http.ResponseWriter, r *http.Request, raw string) {
@@ -1283,7 +1418,7 @@ func (s *Server) serverMP3() bool {
 func (s *Server) canMP3() bool { return (s.Stream != nil && s.Stream.FFmpeg()) || s.serverMP3() }
 
 func (s *Server) takeoverAllowed(d store.Device) bool {
-	return s.Config.TakeoverAllowed(firstNonEmpty(d.Alias, d.Name))
+	return s.Config.TakeoverAllowed(d.Alias, d.Name)
 }
 
 func (s *Server) deviceViews(devs []store.Device) []deviceView {
@@ -1361,6 +1496,12 @@ func readJSONLimit(w http.ResponseWriter, r *http.Request, v any, limit int64) b
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			logErr("请求体过大", r.URL.Path, err)
+			writeError(w, http.StatusRequestEntityTooLarge, "too_large", "提交内容超出大小限制，请拆分歌单或缩减内容后再试")
+			return false
+		}
 		logErr("请求格式不对", r.URL.Path, err)
 		writeError(w, http.StatusBadRequest, "bad_json", "请求格式不对，刷新页面再试")
 		return false

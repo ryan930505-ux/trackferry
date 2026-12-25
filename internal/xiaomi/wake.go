@@ -12,6 +12,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -24,17 +25,18 @@ const miotSID = "xiaomiio"
 type wakeAction struct {
 	siid, aiid int
 	text       bool // takes a text, which may be empty
+	say        string
 }
 
 // wakeActions by model, from the MIoT specification of each.
 var wakeActions = map[string]wakeAction{
-	"07G": {5, 1, false}, "16B": {7, 1, false}, "L04M": {5, 2, true}, "L05B": {5, 1, false}, "L05C": {5, 1, false},
-	"L05G": {5, 1, false}, "L06A": {5, 2, true}, "L09A": {3, 2, true}, "L09B": {7, 1, false}, "L15A": {7, 1, false},
-	"L16A": {7, 1, false}, "L17A": {7, 1, false}, "L7A": {5, 2, false}, "LX01": {5, 2, false}, "LX04": {5, 2, true},
-	"LX05": {5, 3, false}, "LX06": {5, 3, false}, "LX5A": {5, 3, false}, "M03A": {7, 1, false}, "OH11": {7, 1, false},
-	"OH1M": {7, 1, false}, "OH1P": {7, 1, false}, "OH2": {5, 1, false}, "OH27": {7, 1, false}, "OH2P": {7, 1, false},
-	"OH8": {7, 1, false}, "S12": {5, 3, false}, "X08A": {5, 2, true}, "X08C": {3, 2, false}, "X08E": {7, 1, false},
-	"X10A": {7, 1, false}, "X4B": {5, 1, false}, "X6A": {7, 1, false}, "X8F": {7, 1, false}, "X8S": {7, 1, false},
+	"07G": {siid: 5, aiid: 1}, "16B": {siid: 7, aiid: 1}, "L04M": {siid: 5, aiid: 2, text: true}, "L05B": {siid: 5, aiid: 1}, "L05C": {siid: 5, aiid: 1},
+	"L05G": {siid: 5, aiid: 1}, "L06A": {siid: 5, aiid: 2, text: true}, "L09A": {siid: 3, aiid: 2, text: true}, "L09B": {siid: 7, aiid: 1}, "L15A": {siid: 7, aiid: 1},
+	"L16A": {siid: 7, aiid: 1}, "L17A": {siid: 7, aiid: 1}, "L7A": {siid: 5, aiid: 2}, "LX01": {siid: 5, aiid: 2}, "LX04": {siid: 5, aiid: 2, text: true},
+	"LX05": {siid: 5, aiid: 3}, "LX06": {siid: 5, aiid: 3}, "LX5A": {siid: 5, aiid: 3}, "M03A": {siid: 7, aiid: 1}, "OH11": {siid: 7, aiid: 1},
+	"OH1M": {siid: 7, aiid: 1}, "OH1P": {siid: 7, aiid: 1}, "OH2": {siid: 5, aiid: 1}, "OH27": {siid: 7, aiid: 1}, "OH2P": {siid: 7, aiid: 1},
+	"OH8": {siid: 7, aiid: 1}, "S12": {siid: 5, aiid: 3}, "X08A": {siid: 5, aiid: 2, text: true}, "X08C": {siid: 3, aiid: 2}, "X08E": {siid: 7, aiid: 1},
+	"X10A": {siid: 7, aiid: 1}, "X4B": {siid: 5, aiid: 1}, "X6A": {siid: 7, aiid: 1}, "X8F": {siid: 7, aiid: 1}, "X8S": {siid: 7, aiid: 1},
 }
 
 // CanWake reports whether a speaker can be woken from here.
@@ -63,7 +65,7 @@ func sign(uri, data, ssecurity string, nonce []byte) (url.Values, error) {
 func (c *Client) miotAction(ctx context.Context, s Session, did string, a wakeAction) error {
 	in := []any{}
 	if a.text {
-		in = append(in, "")
+		in = append(in, a.say)
 	}
 	res, err := c.miotCall(ctx, s, "/miotspec/action", map[string]any{"did": did, "siid": a.siid, "aiid": a.aiid, "in": in})
 	if err != nil {
@@ -103,6 +105,9 @@ func (c *Client) miotCall(ctx context.Context, s Session, uri string, params any
 	req.Header.Set("Cookie", "userId="+s.UserID+"; serviceToken="+s.ServiceToken+"; PassportDeviceId="+s.DeviceID)
 	resp, err := c.http.Do(req)
 	if err != nil {
+		if unsent(err) {
+			return nil, errors.Join(errf(KindNetwork, "miot: %v", err), errUnsent)
+		}
 		return nil, errf(KindNetwork, "miot: %v", err)
 	}
 	defer resp.Body.Close()
@@ -125,7 +130,7 @@ func (c *Client) miotCall(ctx context.Context, s Session, uri string, params any
 		if strings.Contains(strings.ToLower(out.Message), "auth") {
 			return nil, ErrUnauthorized
 		}
-		return nil, errf(KindUpstream, "miot: code %d", out.Code)
+		return nil, &Error{Kind: KindUpstream, Detail: fmt.Sprintf("miot: code %d", out.Code), Code: out.Code}
 	}
 	return out.Result, nil
 }

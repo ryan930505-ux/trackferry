@@ -45,6 +45,7 @@ const hass = {
     hass.log.push(msg);
     await new Promise((r) => setTimeout(r, 260));
     if (msg.type === 'trackferry/speakers') return ['ke_ting', 'shu_fang', 'zhu_wo'].map((id) => ({ entity_id: `media_player.${id}`, wake_entity_id: `button.${id}_wake`, say_entity_id: `notify.${id}_say`, name: states[`media_player.${id}`].attributes.friendly_name, mode: 'takeover', linked_entity: null, modes: true }));
+    if (msg.type === 'trackferry/brand') return { preset: params.get('brand') ?? 'koi' };
     if (msg.type === 'trackferry/lyrics') return { synced: true, lines: lyrics.map((text, i) => ({ t: 30000 + i * 6000, text })) };
     if (msg.type === 'trackferry/set_play_mode') { change(msg.entity_id, { shuffle: msg.mode === 'shuffle', repeat: { one: 'one', order: 'off' }[msg.mode] ?? 'all' }); return null; }
     if (msg.type === 'media_player/browse_media') { const p = pages[msg.media_content_id ?? '']; if (!p) throw new Error('打不开这一项'); return p; }

@@ -86,6 +86,35 @@ class NativePolicyContractTest {
     }
 
     @Test
+    fun normalizedLyricsMatchSharedTimeline() {
+        assumeTrue(System.getProperty("trackferry.test.nativeLibrary") != null)
+        check(TfCoreBridge.hasCompatiblePolicyContract)
+        File(fixtures, "lyrics_normalized.tsv").forEachLine { line ->
+            val fields = line.split('\t')
+            val (raw, normalized, expected) = fields
+            val lines = LyricsParser.parse(normalized.replace("\\n", "\n"))
+            val actual = lines.joinToString("|") { it.startMs.toString() + ":" + it.text }
+            assertEquals(raw, expected, actual)
+            fields.getOrNull(3)?.let { words ->
+                assertEquals(raw, words, lines.flatMap { it.words }.joinToString("|") { "${it.startMs}:${it.text}" })
+            }
+        }
+    }
+
+    @Test
+    fun lyricProgressMatchesSharedCases() {
+        assumeTrue(System.getProperty("trackferry.test.nativeLibrary") != null)
+        File(fixtures, "lyrics_progress.tsv").forEachLine { row ->
+            val (name, raw, index, probes) = row.split('\t')
+            val line = LyricsParser.parse(raw.replace("\\n", "\n"))[index.toInt()]
+            for (probe in probes.split('|')) {
+                val (at, want) = probe.split('=')
+                assertEquals("$name@$at", want.toFloat(), LyricsParser.lineProgress(line, at.toLong(), 0L), 0.001f)
+            }
+        }
+    }
+
+    @Test
     fun nativePlaybackAndLyricsMatchSharedBehavior() {
         assumeTrue(System.getProperty("trackferry.test.nativeLibrary") != null)
         check(TfCoreBridge.hasCompatiblePolicyContract)

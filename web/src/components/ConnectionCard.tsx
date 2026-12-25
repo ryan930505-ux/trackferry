@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { api, ApiError, type NetworkCheckResult, type NetworkDeviceStatus, type NetworkState, type NetworkVerifyStart } from '../api';
 import { here } from '../here';
+import { usableOriginURL } from '../publicurl';
 import { qr } from '../qr';
 import { LinkIcon, Setting, type Light } from './Setting';
 import { Sheet } from './Sheet';
@@ -314,7 +315,8 @@ export function ConnectionCard({ onLight }: { onLight?: (l: Light) => void }) {
                     type="button"
                     className="conn-row conn-row-btn"
                     onClick={() => {
-                      setHomeDraft(net.home_url || (typeof window !== 'undefined' ? window.location.origin : ''));
+                      const origin = typeof window !== 'undefined' ? window.location.origin : '';
+                      setHomeDraft(net.home_url || (usableOriginURL(origin) ? origin : ''));
                       setEditHome(true);
                     }}
                   >
@@ -446,6 +448,13 @@ export function ConnectionCard({ onLight }: { onLight?: (l: Light) => void }) {
 
           <PageStays net={net} />
 
+          {net.can_edit && net.ipv6_hint && (
+            <div className="conn-verdict warn conn-ipv6">
+              <b>在外地址要 IPv6 才能连上</b>
+              <p>{net.ipv6_hint}</p>
+            </div>
+          )}
+
           {net.can_edit && net.away_in_use && (
             <div className="conn-banner">
               <span>新网址还没验证，各设备先继续用 <code className="mono">{stripProto(net.away_in_use)}</code></span>
@@ -455,7 +464,7 @@ export function ConnectionCard({ onLight }: { onLight?: (l: Light) => void }) {
 
           {net.can_edit && net.suggest_home_url && (
             <div className="conn-banner">
-              <span>家里的音箱现在绕外网取歌，改用 <code className="mono">{stripProto(net.suggest_home_url)}</code></span>
+              <span>建议把在家地址设为 <code className="mono">{stripProto(net.suggest_home_url)}</code></span>
               <button type="button" className="btn btn-primary" disabled={busy} onClick={() => saveHome(net.suggest_home_url!)}>使用</button>
             </div>
           )}
@@ -568,6 +577,12 @@ export function ConnectionCard({ onLight }: { onLight?: (l: Light) => void }) {
                 <div className={`conn-verdict ${phoneVerified || checkRes.status === 'both_ok' ? (checkRes.insecure_http ? 'warn' : 'ok') : checkRes.status === 'other_service' ? 'bad' : 'warn'}`}>
                   <b>{phoneVerified ? '手机已经打开，可以用' : checkRes.message}</b>
                 </div>
+
+                {checkRes.ipv6_hint && !phoneVerified && (
+                  <div className="conn-verdict warn conn-ipv6">
+                    <p>{checkRes.ipv6_hint}</p>
+                  </div>
+                )}
 
                 {checkRes.insecure_http && checkRes.status !== 'other_service' && (
                   <label className="conn-check-row">

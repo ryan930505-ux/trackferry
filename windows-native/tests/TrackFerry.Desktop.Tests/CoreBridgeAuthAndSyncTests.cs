@@ -198,6 +198,16 @@ public sealed class CoreBridgeAuthAndSyncTests
                                 body = "{\"error\":\"boom\"}";
                             }
                         }
+                        else if (phase == "changed_midway")
+                        {
+                            body = path.Split('&').Contains("cursor=1")
+                                ? """{"version":12,"full_sync":true,"has_more":false,"tracks":[{"id":5,"title":"下一版"}]}"""
+                                : """{"version":11,"full_sync":true,"has_more":true,"next_cursor":1,"tracks":[{"id":4,"title":"前一版"}]}""";
+                        }
+                        else if (phase == "delta" && path.Contains("since=10&"))
+                        {
+                            body = """{"version":11,"full_sync":false,"has_more":true,"next_cursor":0,"tracks":[],"deleted_track_ids":[]}""";
+                        }
                         else if (phase == "delta")
                         {
                             body = "{\"version\":12,\"has_more\":false,\"next_cursor\":0,\"catalog_tag\":\"cat-v1\",\"tracks\":[{\"id\":3,\"title\":\"新曲\",\"artist\":\"青灯港\",\"album\":\"旧港\",\"duration_ms\":190000}],\"deleted_track_ids\":[2],\"albums\":[],\"artists\":[]}";
@@ -250,11 +260,16 @@ public sealed class CoreBridgeAuthAndSyncTests
             Assert.Equal(2, tracksAfterFail.Count);
             Assert.Equal(10, repo.SyncVersion);
 
+            phase = "changed_midway";
+            Assert.False(await repo.SyncLibraryNowAsync(forceFull: true));
+            Assert.Equal(10, repo.SyncVersion);
+
             // 4. 增量同步：发 since=10&catalog=cat-v1，新增 3、删除 2、保留原专辑与歌手
             phase = "delta";
             var okDelta = await repo.SyncLibraryNowAsync(forceFull: false);
             Assert.True(okDelta);
             Assert.Contains(syncRequests, r => r.Contains("since=10") && r.Contains("catalog=cat-v1"));
+            Assert.Contains(syncRequests, r => r.Contains("since=11&"));
             var tracksAfterDelta = await repo.GetLibraryTracksAsync();
             Assert.Equal(2, tracksAfterDelta.Count);
             Assert.Contains(tracksAfterDelta, t => t.Id == "1");

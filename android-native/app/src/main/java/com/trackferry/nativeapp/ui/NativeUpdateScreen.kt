@@ -50,6 +50,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.window.Dialog
 import com.trackferry.nativeapp.design.GlassBottomSheet
@@ -60,7 +61,6 @@ import com.trackferry.nativeapp.BuildConfig
 import com.trackferry.nativeapp.R
 import com.trackferry.nativeapp.TrackFerryApp
 import com.trackferry.nativeapp.design.DesignTokens
-import com.trackferry.nativeapp.design.LiquidGlassSurface
 import com.trackferry.nativeapp.design.LocalPalette
 import com.trackferry.nativeapp.design.TfIcon
 import com.trackferry.nativeapp.design.TfVectorIcon
@@ -297,7 +297,7 @@ internal fun RequiredUpdatePage(app: TrackFerryApp) {
             Box(contentAlignment = Alignment.Center, modifier = Modifier.size(DesignTokens.Layout.updateGateRingDp)) {
                 Box(Modifier.fillMaxSize().padding(DesignTokens.Layout.hairlineDp).border(DesignTokens.Layout.hairlineDp, palette.line, CircleShape))
                 Box(Modifier.size(DesignTokens.Layout.updateGateRingInnerDp).border(DesignTokens.Layout.hairlineDp, palette.stone.copy(alpha = 0.45f), CircleShape))
-                Image(painter = painterResource(R.drawable.fish_mark), contentDescription = null, modifier = Modifier.size(DesignTokens.Layout.updateGateFishDp))
+                Image(painter = com.trackferry.nativeapp.core.rememberBrandMarkPainter(), contentDescription = null, modifier = Modifier.size(DesignTokens.Layout.updateGateFishDp))
             }
             Spacer(Modifier.height(DesignTokens.Layout.space5xlDp))
             Text("渡船换新了", color = palette.inkBright, fontSize = DesignTokens.TypeSize.updateHero, fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp)
@@ -315,7 +315,38 @@ internal fun RequiredUpdatePage(app: TrackFerryApp) {
     }
 }
 
-/** 首页右上角的新版本提醒：金点 + 一句话 + 一个动作，可以关掉（三天内不再提醒）。 */
+/** 小胶囊：点文字打开，点叉收起。底色要实一些，水面再亮也看得清。 */
+@Composable
+internal fun UpdatePill(text: String, dot: Color, modifier: Modifier = Modifier, onOpen: () -> Unit, onDismiss: () -> Unit) {
+    val palette = LocalPalette.current
+    val shape = RoundedCornerShape(DesignTokens.Layout.chipRadiusDp)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier.spec(id = "home.updateReminder", radius = DesignTokens.Layout.chipRadiusDp)
+            .clip(shape).background(palette.panel.copy(alpha = 0.86f)).border(DesignTokens.Layout.hairlineDp, palette.line, shape),
+    ) {
+        Row(
+            modifier = Modifier.weight(1f, fill = false).clickable(onClick = onOpen)
+                .padding(start = DesignTokens.Layout.spaceLgDp, top = DesignTokens.Layout.spaceSmDp, bottom = DesignTokens.Layout.spaceSmDp),
+            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceSmDp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(DesignTokens.Layout.spaceSmDp).background(dot, CircleShape))
+            Text(
+                text, color = palette.inkBright, fontSize = DesignTokens.TypeSize.caption, fontWeight = FontWeight.Medium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.size(DesignTokens.Layout.space7xlDp).clip(CircleShape).clickable(onClickLabel = "收起更新提醒", onClick = onDismiss),
+        ) {
+            TfVectorIcon(icon = TfIcon.Close, tint = palette.ink3, size = DesignTokens.Layout.spaceLgDp)
+        }
+    }
+}
+
+/** 首页顶栏右侧的新版本提醒，下载时直接显示进度；可以收起（三天内不再提醒）。 */
 @Composable
 internal fun UpdateHomeReminder(app: TrackFerryApp, modifier: Modifier = Modifier) {
     val updates = app.nativeUpdates
@@ -332,46 +363,27 @@ internal fun UpdateHomeReminder(app: TrackFerryApp, modifier: Modifier = Modifie
     if (dismissed || version.isBlank() || (!server && !completed && !NativeUpdates.isNewer(version))) return
     var serverPrompt by remember { mutableStateOf(false) }
     val palette = LocalPalette.current
-    LiquidGlassSurface(
-        shape = RoundedCornerShape(DesignTokens.Layout.chipRadiusDp),
-        elevation = DesignTokens.Glass.borderWidth,
-        modifier = modifier.spec(id = "home.updateReminder", radius = DesignTokens.Layout.chipRadiusDp),
-    ) {
-        Row(
-            modifier = Modifier.padding(start = DesignTokens.Layout.space2xlDp, end = DesignTokens.Layout.spaceXsDp, top = DesignTokens.Layout.spaceXsDp, bottom = DesignTokens.Layout.spaceXsDp),
-            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceLgDp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(DesignTokens.Layout.spaceLgDp)) {
-                Box(Modifier.size(DesignTokens.Layout.spaceLgDp).background(palette.stone.copy(alpha = 0.3f), CircleShape))
-                Box(Modifier.size(DesignTokens.Layout.spaceSmDp).background(if (completed) palette.ok else palette.stone, CircleShape))
-            }
-            Text(
-                when {
-                    completed -> "已更新到 $version"
-                    server -> "服务端可以升到 $version"
-                    else -> "新版 $version 到港了"
-                },
-                color = palette.inkBright, fontSize = DesignTokens.TypeSize.caption, maxLines = 1,
-            )
-            Box(
-                modifier = Modifier.clip(CircleShape).background(palette.stone)
-                    .clickable { if (server) serverPrompt = true else updates.open() }
-                    .padding(horizontal = DesignTokens.Layout.space2xlDp, vertical = DesignTokens.Layout.spaceSmDp),
-            ) {
-                Text(if (server || completed) "查看" else "更新", color = palette.inkOnStone, fontSize = DesignTokens.TypeSize.caption, fontWeight = FontWeight.SemiBold)
-            }
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.size(DesignTokens.Layout.space7xlDp).clip(CircleShape).clickable {
-                    dismissed = true
-                    prefs.edit().putLong(key, System.currentTimeMillis() + 3L * 24 * 60 * 60 * 1000).apply()
-                },
-            ) {
-                TfVectorIcon(icon = TfIcon.Close, tint = palette.ink3, size = DesignTokens.Layout.spaceXlDp)
-            }
+    val text = when {
+        completed -> "已更新到 $version"
+        server -> "服务端可升到 $version"
+        else -> when (transfer.phase) {
+            NativeUpdates.Phase.Preparing -> "正在准备 $version"
+            NativeUpdates.Phase.Download ->
+                if (transfer.total > 0) "正在下载 ${transfer.done * 100 / transfer.total}%" else "正在下载"
+            NativeUpdates.Phase.Verify -> "正在核对 $version"
+            NativeUpdates.Phase.Ready, NativeUpdates.Phase.Permission, NativeUpdates.Phase.Installing -> "可以安装 $version"
+            NativeUpdates.Phase.Failed -> "更新没下完"
+            else -> "更新到 $version"
         }
     }
+    UpdatePill(
+        text = text, dot = if (completed) palette.ok else palette.stone, modifier = modifier,
+        onOpen = { if (server) serverPrompt = true else updates.open() },
+        onDismiss = {
+            dismissed = true
+            prefs.edit().putLong(key, System.currentTimeMillis() + 3L * 24 * 60 * 60 * 1000).apply()
+        },
+    )
     if (serverPrompt) UpdateDialog("服务端更新", { serverPrompt = false }) { VersionUpdatesCard(app, me.canSettings, status.server.current) }
 }
 
@@ -402,7 +414,7 @@ private fun VersionJump(from: String, to: String, caption: String) {
             contentAlignment = Alignment.Center,
             modifier = Modifier.size(DesignTokens.Layout.updateBadgeDp).clip(RoundedCornerShape(DesignTokens.Layout.space3xlDp)).background(palette.waterTop),
         ) {
-            Image(painter = painterResource(R.drawable.fish_mark), contentDescription = null, modifier = Modifier.size(DesignTokens.Layout.updateBadgeFishDp))
+            Image(painter = com.trackferry.nativeapp.core.rememberBrandMarkPainter(), contentDescription = null, modifier = Modifier.size(DesignTokens.Layout.updateBadgeFishDp))
         }
         Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space2xsDp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceMdDp)) {

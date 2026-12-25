@@ -5,6 +5,7 @@ package xiaomi
 // （与 xiaomusic 的 GET_ASK_BY_MINA、songloft-plugin-miot 的 getLatestAskByUbus 一致）。
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"sort"
@@ -21,9 +22,10 @@ func usesMinaConversations(hardware string) bool {
 }
 
 type minaNLPAnswer struct {
-	Domain  string `json:"domain"`
-	Action  string `json:"action"`
-	Content struct {
+	Question string `json:"question"` // 原话；intention.query 可能已被云端去掉「请问」之类的开头
+	Domain   string `json:"domain"`
+	Action   string `json:"action"`
+	Content  struct {
 		ToSpeak string `json:"to_speak"`
 	} `json:"content"`
 	Intention struct {
@@ -97,7 +99,7 @@ func (c *Client) conversationsMina(ctx context.Context, s Session, deviceID stri
 		}
 		for _, a := range nlp.Response.Answer {
 			if rec.Query == "" {
-				rec.Query = strings.TrimSpace(a.Intention.Query)
+				rec.Query = cmp.Or(strings.TrimSpace(a.Question), strings.TrimSpace(a.Intention.Query))
 			}
 			if rec.Answer == "" {
 				rec.Answer = strings.TrimSpace(a.Content.ToSpeak)

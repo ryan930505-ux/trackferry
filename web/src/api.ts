@@ -2,6 +2,7 @@
 // CSRF header the server requires for cookie sessions.
 import { learnSources } from './route';
 import { experienceVersion, notifyExperience, remoteEnabled, type Mode as ExperienceMode, type Experience } from './experience.ts';
+import { resolveURLList, resolveURLParts, type URLParts } from './publicurl-rules.ts';
 
 /** 赞赏进度：仓库里 funding/progress.json 的内容，和它从哪里读到。 */
 export interface Funding { raised: number; backers?: number; updated?: string; note?: string; goals: { at: number; title: string; detail?: string; was?: number; why?: string }[];
@@ -21,8 +22,11 @@ export interface TVOutput extends TVDevice { online: boolean; playback: TVPlayba
 export type CastKind = 'dlna' | 'chromecast';
 export interface CastDevice { id: string; name: string; kind: CastKind; model?: string; on: boolean; present: boolean; online: boolean }
 export interface CastListing { devices: CastDevice[]; scanning: boolean; last_ms?: number; error?: string }
-export interface TVSnapshot { playback: TVPlayback; items: TVTrack[] }
-export interface TVCommand extends QueueScope { action: 'load' | 'insert' | 'play' | 'pause' | 'stop' | 'next' | 'previous' | 'seek' | 'jump' | 'mode' | 'remove' | 'volume'; items?: TVRef[]; index?: number; position_ms?: number; mode?: PlayMode; volume?: number; revision?: string; entry?: string; queue_mode?: 'next' | 'last'; source?: string; source_id?: string; name?: string; track_id?: number; ref?: string; only?: string; order?: string; track_ids?: number[] }
+/** whole false: the list is too long to send, and items holds only the song that is on. */
+export interface TVSnapshot { playback: TVPlayback; items: TVTrack[]; whole?: false }
+/** What another output plays, for a list too long to go through this page: the server hands it on itself. */
+export interface RelayFrom { output?: string; /** this device's own list, instead of output */ session?: string; run_id?: number; revision?: string; entry?: string; swap?: TVRef }
+export interface TVCommand extends QueueScope { action: 'load' | 'insert' | 'play' | 'pause' | 'stop' | 'next' | 'previous' | 'seek' | 'jump' | 'mode' | 'remove' | 'volume'; items?: TVRef[]; index?: number; position_ms?: number; mode?: PlayMode; volume?: number; revision?: string; entry?: string; queue_mode?: 'next' | 'last'; source?: string; source_id?: string; name?: string; track_id?: number; ref?: string; from_start?: boolean; only?: string; order?: string; track_ids?: number[]; from?: RelayFrom }
 export interface TVResult { id: string; state: 'pending' | 'done' | 'failed' | 'superseded'; message?: string }
 
 export interface AnnounceSpeaker { id: string; name: string; hardware: string; playing: boolean; stereo: boolean }
@@ -62,16 +66,16 @@ export interface LxSetting { url: string; user: string; has_password: boolean; r
 export interface OnlineShelf { kind: 'album' | 'artist'; id: string; source: string; origin?: string; name: string; artist?: string; cover?: string; songs?: number; albums?: number; released_ms?: number }
 export type ShelfPage = { items: OnlineShelf[]; total: number; more: boolean; page: number };
 export const shelfList = (s: OnlineShelf) => `${s.kind}:${s.source}:${s.id}`;
-export interface OnlineSong { key: string; source: OnlineSource; origin?: string; title: string; artist: string; album?: string; cover?: string; duration_ms: number; restricted: boolean; note?: string; dead?: string }
+export interface OnlineSong { key: string; source: OnlineSource; origin?: string; title: string; also?: string; artist: string; album?: string; cover?: string; duration_ms: number; restricted: boolean; note?: string; dead?: string }
 /** Covers found online for the library: how far it is. */
 export interface FillStatus { on: boolean; running: boolean; left: number; asked: number; found: number; last_ms?: number; missing: number }
 export interface OnlineOutcome { source: string; state: string; detail?: string }
 export interface Playlist { guid: string; name: string; /** 开着不止一个服务器时，歌单在哪一个上。 */ from?: string }
 export interface PlaylistSource { id: string; name: string; can_create?: boolean }
 export interface PlaylistListening { ordered: boolean; remember: boolean; by_title: boolean }
-export interface PlaylistResume { ref: string; track_id?: number; online?: string; title: string; position_ms: number; index: number }
+export interface PlaylistResume { recursive?: boolean; ref: string; track_id?: number; online?: string; title: string; position_ms: number; index: number }
 export interface PlaylistProgress { track_id?: number; online?: string; position_ms: number; finished?: boolean; session_ms: number; sampled_ms: number }
-export interface WriteTarget extends PlaylistSource { status: 'changed' | 'unchanged' | 'queued' | 'skipped' | 'failed'; message?: string }
+export interface WriteTarget extends PlaylistSource { status: 'changed' | 'unchanged' | 'queued' | 'skipped' | 'failed'; message?: string; added?: number; unchanged?: number; queued?: number; failed?: number }
 export interface FavoriteState { favorite: boolean; locations?: PlaylistSource[] | null; targets?: WriteTarget[] }
 export interface ListManager { id: number; name: string }
 /** 网易云的歌单同步过来的（mirror）和榜单（chart）只能看。 */
@@ -111,7 +115,16 @@ export interface Hook extends Omit<HookConfig, 'signing_secret' | 'clear_signing
 export interface HookResult { at_ms: number; hook: string; url: string; event: string; ok: boolean; status?: number; error?: string; tries: number; cancelled?: boolean; sample?: boolean }
 export type HookTemplateFields = Partial<Record<HookEvent, string[]>>;
 /** What can be sent to a speaker to play. */
-export type Collection = { source: 'library_random' } | { source: 'favorites'; id?: string } | { source: 'playlist' | 'album'; id: string; /** only the library's songs of the list */ only?: 'library'; /** an album's songs by their titles */ order?: 'title' } | { source: 'artist'; name: string };
+export type Collection =
+  | { source: 'library_random' }
+  /** 随手翻到的一整轮，同一个 seed 是同一轮；只有本机会用 */
+  | { source: 'shelf'; seed: number }
+  /** every song of the library, as 「全部歌曲」 orders them; not for a television that holds its own list */
+  | { source: 'library'; order: 'added' | 'name' }
+  | { source: 'favorites'; id?: string }
+  | { source: 'playlist' | 'album'; id: string; /** only the library's songs of the list */ only?: 'library'; /** an album's songs by their titles */ order?: 'title' }
+  | { source: 'folder'; id: string; from_start?: boolean; only?: 'direct' | 'recursive'; order?: 'source' | 'title' | 'added' }
+  | { source: 'artist'; name: string };
 export type Single = { source: 'track'; track_id: number } | { source: 'online'; id: string; title?: string; artist?: string };
 /** Online songs in the order shown, played from one of them: what a search typed as an artist or an album found. */
 export type SongList = { source: 'songs'; list: string; songs: { key?: string; track_id?: number; title: string; artist: string }[]; start: number };
@@ -124,7 +137,7 @@ export interface Controls { state: 'playing' | 'paused' | 'idle'; volume: number
 export interface Prep { state?: 'ready' | 'asking' | 'dead'; why?: string; as?: { source: string; origin?: string; key: string } }
 /** A song that comes: where it stands on the list, or which wish it is. */
 export interface Coming { wish?: number; at: number; id: number; title: string; artist: string; cover?: string; duration_ms?: number; source?: string; origin?: string; online?: string; prep?: Prep }
-export interface Queue { on: boolean; list: string; total: number; aside: boolean; mode: PlayMode | ''; wishes: Coming[]; songs: Coming[]; left: number }
+export interface Queue { on: boolean; list: string; total: number; aside: boolean; mode: PlayMode | ''; wishes: Coming[]; songs: Coming[]; left: number; /** 这串歌怎么来的：谁在哪放起来的、为什么这个顺序。 */ about?: ListAbout }
 export interface HereListed { id: number; online?: string; ref?: string; source?: string; origin?: string; title: string; artist: string; album?: string; album_id?: string; cover?: string; duration_ms: number }
 
 export type Mode = 'off' | 'observe' | 'takeover';
@@ -178,6 +191,8 @@ export interface Device {
   first_seen_at: string;
   last_seen_at: string;
   in_account: boolean;
+  /** It left the account, or Xiaomi's last answer was an account without speakers. */
+  deletable?: boolean;
   /** config.yaml permits choosing takeover for this speaker. */
   takeover_allowed: boolean;
   /** Wake can be pressed from here. */
@@ -404,6 +419,7 @@ export type LayerState = 'hit' | 'miss' | 'ambiguous' | 'restricted' | 'error' |
 
 export interface Candidate {
   title: string;
+  also?: string;
   artist: string;
   origin?: string;
   detail?: string;
@@ -475,7 +491,7 @@ export interface Track {
 export interface Album { id: string; name: string; artist: string; cover: string; tracks: number; added_ms: number }
 export interface Artist { name: string; cover: string; tracks: number }
 export interface CatalogPage<T> { items: T[]; page: number; pages: number; total: number }
-export interface Shelf { newest: Album[] | null; wall: Album[] | null; artists: Artist[] | null; favorites: Track[] | null; picks: Track[] | null; albums: number }
+export interface Shelf { newest: Album[] | null; wall: Album[] | null; artists: Artist[] | null; favorites: Track[] | null; picks: Track[] | null; /** 这一轮共几首 */ round?: number; albums: number }
 
 export interface FeiniuServer { base: string; name: string; version: string; gate: boolean }
 export interface FeiniuDiscovery {
@@ -503,7 +519,53 @@ export interface LibrarySources {
   /** 开着的来源，排在前面的优先：同一首歌几处都有时显示、先放它的那份。'files' 是音乐文件夹。 */
   order: (LibraryKind | 'files')[];
   servers: { kind: LibraryKind; name: string; linked: boolean; on: boolean }[];
-  feiniu: boolean; folder: boolean; linked: boolean; folder_allowed: boolean; folder_why?: 'packaged' | 'not_docker' | 'missing';
+  feiniu: boolean; folder: boolean; linked: boolean; folder_allowed: boolean; folder_why?: 'packaged' | 'unconfigured' | 'not_docker' | 'missing';
+}
+
+export interface FolderNode {
+  id: string;
+  parent_id?: string;
+  name: string;
+  source?: string;
+  source_name?: string;
+  rel_path?: string;
+  cover?: string;
+  preview_covers?: string[];
+  direct_tracks: number;
+  total_tracks: number;
+  child_count: number;
+  added_ms?: number;
+  random_excluded?: boolean;
+  inherited_excluded?: boolean;
+}
+
+export interface FolderBreadcrumb {
+  id: string;
+  name: string;
+}
+
+export interface FolderTreeResponse {
+  enabled: boolean;
+  available: boolean;
+  root_id?: string;
+  multi_source?: boolean;
+  nodes: FolderNode[];
+  missing_sources?: string[];
+}
+
+/** 列表的来历：怎么来的、歌从哪来、为什么这么排，服务端统一写好。 */
+export interface ListAbout { summary: string; points?: string[] }
+export interface FolderDetailResponse {
+  folder: FolderNode;
+  breadcrumbs: FolderBreadcrumb[];
+  children: FolderNode[];
+  tracks: Track[];
+  list_id: string;
+  listening: PlaylistListening;
+  random_excluded: boolean;
+  inherited_random_excluded_from?: FolderBreadcrumb | null;
+  resume?: PlaylistResume | null;
+  about?: ListAbout;
 }
 export type LibraryKind = 'feiniu' | 'navidrome' | 'jellyfin' | 'emby';
 /** 除飞牛音乐外能当曲库的服务器。 */
@@ -526,6 +588,7 @@ export interface NetworkDeviceStatus {
 
 export interface NetworkState {
   home_url: string;
+  home_url_parts?: URLParts;
   away_url: string;
   away_client_ok: boolean;
   away_stream_ok: boolean;
@@ -539,8 +602,12 @@ export interface NetworkState {
   away_in_use?: string;
   prefill_away?: string;
   suggest_home_url?: string;
+  suggest_home_url_parts?: URLParts;
   ip_changed_url?: string;
+  ip_changed_url_parts?: URLParts;
   devices?: NetworkDeviceStatus[];
+  /** 服务端只在 IPv4 上监听、在外地址又只能走 IPv6 时，说明怎么打开 IPv6 和风险 */
+  ipv6_hint?: string;
 }
 
 export interface NetworkCheckResult {
@@ -555,6 +622,8 @@ export interface NetworkCheckResult {
   message: string;
   detail?: string;
   ms: number;
+  /** 同 NetworkState.ipv6_hint */
+  ipv6_hint?: string;
 }
 
 export interface NetworkVerifyStart {
@@ -563,8 +632,17 @@ export interface NetworkVerifyStart {
   expires_at: string;
 }
 
-export interface PublicURL { url: string; ok: boolean; from: '' | 'page' | 'config'; config: string }
-export interface PublicURLCheck { url: string; ok: boolean; why?: 'unreachable' | 'other' | 'status'; status?: number; detail?: string; ms: number }
+export interface PublicURL {
+  url: string;
+  url_parts?: URLParts;
+  ok: boolean;
+  from: '' | 'page' | 'config';
+  config: string;
+  config_parts?: URLParts;
+  lan_urls?: string[];
+  lan_url_parts?: URLParts[];
+}
+export interface PublicURLCheck { url: string; url_parts?: URLParts; ok: boolean; why?: 'unreachable' | 'other' | 'status'; status?: number; detail?: string; ms: number }
 
 export interface RootReport {
   name: string;
@@ -602,6 +680,16 @@ export function reportOf(r: ScanReport | null | undefined, source: LibraryKind |
 
 /** 一份报告读进曲库的歌数（合并重复之前）。 */
 export const songsIn = (r: ScanReport | null | undefined) => (r?.roots ?? []).reduce((a, x) => a + x.tracks, 0);
+
+/** A folder read besides the music folder; name is its top-level folder in the library. */
+export interface ExtraFolder { name: string; dir: string; readable: boolean; error?: string }
+/** 配给一首歌的视频。video、audio 是编码，空的是不知道。 */
+export interface MVItem { id: number; name: string; container: string; video: string; audio: string; width: number; height: number; duration_ms: number; size: number; auto: boolean }
+export interface MVFolder { dir: string; videos: number; error?: string }
+/** folders：另外指定的；auto：自动找的音乐文件夹；covered：刚才要加、其实已经会自动找的；scanning：后台还在扫文件夹或读视频信息 */
+export interface MVFolders { folders: MVFolder[]; auto?: MVFolder[]; covered?: string[]; scanning?: boolean }
+export interface FolderChange { folder_extra: ExtraFolder[]; folder: MusicFolder; use: LibrarySources; library: LibraryStatus }
+export interface FolderBrowse { dir: string; parent: string; dirs: { name: string; path: string }[]; authorized: { name: string; path: string }[] }
 
 /** The mounted music folder, checked at most once a minute. */
 export interface MusicFolder {
@@ -654,7 +742,7 @@ export interface StorageStatus {
   used_bytes: number;
 }
 
-export interface NeteaseAccount { linked: boolean; name?: string; vip: boolean; linked_ms?: number; expired: boolean }
+export interface NeteaseAccount { linked: boolean; name?: string; vip: boolean; prefer_vip: boolean; linked_ms?: number; expired: boolean }
 export interface NeteaseQR { state: 'waiting' | 'scanned' | 'expired' | 'done'; account: NeteaseAccount }
 
 export interface SourceHealth {
@@ -712,7 +800,111 @@ export interface RunStep {
   detail?: string;
 }
 
-export interface Guide { verbs: string[]; polite: string[]; tails: string[]; not_music: string[]; controls: Record<string, string[]>; yes: Example[]; no: Example[] }
+export interface Guide { verbs: string[]; polite: string[]; tails: string[]; not_music: string[]; custom_not_music?: string[]; controls: Record<string, string[]>; yes: Example[]; no: Example[] }
+export interface LyricCandidate {
+  id: string;
+  origin: 'builtin' | 'online';
+  source: string;
+  origin_platform?: string;
+  source_label: string;
+  title?: string;
+  artist?: string;
+  album?: string;
+  duration_ms?: number;
+  format: 'yrc' | 'lrc' | 'plain';
+  format_label: string;
+  has_translation?: boolean;
+  line_count: number;
+  preview?: string;
+  lyrics: string;
+  selected?: boolean;
+}
+export interface LyricCandidatesRes {
+  mode?: string;
+  selected?: string;
+  query: string;
+  candidates: LyricCandidate[];
+}
+export interface LyricResolved {
+  lyrics: string;
+  offset_ms?: number;
+  from?: string;
+  origin?: 'builtin' | 'online' | '';
+  choice?: string;
+}
+export interface MatchAlt {
+  track_id: number;
+  title: string;
+  artist: string;
+  album?: string;
+  format?: string;
+  duration_ms?: number;
+  path?: string;
+}
+export interface ImportPreviewItem {
+  index: number;
+  raw_title: string;
+  raw_artist?: string;
+  raw_album?: string;
+  raw_path?: string;
+  duration_ms?: number;
+  status: 'library' | 'online' | 'fallback' | 'unmatched';
+  match_level?: 'L1' | 'L2' | 'L3' | 'L4';
+  track_id?: number;
+  matched_title?: string;
+  matched_artist?: string;
+  matched_album?: string;
+  matched_format?: string;
+  online_key?: string;
+  alternatives?: MatchAlt[];
+}
+export interface ImportPreviewPlaylist {
+  name: string;
+  is_favorites?: boolean;
+  existing_id?: string;
+  existing_count?: number;
+  existing_hash?: string;
+  stats: {
+    total: number;
+    matched_library: number;
+    matched_online: number;
+    fallback_name: number;
+    unmatched: number;
+  };
+  items: ImportPreviewItem[];
+}
+export interface ImportPreviewResult {
+  detected_format: 'json' | 'm3u8' | 'csv' | 'text';
+  playlists: ImportPreviewPlaylist[];
+}
+export interface ImportCommitItem {
+  track_id?: number;
+  online_key?: string;
+  title?: string;
+  artist?: string;
+  album?: string;
+  duration_ms?: number;
+  skip?: boolean;
+}
+export interface ImportCommitPlaylist {
+  name: string;
+  is_favorites?: boolean;
+  expected_id?: string;
+  expected_hash?: string;
+  items: ImportCommitItem[];
+}
+export interface ImportCommitResult {
+  imported: {
+    id: string;
+    name: string;
+    action: string;
+    added: number;
+    skipped: number;
+    total: number;
+    warning?: string;
+  }[];
+}
+export interface NonMusicWords { builtin: string[]; custom: string[]; max: number }
 export interface Example { say: string; then: string; kind: string; tag?: string }
 export type Reading = Intent & { verb?: string; word?: string; why: 'song' | 'artist' | 'random' | 'control' | 'version' | 'favorite' | 'list' | 'no_verb' | 'not_music' | 'empty' };
 
@@ -722,7 +914,7 @@ export interface TakeoverRun {
   device_name: string;
   command_id?: number;
   kind: 'test' | 'command' | 'push';
-  song?: { track_id: number; title: string; artist: string; album?: string; cover?: string; duration_ms?: number; list?: string; online?: string; source?: string; origin?: string; mp3?: boolean };
+  song?: { track_id: number; title: string; artist: string; album?: string; cover?: string; duration_ms?: number; list?: string; online?: string; source?: string; origin?: string; auto?: boolean; mp3?: boolean };
   source: string;
   started_ms: number;
   upstream_ms?: number;
@@ -915,7 +1107,7 @@ export function setUnauthorizedHandler(f: () => void) {
   onUnauthorized = f;
 }
 
-async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, cache?: RequestCache, negotiated = false): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, cache?: RequestCache, negotiated = false, keepalive = false): Promise<T> {
   const headers: Record<string, string> = { 'X-Requested-With': 'trackferry' };
   const version = experienceVersion();
   if (!remoteEnabled() && /^\/api\/(?:devices|tv|cast|observer|commands|takeover|xiaomi|alarms|playing|listening|sources|acquire|feiniu|library\/missing|intent|route|public-url|home|live|announce|push)(?:[/?]|$)/.test(path))
@@ -931,6 +1123,7 @@ async function request<T>(method: string, path: string, body?: unknown, signal?:
       credentials: 'same-origin',
       signal,
       cache,
+      keepalive,
       body: file ?? (body === undefined ? undefined : JSON.stringify(body)),
     });
   } catch (error) {
@@ -983,6 +1176,29 @@ export function nativeAppFileURL(platform: NativeAppTarget) {
   return `/api/client/v1/update/app/file?${nativeUpdateQuery(platform)}`;
 }
 
+function hydratePublicURL(r: PublicURL): PublicURL {
+  const url = resolveURLParts(r.url, r.url_parts);
+  const config = resolveURLParts(r.config, r.config_parts);
+  const lan = resolveURLList(r.lan_urls, r.lan_url_parts);
+  return { ...r, url, ok: r.ok || !!url, config, ...(lan.length > 0 ? { lan_urls: lan } : {}) };
+}
+
+function hydratePublicURLCheck(r: PublicURLCheck): PublicURLCheck {
+  return { ...r, url: resolveURLParts(r.url, r.url_parts) };
+}
+
+function hydrateNetworkState(r: NetworkState): NetworkState {
+  const home = resolveURLParts(r.home_url, r.home_url_parts);
+  const suggest = resolveURLParts(r.suggest_home_url, r.suggest_home_url_parts);
+  const ipChanged = resolveURLParts(r.ip_changed_url, r.ip_changed_url_parts);
+  return {
+    ...r,
+    home_url: home,
+    ...(suggest ? { suggest_home_url: suggest } : {}),
+    ...(ipChanged ? { ip_changed_url: ipChanged } : {}),
+  };
+}
+
 export const api = {
   nativeAppPackage: (platform: NativeAppTarget, signal: AbortSignal) =>
     request<{ app: NativeAppPackage }>('GET', `/api/client/v1/update?${nativeUpdateQuery(platform)}`, undefined, signal, 'no-store'),
@@ -990,11 +1206,13 @@ export const api = {
     request<NativeAppPackage>('POST', `/api/client/v1/update/app?${nativeUpdateQuery(platform)}`, undefined, signal),
   tech: (ref: { track?: number; online?: string; kbps?: number; codec?: string }, signal?: AbortSignal) => request<SongTech>('GET', `/api/tech?${ref.track ? `track=${ref.track}${ref.kbps ? `&kbps=${ref.kbps}${ref.codec === 'aac' ? '&codec=aac' : ''}` : ''}` : `online=${encodeURIComponent(ref.online ?? '')}`}`, undefined, signal),
   versions: (title: string, artist: string, fresh = false, signal?: AbortSignal) => request<{ versions: SongVersion[] }>('GET', `/api/versions?${new URLSearchParams({ title, artist, ...(fresh ? { fresh: '1' } : {}) })}`, undefined, signal),
-  speakerHandoff: (id: string, signal?: AbortSignal) => request<QueueScope & { run_id: number; items: TVRef[]; tracks: TVTrack[]; index: number; position_ms: number; mode: PlayMode }>('GET', `/api/devices/${encodeURIComponent(id)}/handoff`, undefined, signal),
-  speakerReceive: (id: string, items: TVRef[], index: number, position_ms: number, scope: QueueScope & { mode: PlayMode }, signal?: AbortSignal) => request<{ run_id: number; took?: string }>('POST', `/api/devices/${encodeURIComponent(id)}/handoff`, { items, index, position_ms, ...scope }, signal),
+  speakerHandoff: (id: string, signal?: AbortSignal) => request<QueueScope & { run_id: number; items: TVRef[]; tracks: TVTrack[]; index: number; position_ms: number; mode: PlayMode; whole?: false }>('GET', `/api/devices/${encodeURIComponent(id)}/handoff?relay=1`, undefined, signal),
+  speakerReceive: (id: string, queue: { items: TVRef[]; index: number } | { from: RelayFrom }, position_ms: number, scope: QueueScope & { mode: PlayMode }, signal?: AbortSignal) => request<{ run_id: number; took?: string }>('POST', `/api/devices/${encodeURIComponent(id)}/handoff`, { ...queue, position_ms, ...scope }, signal),
   speakerHandoffPause: (id: string, run_id: number, signal?: AbortSignal) => request<void>('POST', `/api/devices/${encodeURIComponent(id)}/handoff/pause`, { run_id }, signal),
   tvOutputs: (signal?: AbortSignal) => request<{ devices: TVOutput[]; now_ms?: number; pairing?: { id: string; name: string } | null }>('GET', '/api/tv/outputs', undefined, signal),
-  tvSnapshot: (id: string, signal?: AbortSignal) => request<TVSnapshot>('GET', `/api/tv/outputs/${encodeURIComponent(id)}/snapshot`, undefined, signal),
+  tvSnapshot: (id: string, signal?: AbortSignal) => request<TVSnapshot>('GET', `/api/tv/outputs/${encodeURIComponent(id)}/snapshot?relay=1`, undefined, signal),
+  /** QUEUE_PAGE songs of what an output plays, from one place of its list on. */
+  tvSnapshotPage: (id: string, from: number, signal?: AbortSignal) => request<{ playback: TVPlayback; from: number; items: TVTrack[] }>('GET', `/api/tv/outputs/${encodeURIComponent(id)}/snapshot?from=${from}`, undefined, signal),
   tvCommand: (id: string, command: TVCommand, signal?: AbortSignal) => request<TVResult>('POST', `/api/tv/outputs/${encodeURIComponent(id)}/commands`, command, signal),
   tvCommandStatus: (id: string, command: string, signal?: AbortSignal) => request<TVResult>('GET', `/api/tv/outputs/${encodeURIComponent(id)}/commands/${encodeURIComponent(command)}`, undefined, signal),
   tvCancel: (id: string, command: string) => request<void>('DELETE', `/api/tv/outputs/${encodeURIComponent(id)}/commands/${encodeURIComponent(command)}`),
@@ -1018,18 +1236,18 @@ export const api = {
   addExperienceMember: (body: { username: string; display_name: string; password: string; experience_policy: Experience['policy'] }) =>
     request<UserRecord>('POST', '/api/users', body, undefined, 'no-store', true),
   setup: (setup_code: string, password: string) => request('POST', '/api/setup', { setup_code, password }),
-  publicURL: (fresh = false) => request<PublicURL>('GET', '/api/public-url', undefined, undefined, fresh ? 'no-store' : undefined),
-  setPublicURL: (url: string) => request<PublicURL>('PUT', '/api/public-url', { url }),
-  clearPublicURL: () => request<PublicURL>('PUT', '/api/public-url', { empty: true }),
-  checkPublicURL: (url: string) => request<PublicURLCheck>('POST', '/api/public-url/check', { url }),
-  network: () => request<NetworkState>('GET', '/api/network'),
+  publicURL: (fresh = false) => request<PublicURL>('GET', '/api/public-url', undefined, undefined, fresh ? 'no-store' : undefined).then(hydratePublicURL),
+  setPublicURL: (url: string) => request<PublicURL>('PUT', '/api/public-url', { url }).then(hydratePublicURL),
+  clearPublicURL: () => request<PublicURL>('PUT', '/api/public-url', { empty: true }).then(hydratePublicURL),
+  checkPublicURL: (url: string) => request<PublicURLCheck>('POST', '/api/public-url/check', { url }).then(hydratePublicURLCheck),
+  network: () => request<NetworkState>('GET', '/api/network', undefined, undefined, 'no-store').then(hydrateNetworkState),
   checkNetwork: (url: string) => request<NetworkCheckResult>('POST', '/api/network/check', { url }),
   startNetworkVerify: (url: string) => request<NetworkVerifyStart>('POST', '/api/network/verify/start', { url }),
   networkVerifyStatus: (id: string) => request<{ verified: boolean; stream_ok: boolean; expired: boolean }>('GET', `/api/network/verify-status/${encodeURIComponent(id)}`),
-  saveHomeURL: (url: string, empty = false) => request<NetworkState>('PUT', '/api/network/home', empty ? { empty: true } : { url }),
+  saveHomeURL: (url: string, empty = false) => request<NetworkState>('PUT', '/api/network/home', empty ? { empty: true } : { url }).then(hydrateNetworkState),
   saveAwayURL: (payload: { url: string; client_ok?: boolean; stream_ok?: boolean; verified?: boolean; verify_id?: string; allow_http?: boolean; force_unverified?: boolean }) =>
-    request<NetworkState>('PUT', '/api/network/away', payload),
-  deleteAwayURL: () => request<NetworkState>('DELETE', '/api/network/away'),
+    request<NetworkState>('PUT', '/api/network/away', payload).then(hydrateNetworkState),
+  deleteAwayURL: () => request<NetworkState>('DELETE', '/api/network/away').then(hydrateNetworkState),
   login: (password: string, remember: boolean, username?: string) => request('POST', '/api/login', { ...(username ? { username } : {}), password, remember }),
   logout: () => request('POST', '/api/logout'),
   changePassword: (current: string, next: string) => request('PUT', '/api/me/password', { current, new: next }),
@@ -1063,18 +1281,41 @@ export const api = {
   observer: () => request<ObserverStatus>('GET', '/api/observer'),
   commands: (before = 0, limit = 50) => request<{ commands: Command[] }>('GET', `/api/commands?limit=${limit}${before ? `&before=${before}` : ''}`),
   setNativeNote: (id: number, native_note: NativeNote) => request<Command>('PATCH', `/api/commands/${id}`, { native_note }),
-  takeoverRuns: (limit = 10) => request<{ runs: TakeoverRun[]; stream_ready: boolean }>('GET', `/api/takeover/runs?limit=${limit}`),
+  takeoverRuns: (limit = 10, extra: { device_id?: string; keep_requests?: '1' } = {}) => request<{ runs: TakeoverRun[]; stream_ready: boolean }>('GET', `/api/takeover/runs?${new URLSearchParams({ limit: `${limit}`, ...extra })}`),
   takeoverTest: (id: string, source: 'tone' | 'library') => request<TakeoverRun>('POST', `/api/devices/${encodeURIComponent(id)}/takeover-test`, { source }),
-  library: () => request<{ library: LibraryStatus; every_minutes: number; sources: SourceHealth[]; quality?: Quality; folder?: MusicFolder; use?: LibrarySources; fill?: FillStatus; ffmpeg?: boolean; server_mp3?: boolean; cast_mp3?: boolean; lx_first?: boolean }>('GET', '/api/library'),
+  library: () => request<{ library: LibraryStatus; every_minutes: number; sources: SourceHealth[]; quality?: Quality; folder?: MusicFolder; use?: LibrarySources; fill?: FillStatus; ffmpeg?: boolean; server_mp3?: boolean; cast_mp3?: boolean; folders_enabled?: boolean; folders_available?: boolean; folder_configured_dir?: string; folder_env_dir?: string; folder_main_dir?: string; folder_extra?: ExtraFolder[]; packaged?: boolean; lx_first?: boolean }>('GET', '/api/library'),
   setLibrarySource: (which: 'feiniu' | 'folder', on: boolean) => request<{ sources: LibrarySources }>('PUT', '/api/library/sources', { [which]: on }),
+  setFoldersEnabled: (enabled: boolean) => request<{ folders_enabled: boolean; folders_available: boolean }>('PUT', '/api/library/folders/setting', { enabled }),
+  addFolder: (dir: string) => request<FolderChange>('POST', '/api/library/folder/extra', { dir }),
+  removeFolder: (name: string) => request<FolderChange>('DELETE', `/api/library/folder/extra/${encodeURIComponent(name)}`),
+  mvList: () => request<{ rev: string; tracks: number[] }>('GET', '/api/mv'),
+  mvOf: (track: number, signal?: AbortSignal) => request<{ items: MVItem[] }>('GET', `/api/mv/${track}`, undefined, signal),
+  /** video：指定的视频；0 不要；null 恢复自动 */
+  setMV: (track: number, video: number | null) => request<{ items: MVItem[] }>('PUT', `/api/mv/${track}`, { video }),
+  mvPool: (q: string, signal?: AbortSignal) => request<{ items: MVItem[]; total: number }>('GET', `/api/mv/pool?q=${encodeURIComponent(q)}`, undefined, signal),
+  mvFolders: () => request<MVFolders>('GET', '/api/mv/folders'),
+  setMVFolders: (folders: string[]) => request<MVFolders>('PUT', '/api/mv/folders', { folders }),
+  browseFolders: (dir: string) => request<FolderBrowse>('GET', `/api/library/folder/browse?dir=${encodeURIComponent(dir)}`),
+  setFolderDir: (dir: string, move = false) => request<{ dir: string; folder_configured_dir: string; folder: MusicFolder; use: LibrarySources; library: LibraryStatus }>('PUT', '/api/library/folder/dir', { dir, move }),
+  foldersTree: (signal?: AbortSignal) => request<FolderTreeResponse>('GET', '/api/library/folders/tree', undefined, signal),
+  foldersSummary: () => request<Pick<FolderTreeResponse, 'enabled' | 'available' | 'missing_sources'>>('GET', '/api/library/folders/tree?summary=1'),
+  folderDetail: (id: string, q?: { child_sort?: string; sort?: string; only?: 'direct' | 'recursive' }, signal?: AbortSignal) => {
+    const params = new URLSearchParams();
+    if (q?.child_sort) params.set('child_sort', q.child_sort);
+    if (q?.sort) params.set('sort', q.sort);
+    if (q?.only) params.set('only', q.only);
+    const qs = params.size ? `?${params}` : '';
+    return request<FolderDetailResponse>('GET', `/api/library/folders/${encodeURIComponent(id || 'root')}${qs}`, undefined, signal);
+  },
   setLibraryOrder: (order: (LibraryKind | 'files')[]) => request<{ sources: LibrarySources }>('PUT', '/api/library/sources', { order }),
   setLibraryServer: (kind: LibraryKind, on: boolean) => request<{ sources: LibrarySources }>('PUT', '/api/library/sources', { server: { kind, on } }),
   libraryServers: () => request<{ libraries: MediaView[]; sources: LibrarySources }>('GET', '/api/library/servers'),
   /** 用户名加密码登录；Jellyfin、Emby 也可以给 key（控制台里建的 API 密钥），不给密码。 */
   linkLibraryServer: (kind: MediaKind, d: { url: string; user: string; password?: string; key?: string }) => request<{ report: MediaReport; libraries?: MediaView[]; sources?: LibrarySources }>('POST', `/api/library/servers/${kind}`, d),
   unlinkLibraryServer: (kind: MediaKind) => request<{ libraries: MediaView[]; sources: LibrarySources }>('DELETE', `/api/library/servers/${kind}`),
-  shelf: () => request<Shelf>('GET', '/api/library/shelf'),
-  album: (id: string, order?: 'title') => request<{ album: Album; tracks: Track[]; listening?: PlaylistListening; random_excluded?: boolean; resume?: PlaylistResume | null }>('GET', `/api/library/albums/${encodeURIComponent(id)}${order ? `?order=${order}` : ''}`),
+  /** seed：随手翻到的歌取这一轮从 from 起的 12 首；不带就只看专辑和歌手。 */
+  shelf: (seed?: number, from = 0) => request<Shelf>('GET', `/api/library/shelf${seed === undefined ? '' : `?seed=${seed}&from=${from}`}`),
+  album: (id: string, order?: 'title') => request<{ album: Album; tracks: Track[]; listening?: PlaylistListening; random_excluded?: boolean; resume?: PlaylistResume | null; about?: ListAbout }>('GET', `/api/library/albums/${encodeURIComponent(id)}${order ? `?order=${order}` : ''}`),
   artist: (name: string) => request<{ artist?: Artist; tracks: Track[] | null }>('GET', `/api/library/artist?name=${encodeURIComponent(name)}`),
   artists: (page: number, sort: 'name' | 'tracks' | 'added', signal: AbortSignal) =>
     request<CatalogPage<Artist>>('GET', `/api/library/artists?page=${page}&sort=${sort}`, undefined, signal),
@@ -1083,7 +1324,11 @@ export const api = {
   /** 全部歌曲，每页 50 首；sort 只认 name（歌名）和 added（最近收录）。 */
   tracks: (page: number, sort: 'name' | 'tracks' | 'added', signal: AbortSignal) =>
     request<CatalogPage<Track>>('GET', `/api/library/tracks?page=${page}&sort=${sort}`, undefined, signal),
-  lyrics: (id: number) => request<{ track: Track; lyrics: string; offset_ms?: number; from?: string }>('GET', `/api/library/tracks/${id}/lyrics`),
+  lyrics: (id: number) => request<LyricResolved & { track: Track }>('GET', `/api/library/tracks/${id}/lyrics`),
+  lyricsCandidates: (id: number, q?: string, signal?: AbortSignal) =>
+    request<LyricCandidatesRes>('GET', `/api/library/tracks/${id}/lyrics/candidates${q ? `?q=${encodeURIComponent(q)}` : ''}`, undefined, signal),
+  saveLyricsChoice: (id: number, body: { mode: 'auto' | 'builtin' | 'online'; candidate_id?: string; source?: string; source_label?: string; lyrics?: string }) =>
+    request<LyricResolved>('PUT', `/api/library/tracks/${id}/lyrics/choice`, body),
   comments: (q: { title: string; artist: string; online?: string; tab?: 'hot' | 'new'; offset?: number }, signal?: AbortSignal) => {
     const u = new URLSearchParams({ title: q.title, artist: q.artist, tab: q.tab ?? 'hot', offset: String(q.offset ?? 0) });
     if (q.online) u.set('online', q.online);
@@ -1092,7 +1337,14 @@ export const api = {
   commentsSettings: () => request<CommentsPrefs>('GET', '/api/comments/settings'),
   setCommentsSettings: (p: Partial<CommentsPrefs>) => request<CommentsPrefs>('PUT', '/api/comments/settings', p),
   onlinePrepared: (songs: { key: string; title: string; artist: string }[]) => request<Record<string, Prep>>('POST', '/api/online/prepared', { songs }),
-  onlineLyrics: (key: string) => request<{ lyrics: string; offset_ms?: number; from?: string }>('GET', `/api/online/lyrics?key=${encodeURIComponent(key)}`),
+  onlineLyrics: (key: string) => request<LyricResolved>('GET', `/api/online/lyrics?key=${encodeURIComponent(key)}`),
+  onlineLyricsCandidates: (key: string, q?: string, signal?: AbortSignal) => {
+    const u = new URLSearchParams({ key });
+    if (q) u.set('q', q);
+    return request<LyricCandidatesRes>('GET', `/api/online/lyrics/candidates?${u}`, undefined, signal);
+  },
+  saveOnlineLyricsChoice: (body: { key: string; source: string; lyrics: string }) =>
+    request<LyricResolved>('PUT', '/api/online/lyrics/choice', body),
   setFill: (on: boolean) => request<{ fill: FillStatus }>('PUT', '/api/library/fill', { on }),
   setLyricsOffset: (id: number, offset_ms: number) => request<unknown>('PUT', `/api/library/tracks/${id}/lyrics`, { offset_ms }),
   isFavorite: (id: number) => request<FavoriteState>('GET', `/api/library/tracks/${id}/favorite`),
@@ -1112,6 +1364,7 @@ export const api = {
   copyLists: () => request<{ favorites: number; lists: number; songs: number }>('POST', '/api/lists/copy-feiniu'),
   createList: (name: string, source = 'local') => request<ListInfo>('POST', '/api/lists', { name, source }),
   addToPlaylists: (ids: string[], song: SongRef) => request<{ targets: WriteTarget[] }>('POST', '/api/lists/playlist-writes', { ids, song }),
+  addTracksToPlaylists: (ids: string[], songs: SongRef[]) => request<{ targets: WriteTarget[] }>('POST', '/api/lists/playlist-writes/batch', { ids, songs }),
   renameList: (id: string, name: string) => request<{ name: string }>('PATCH', `/api/lists/${encodeURIComponent(id)}`, { name }),
   removeFromList: (id: string, ref: string) => request<{ changed: boolean }>('DELETE', `/api/lists/${encodeURIComponent(id)}/items`, { ref }),
   cache: () => request<CacheStatus>('GET', '/api/cache'),
@@ -1127,6 +1380,12 @@ export const api = {
   forgetEmpty: () => request<{ started: boolean }>('POST', '/api/library/forget-empty'),
   guide: () => request<Guide>('GET', '/api/intent'),
   explain: (text: string) => request<Reading>('POST', '/api/intent', { text }),
+  nonMusicWords: () => request<NonMusicWords>('GET', '/api/intent/non-music'),
+  saveNonMusicWords: (words: string[]) => request<NonMusicWords>('PUT', '/api/intent/non-music', { words }),
+  previewPlaylistImport: (body: { format?: string; filename?: string; content: string; playlist_name?: string }) =>
+    request<ImportPreviewResult>('POST', '/api/lists/import/preview', body),
+  commitPlaylistImport: (body: { conflict: 'merge' | 'copy' | 'replace'; include_fallback: boolean; playlists: ImportCommitPlaylist[] }) =>
+    request<ImportCommitResult>('POST', '/api/lists/import/commit', body),
   tryRoute: (text: string) => request<{ intent: Intent; route: Route }>('POST', '/api/route/try', { text }),
   servers: () => request<MusicServers>('GET', '/api/sources/subsonic'),
   tryServer: (d: ServerDraft, id?: string, signal?: AbortSignal) => request<ServerReport>('POST', '/api/sources/subsonic/try', { ...d, id: id || undefined }, signal),
@@ -1153,6 +1412,7 @@ export const api = {
   netease: () => request<NeteaseAccount>('GET', '/api/sources/netease/account'),
   neteaseLogout: () => request<NeteaseAccount>('DELETE', '/api/sources/netease/account'),
   neteaseSignIn: (cookie: string) => request<NeteaseAccount>('POST', '/api/sources/netease/account', { cookie }),
+  neteasePreferVIP: (prefer_vip: boolean) => request<NeteaseAccount>('PUT', '/api/sources/netease/prefer', { prefer_vip }),
   neteaseStart: () => request<{ url: string }>('POST', '/api/sources/netease/qr'),
   neteaseQR: () => request<NeteaseQR>('GET', '/api/sources/netease/qr'),
   neteaseCancel: () => request<void>('DELETE', '/api/sources/netease/qr'),
@@ -1178,7 +1438,8 @@ export const api = {
   }),
   queuePlay: (id: string, s: Coming) => request<void>('POST', `/api/devices/${encodeURIComponent(id)}/queue`, { action: 'play', wish: s.wish, at: s.at, id: s.id }),
   queueRemove: (id: string, s: Coming | null) => request<void>('POST', `/api/devices/${encodeURIComponent(id)}/queue`, s ? { action: 'remove', wish: s.wish, at: s.at, id: s.id } : { action: 'remove', now: true }),
-  hereList: (what: { source: string; id?: string; name?: string }) => request<{ list: string; songs: HereListed[]; playlist_id?: string; listening?: PlaylistListening; resume?: PlaylistResume | null }>('GET', `/api/here?${new URLSearchParams(Object.entries(what).filter(([, v]) => v) as [string, string][])}`),
+  /** 播放会话（playSession.ts）。last：页面正要关，浏览器替它送完。 */
+  playSession: <T>(method: string, path: string, body?: unknown, last = false) => request<T>(method, path, body, undefined, undefined, false, last),
   announceTargets: () => request<AnnounceTargets>('GET', '/api/announce'),
   announce: (sound: Blob, devices: string[], volume: number, chime: boolean) => request<AnnounceJob>('POST', `/api/announce?${new URLSearchParams([...devices.map((d) => ['device', d]), ['volume', String(volume)], ['chime', chime ? '1' : '0']])}`, sound),
   announceState: (id: string) => request<AnnounceJob>('GET', `/api/announce/${encodeURIComponent(id)}`),
@@ -1202,14 +1463,14 @@ export const api = {
   setListening: (p: Partial<Omit<Listening, 'clock'>>) => request<Listening>('PUT', '/api/listening', p),
   me: () => request<{ name: string }>('GET', '/api/me'),
   rename: (name: string) => request<{ name: string }>('PUT', '/api/me', { name }),
-  favorites: (from = 0, source = '', limit = 0) => request<{ tracks: Track[] | null; entries?: ListEntry[]; total: number; sources?: PlaylistSource[]; unavailable?: PlaylistSource[] | null }>('GET', `/api/library/favorites?from=${from}&source=${encodeURIComponent(source)}${limit ? `&limit=${limit}` : ''}`),
+  favorites: (from = 0, source = '', limit = 0) => request<{ tracks: Track[] | null; entries?: ListEntry[]; total: number; sources?: PlaylistSource[]; unavailable?: PlaylistSource[] | null; about?: ListAbout }>('GET', `/api/library/favorites?from=${from}&source=${encodeURIComponent(source)}${limit ? `&limit=${limit}` : ''}`),
   playlists: (source?: string) => request<{ playlists: ListInfo[]; sources?: PlaylistSource[]; unavailable?: PlaylistSource[] | null; linked?: boolean; home?: ListsHome['home']; writable?: boolean }>('GET', `/api/library/playlists${source ? `?source=${encodeURIComponent(source)}` : ''}`),
-  playlist: (guid: string) => request<{ name: string; coverId?: string; local: boolean; from?: string; deletable?: boolean; tracks: Track[]; entries: ListEntry[]; total: number; random_excluded: boolean; listening: PlaylistListening; resume?: PlaylistResume | null; read_only?: boolean; can_manage?: boolean; managers?: ListManager[] }>('GET', `/api/library/playlists/${encodeURIComponent(guid)}`),
+  playlist: (guid: string) => request<{ name: string; coverId?: string; local: boolean; from?: string; deletable?: boolean; tracks: Track[]; entries: ListEntry[]; total: number; random_excluded: boolean; listening: PlaylistListening; resume?: PlaylistResume | null; read_only?: boolean; can_manage?: boolean; managers?: ListManager[]; about?: ListAbout }>('GET', `/api/library/playlists/${encodeURIComponent(guid)}`),
   setPlaylistListening: (id: string, rules: PlaylistListening) => request<PlaylistListening>('PUT', `/api/lists/${encodeURIComponent(id)}/listening`, rules),
   setRandomExcluded: (id: string, exclude: boolean) => request<{ random_excluded: boolean }>('PUT', `/api/lists/${encodeURIComponent(id)}/random-exclusion`, { exclude }),
   listCovers: () => request<{ ids: string[] }>('GET', '/api/lists/covers'),
   listCover: (id: string, file?: File) => request<void>(file ? 'PUT' : 'DELETE', `/api/lists/${encodeURIComponent(id)}/cover`, file),
-  listDetail: (id: string) => request<{ list: ListInfo; entries: ListEntry[]; tracks: Track[]; summary: ListSummary; random_excluded: boolean; can_manage?: boolean; managers?: ListManager[] }>('GET', `/api/lists/${encodeURIComponent(id)}`),
+  listDetail: (id: string) => request<{ list: ListInfo; entries: ListEntry[]; tracks: Track[]; summary: ListSummary; random_excluded: boolean; can_manage?: boolean; managers?: ListManager[]; about?: ListAbout }>('GET', `/api/lists/${encodeURIComponent(id)}`),
   deleteList: (id: string) => request<void>('DELETE', `/api/lists/${encodeURIComponent(id)}`),
   importList: (name: string, items: { title: string; artist: string }[]) => request<{ list: ListInfo; added: number; cut: number; summary: ListSummary }>('POST', '/api/lists/import', { name, items }),
   neteaseLists: () => request<{ lists: ListInfo[]; linked: boolean }>('GET', '/api/lists/netease'),
@@ -1231,6 +1492,8 @@ export const api = {
   onlineShelves: (kind: 'album' | 'artist', q: string, page = 1) => request<ShelfPage>('GET', `/api/library/online/${kind}s?q=${encodeURIComponent(q)}&page=${page}`),
   onlineArtistAlbums: (source: string, id: string, page = 1) => request<ShelfPage>('GET', `/api/library/online/artists/${encodeURIComponent(source)}/${encodeURIComponent(id)}/albums?page=${page}`),
   setMode: (id: string, mode: Mode) => request<Device>('PATCH', `/api/devices/${encodeURIComponent(id)}`, { mode }),
+  /** Only a speaker that is no longer in the account can be deleted. */
+  deleteDevice: (id: string) => request<void>('DELETE', `/api/devices/${encodeURIComponent(id)}`),
   setCoverAudioID: (id: string, cover_audio_id: string) => request<Device>('PATCH', `/api/devices/${encodeURIComponent(id)}`, { cover_audio_id }),
   logs: (params?: { level?: string; topic?: string; q?: string; limit?: number }) => {
     const sp = new URLSearchParams();
@@ -1259,7 +1522,41 @@ export const api = {
   deleteStereoPair: (id: string) => request<{ ok: boolean }>('DELETE', `/api/stereo/${encodeURIComponent(id)}`),
   testStereoPair: (req: { device_id: string; peer_device_id?: string; play_api: Exclude<StereoPlayAPI, ''>; source: 'stereo_tone' | 'library' }) =>
     request<TakeoverRun>('POST', '/api/stereo/test', req),
+  brand: () => request<BrandConfig>('GET', '/api/brand'),
+  setBrandPreset: (preset: string) => request<BrandConfig>('PUT', '/api/brand', { preset }),
+  uploadBrandImage: async (blob: Blob): Promise<BrandConfig> => {
+    const res = await fetch('/api/brand/image', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'image/png', 'X-Requested-With': 'trackferry' },
+      body: blob,
+    });
+    const text = await res.text();
+    let data: unknown = null;
+    try { data = text ? JSON.parse(text) : null; } catch { /* ignore */ }
+    if (!res.ok) {
+      const msg = (data as { message?: string } | null)?.message || `上传失败（${res.status}）`;
+      throw new ApiError(res.status, (data as { error?: string } | null)?.error || 'brand_upload', msg);
+    }
+    return data as BrandConfig;
+  },
+  deleteBrandImage: () => request<BrandConfig>('DELETE', '/api/brand/image'),
 };
+
+export interface BrandPresetInfo {
+  id: string;
+  name: string;
+  note: string;
+  motion: 'swim' | 'float' | 'pulse';
+}
+
+export interface BrandConfig {
+  preset: string;
+  custom: boolean;
+  version: number;
+  image_url?: string;
+  mark_url?: string;
+  presets: BrandPresetInfo[];
+}
 
 export function captchaURL(rev: number) {
   return `/api/xiaomi/password/captcha.png?rev=${rev}`;

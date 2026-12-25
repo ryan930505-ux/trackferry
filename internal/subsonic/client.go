@@ -23,6 +23,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"trackferry/internal/audio"
 )
 
 // apiVersion is what is asked for: 1.13 brought token sign-in, 1.16.1 is the last.
@@ -195,7 +197,8 @@ func (c *Client) call(ctx context.Context, method string, q url.Values, r *respo
 	}
 	if !cached {
 		_, err := c.ask(ctx, method, q, r)
-		if ms, ok := changes[method]; ok && err == nil {
+		// 写入可能已经生效但响应丢失。重试前必须重新读取远端成员，防止重复追加。
+		if ms, ok := changes[method]; ok && (err == nil || method == "updatePlaylist") {
 			answers.forget(scope, ms)
 		}
 		return err
@@ -567,11 +570,40 @@ func (c *Client) PutInPlaylist(ctx context.Context, playlist, id string, on bool
 	return true, c.call(ctx, "updatePlaylist", q, &r)
 }
 
+// AddToPlaylist adds songs to a playlist in order, a chunk per call, without checking what it
+// already holds.
+func (c *Client) AddToPlaylist(ctx context.Context, playlist string, ids []string) (added int, err error) {
+	for chunk := range slices.Chunk(ids, 50) {
+		q := url.Values{"playlistId": {playlist}, "songIdToAdd": chunk}
+		var r response
+		if err := c.call(ctx, "updatePlaylist", q, &r); err != nil {
+			return added, err
+		}
+		added += len(chunk)
+	}
+	return added, nil
+}
+
+// https://opensubsonic.github.io/docs/responses/cueline/ 行时间仍取完整的 line。
+type cueLine struct {
+	Index *int   `json:"index"`
+	Value string `json:"value"`
+	Cue   []struct {
+		Start     *int   `json:"start"`
+		End       *int   `json:"end"`
+		Value     string `json:"value"`
+		ByteStart *int   `json:"byteStart"`
+		ByteEnd   *int   `json:"byteEnd"`
+	} `json:"cue"`
+}
+
 type structuredLyric struct {
-	Lang   string `json:"lang"`
-	Synced bool   `json:"synced"`
-	Offset int    `json:"offset"`
-	Line   []struct {
+	Kind    string    `json:"kind"`
+	CueLine []cueLine `json:"cueLine"`
+	Lang    string    `json:"lang"`
+	Synced  bool      `json:"synced"`
+	Offset  int       `json:"offset"`
+	Line    []struct {
 		Start *int   `json:"start"`
 		Value string `json:"value"`
 	} `json:"line"`
@@ -608,19 +640,65 @@ func isPlaceholderLyrics(s string) bool {
 }
 
 type timedLine struct {
-	ms   int
-	text string
+	ms    int
+	text  string
+	words string
+}
+
+// https://opensubsonic.github.io/docs/responses/structuredlyrics/ 正偏移表示提前。
+// “all lyric timing” 按包括字时间理解，行和字都只减一次。
+func lyricMS(start, offset int) int { return max(start-offset, 0) }
+
+// https://opensubsonic.github.io/docs/responses/cue/ 字节区间两端都含。
+// 任一字不完整或顺序不对就整行退回，以 line 的完整文字为准。
+func (cl cueLine) words(text string, start, offset int) string {
+	if cl.Value != text {
+		return text
+	}
+	var out strings.Builder
+	pos, last := 0, start
+	for _, c := range cl.Cue {
+		if c.Start == nil || *c.Start < last || c.End != nil && *c.End < *c.Start {
+			return text
+		}
+		if c.ByteStart == nil || c.ByteEnd == nil || *c.ByteStart != pos || *c.ByteEnd < pos || *c.ByteEnd >= len(text) {
+			return text
+		}
+		// 对原文逐段核对，不能用切掉半个汉字的范围或缺字的 value 替换歌词。
+		if text[pos:*c.ByteEnd+1] != c.Value {
+			return text
+		}
+		pos = *c.ByteEnd + 1
+		last = *c.Start
+		ms := lyricMS(last, offset)
+		fmt.Fprintf(&out, "<%02d:%02d.%03d>%s", ms/60000, ms/1000%60, ms%1000, c.Value)
+	}
+	if pos != len(text) {
+		return text
+	}
+	return out.String()
 }
 
 func formatStructuredLyrics(items []structuredLyric) string {
-	var syncedTracks [][]timedLine
-	var syncedLangs []string
-	var plainFallback string
-
+	var primary, trans, byLang []timedLine
+	var plainFallback, lang string
 	for _, item := range items {
+		if item.Kind != "" && item.Kind != "main" && item.Kind != "translation" {
+			continue
+		}
+		var lines []timedLine
 		if item.Synced {
-			var lines []timedLine
-			for _, ln := range item.Line {
+			// 同一行有多个声部时只用第一组，不重复显示整句。
+			cues := make(map[int]cueLine)
+			for _, cl := range item.CueLine {
+				if cl.Index == nil {
+					continue
+				}
+				if _, ok := cues[*cl.Index]; !ok {
+					cues[*cl.Index] = cl
+				}
+			}
+			for i, ln := range item.Line {
 				if ln.Start == nil {
 					continue
 				}
@@ -628,51 +706,47 @@ func formatStructuredLyrics(items []structuredLyric) string {
 				if val == "" {
 					continue
 				}
-				ms := max(*ln.Start+item.Offset, 0)
-				lines = append(lines, timedLine{ms: ms, text: val})
-			}
-			if len(lines) > 0 {
-				syncedTracks = append(syncedTracks, lines)
-				syncedLangs = append(syncedLangs, item.Lang)
-				continue
+				line := timedLine{ms: lyricMS(*ln.Start, item.Offset), text: val}
+				if cl, ok := cues[i]; ok && item.Kind != "translation" && primary == nil {
+					line.words = cl.words(val, *ln.Start, item.Offset)
+				}
+				lines = append(lines, line)
 			}
 		}
-		if plainFallback == "" {
-			var pb strings.Builder
+		switch {
+		case item.Kind == "translation":
+			if trans == nil {
+				trans = lines
+			}
+		case len(lines) > 0:
+			if primary == nil {
+				primary, lang = lines, item.Lang
+			} else if byLang == nil && item.Kind == "" && isTranslationLang(item.Lang) && !isTranslationLang(lang) {
+				byLang = lines
+			}
+		case plainFallback == "":
+			var words []string
 			for _, ln := range item.Line {
-				if val := cleanLyricValue(ln.Value); val != "" {
-					pb.WriteString(val)
-					pb.WriteByte('\n')
+				if val := strings.TrimSpace(ln.Value); val != "" {
+					words = append(words, val)
 				}
 			}
-			plainFallback = strings.TrimSpace(pb.String())
+			plainFallback = strings.Join(words, "\n")
 		}
 	}
-
-	if len(syncedTracks) == 0 {
+	if primary == nil {
 		if isPlaceholderLyrics(plainFallback) {
 			return ""
 		}
 		return plainFallback
 	}
-
-	primary := syncedTracks[0]
-	var trans []timedLine
-	if len(syncedTracks) > 1 {
-		for i := 1; i < len(syncedTracks); i++ {
-			if isTranslationLang(syncedLangs[i]) && !isTranslationLang(syncedLangs[0]) {
-				trans = syncedTracks[i]
-				break
-			}
-		}
-		if trans == nil && !isTranslationLang(syncedLangs[0]) && isTranslationLang(syncedLangs[1]) {
-			trans = syncedTracks[1]
-		}
+	if trans == nil {
+		trans = byLang
 	}
 
 	merged := make([]timedLine, 0, len(primary)+len(trans))
 	merged = append(merged, primary...)
-	// 若存在中文译文轨，将毫秒级微小偏差（≤350ms）吸附到主歌词行时间戳，并按时间稳定排序为标准双语 LRC
+	// 若存在译文轨，将毫秒级微小偏差（≤350ms）吸附到主歌词行时间戳，并按时间稳定排序为标准双语 LRC
 	for _, tr := range trans {
 		snap := tr.ms
 		bestDiff := 351
@@ -699,7 +773,14 @@ func formatStructuredLyrics(items []structuredLyric) string {
 
 	var b strings.Builder
 	for _, ln := range merged {
-		fmt.Fprintf(&b, "[%02d:%02d.%02d]%s\n", ln.ms/60000, ln.ms/1000%60, ln.ms%1000/10, ln.text)
+		if ln.words != "" {
+			ln.text = ln.words
+		}
+		if ln.ms%10 == 0 {
+			fmt.Fprintf(&b, "[%02d:%02d.%02d]%s\n", ln.ms/60000, ln.ms/1000%60, ln.ms%1000/10, ln.text)
+		} else {
+			fmt.Fprintf(&b, "[%02d:%02d.%03d]%s\n", ln.ms/60000, ln.ms/1000%60, ln.ms%1000, ln.text)
+		}
 	}
 	return strings.TrimSpace(b.String())
 }
@@ -707,10 +788,36 @@ func formatStructuredLyrics(items []structuredLyric) string {
 // Lyrics 优先通过 OpenSubsonic getLyricsBySongId 获取结构化同步/双语歌词并格式化为 LRC，
 // 若服务端不支持或无结果则回退到 getLyrics。
 func (c *Client) Lyrics(ctx context.Context, s Song) (string, error) {
+	return c.lyrics(ctx, s, false)
+}
+
+func (c *Client) lyrics(ctx context.Context, s Song, enhanced bool) (string, error) {
 	var r response
-	if s.ID != "" && c.call(ctx, "getLyricsBySongId", url.Values{"id": {s.ID}}, &r) == nil && r.Body.LyricsList != nil {
-		if text := formatStructuredLyrics(r.Body.LyricsList.StructuredLyrics); text != "" {
-			return text, nil
+	if s.ID != "" {
+		// https://opensubsonic.github.io/docs/extensions/songlyrics/ 仅播放请求逐字。
+		// answerKey 包含全部查询参数，两个版本的回答分别缓存。
+		q := url.Values{"id": {s.ID}}
+		if enhanced {
+			q.Set("enhanced", "true")
+		}
+		err := c.call(ctx, "getLyricsBySongId", q, &r)
+		if enhanced && isAnswer(err) && !errors.Is(err, ErrSignIn) {
+			r = response{}
+			err = c.call(ctx, "getLyricsBySongId", url.Values{"id": {s.ID}}, &r)
+		}
+		if err != nil && (!isAnswer(err) || errors.Is(err, ErrSignIn)) {
+			return "", err
+		}
+		if err == nil && r.Body.LyricsList != nil {
+			items := r.Body.LyricsList.StructuredLyrics
+			if !enhanced {
+				for i := range items {
+					items[i].CueLine = nil
+				}
+			}
+			if text := formatStructuredLyrics(items); text != "" {
+				return text, nil
+			}
 		}
 	}
 	if strings.TrimSpace(s.Title) == "" {
@@ -724,6 +831,45 @@ func (c *Client) Lyrics(ctx context.Context, s Song) (string, error) {
 		return "", nil
 	}
 	return strings.TrimSpace(r.Body.Lyrics.Value), nil
+}
+
+// PlaybackLyrics also checks tags when the lyrics APIs have no timings.
+// Downloads already have the file, so their metadata lookup need not stream it again.
+func (c *Client) PlaybackLyrics(ctx context.Context, s Song) (string, error) {
+	text, err := c.lyrics(ctx, s, true)
+	if s.ID == "" {
+		return text, err
+	}
+	if err != nil && !isMiss(err) && !errors.Is(err, ErrNotSubsonic) && !errors.Is(err, ErrTooOld) {
+		return "", err
+	}
+	if audio.HasTimedLyrics(text) {
+		return text, nil
+	}
+	// 复用按服务器和账号隔离的回答缓存，扫描时一同失效。短暂失败不缓存成永久空歌词。
+	scope := c.scope()
+	key := answerKey(scope, "embeddedLyrics", url.Values{"id": {s.ID}})
+	gen := answers.gen(scope)
+	var embedded string
+	if saved, ok := answers.get(key); ok {
+		embedded = string(saved.body)
+	} else {
+		var readOK bool
+		embedded, readOK = audio.RemoteLyrics(ctx, s.Suffix, s.Size, func(ctx context.Context, rng string) (*http.Response, error) {
+			return c.Get(ctx, c.Original(s.ID), rng)
+		})
+		ttl := keepFor["getLyricsBySongId"]
+		if embedded == "" {
+			ttl = missFor
+		}
+		if readOK && ctx.Err() == nil {
+			answers.put(scope, gen, key, []byte(embedded), nil, ttl)
+		}
+	}
+	if text == "" || audio.HasTimedLyrics(embedded) {
+		return embedded, nil
+	}
+	return text, nil
 }
 
 // CoverArt is the address of a cover at size pixels.

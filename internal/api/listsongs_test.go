@@ -88,7 +88,7 @@ func TestHereListAndResumeStartForAlbum(t *testing.T) {
 		t.Fatalf("unexpected hereList resume: %+v", body)
 	}
 
-	_, songs, ok := s.collectSongs(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil), "album", "book1", "", nil, "", "")
+	_, songs, ok := s.collectSongs(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil), "album", "book1", "", nil, "", "", false)
 	if !ok {
 		t.Fatal("collectSongs failed")
 	}

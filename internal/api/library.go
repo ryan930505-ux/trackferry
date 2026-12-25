@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -12,25 +13,35 @@ import (
 	"time"
 
 	"trackferry/internal/fscheck"
-	"trackferry/internal/online"
-
 	"trackferry/internal/intent"
 	"trackferry/internal/library"
 	"trackferry/internal/live"
+	"trackferry/internal/online"
+	"trackferry/internal/store"
 )
 
 func (s *Server) libraryStatus(w http.ResponseWriter, r *http.Request) {
+	foldersEnabled, foldersAvailable := s.foldersVisible(r)
 	if principal, ok := principalFromContext(r.Context()); ok && principal.IsLocalPlayer() {
 		status := s.Library.Status()
 		writeJSON(w, http.StatusOK, map[string]any{
 			"library": library.Status{Running: status.Running, Seen: status.Seen, Tracks: status.Tracks, Artists: status.Artists},
 			"ffmpeg":  s.Stream != nil && s.Stream.FFmpeg(), "server_mp3": s.serverMP3(), "quality": s.Router.Quality(),
+			"folders_enabled": foldersEnabled, "folders_available": foldersAvailable,
 		})
 		return
+	}
+	configuredDir, _ := s.Store.Setting(r.Context(), library.SettingFolderDir)
+	envDir := ""
+	if s.Packaged && strings.TrimSpace(s.Config.MusicDir) != "" && strings.TrimSpace(s.Config.MusicDir) != "/music" {
+		envDir = strings.TrimSpace(s.Config.MusicDir)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"library": s.Library.Status(), "sources": s.Router.Online.Health(),
 		"every_minutes": s.Library.Every(r.Context()), "quality": s.Router.Quality(), "folder": s.folder(),
 		"use": s.Library.Sources(r.Context()), "fill": s.fillStatus(r.Context()),
+		"folders_enabled": foldersEnabled, "folders_available": foldersAvailable,
+		"folder_configured_dir": configuredDir, "folder_env_dir": envDir, "packaged": s.Packaged,
+		"folder_main_dir": s.musicDir(), "folder_extra": s.Library.ExtraStates(),
 		// ffmpeg is there: every song can be made smaller. Without it only library servers convert their own.
 		"ffmpeg": s.Stream != nil && s.Stream.FFmpeg(), "server_mp3": s.serverMP3(), "cast_mp3": s.castMP3(r.Context())})
 }
@@ -146,6 +157,89 @@ func (s *Server) routeTry(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"intent": in, "route": rt})
 }
 
+// SettingNonMusicWords 保存用户自定义的非音乐放行关键词（JSON 字符串数组）。
+const SettingNonMusicWords = "intent.non_music_words"
+
+// LoadNonMusicWords 从持久化设置加载自定义非音乐放行词并立即应用到语音解析器。
+func LoadNonMusicWords(ctx context.Context, st *store.Store) []string {
+	if st == nil {
+		return intent.SetCustomNonMusic(nil)
+	}
+	raw, err := st.Setting(ctx, SettingNonMusicWords)
+	if err != nil || strings.TrimSpace(raw) == "" {
+		return intent.SetCustomNonMusic(nil)
+	}
+	var words []string
+	if err := json.Unmarshal([]byte(raw), &words); err != nil {
+		return intent.SetCustomNonMusic(nil)
+	}
+	return intent.SetCustomNonMusic(words)
+}
+
+func validNonMusicWordsSetting(v string) bool {
+	if strings.TrimSpace(v) == "" {
+		return true
+	}
+	var words []string
+	if err := json.Unmarshal([]byte(v), &words); err != nil {
+		return false
+	}
+	return len(words) <= intent.MaxCustomNonMusicWords
+}
+
+func (s *Server) nonMusicWordsGet(w http.ResponseWriter, r *http.Request) {
+	custom := intent.CustomNonMusic()
+	if s.Store != nil {
+		if raw, err := s.Store.Setting(r.Context(), SettingNonMusicWords); err == nil {
+			if strings.TrimSpace(raw) == "" {
+				custom = []string{}
+			} else {
+				var saved []string
+				if json.Unmarshal([]byte(raw), &saved) == nil {
+					custom = intent.SetCustomNonMusic(saved)
+				}
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"builtin": intent.BuiltinNonMusic(),
+		"custom":  custom,
+		"max":     intent.MaxCustomNonMusicWords,
+	})
+}
+
+func (s *Server) nonMusicWordsPut(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Words []string `json:"words"`
+	}
+	// 200 条 × 32 汉字 × UTF-8/JSON 转义可能超过 16 KiB，单独放宽到 64 KiB
+	if !readJSONLimit(w, r, &req, 64<<10) {
+		return
+	}
+	if len(req.Words) > intent.MaxCustomNonMusicWords {
+		writeError(w, http.StatusBadRequest, "too_many_words", "自定义放行词最多保留 200 条")
+		return
+	}
+	clean := intent.NormalizeNonMusicWords(req.Words)
+	raw, err := json.Marshal(clean)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	if s.Store != nil {
+		if err := s.Store.SetSetting(r.Context(), SettingNonMusicWords, string(raw)); err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", err.Error())
+			return
+		}
+	}
+	intent.SetCustomNonMusic(clean)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"builtin": intent.BuiltinNonMusic(),
+		"custom":  clean,
+		"max":     intent.MaxCustomNonMusicWords,
+	})
+}
+
 // intentGuide lists what is understood; intentExplain says how one sentence is.
 func (s *Server) intentGuide(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, intent.TheGuide())
@@ -203,19 +297,44 @@ func (s *Server) sourceUpdate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"sources": s.Router.Online.Health()})
 }
 
+func (s *Server) musicDir() string {
+	if s.Library != nil {
+		if d := strings.TrimSpace(s.Library.Dir()); d != "" {
+			return d
+		}
+	}
+	return s.Config.MusicDir
+}
+
+func (s *Server) resetFolderCache() {
+	folderMu.Lock()
+	folderAt = time.Time{}
+	folderMu.Unlock()
+}
+
 // folder says what the music folder holds: whether it is there, readable and read-only.
 // The check writes a probe file when the folder is writable, so it runs at most once a minute.
 func (s *Server) folder() fscheck.Music {
+	dir := s.musicDir()
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		// Only folders added on their own: the first that can be read speaks for them.
+		for _, f := range s.Library.ExtraStates() {
+			if f.Readable {
+				dir = f.Dir
+				break
+			}
+		}
+	}
 	folderMu.Lock()
 	defer folderMu.Unlock()
-	if time.Since(folderAt) < time.Minute {
+	if time.Since(folderAt) < time.Minute && folderLast.Path == dir {
 		return folderLast
 	}
-	m := fscheck.CheckMusic(s.Config.MusicDir)
-	if _, err := os.Stat(s.Config.MusicDir); errors.Is(err, os.ErrNotExist) {
+	m := fscheck.CheckMusic(dir)
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
 		m.Error = "missing"
 	} else if s.Library.FolderBlock != nil && s.Library.FolderBlock() != "" {
-		// 目录在，但没有被真正挂进来（镜像自带的空 /music），或是飞牛应用包：都当没有。
+		// 目录在，但没有被真正挂进来（镜像自带的空 /music），或尚未配置：都按 missing 处理。
 		m.Error = "missing"
 	}
 	folderLast, folderAt = m, time.Now()

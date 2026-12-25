@@ -32,7 +32,7 @@ func (s *Server) clientSearch(w http.ResponseWriter, r *http.Request) {
 		matches := s.Library.Find(q, 200)
 		tracks := make([]clientTrack, 0, len(matches))
 		for _, m := range matches {
-			tracks = append(tracks, clientTrackFrom(m.TrackRow))
+			tracks = append(tracks, s.clientTrackFrom(m.TrackRow))
 		}
 		artists, albums := s.Library.FindNamed(q, 60)
 		resp["tracks"] = tracks
@@ -354,7 +354,7 @@ func (s *Server) clientTVSnapshot(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "no_tv", "电视遥控服务未启用")
 		return
 	}
-	s.tvSnapshot(w, r)
+	s.outputSnapshot(w, r, true)
 }
 
 func (s *Server) clientTVCommand(w http.ResponseWriter, r *http.Request) {
@@ -455,6 +455,10 @@ func (s *Server) clientHandoff(w http.ResponseWriter, r *http.Request) {
 	d, err := s.Store.Device(r.Context(), targetID)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "no_device", "没有这台音箱")
+		return
+	}
+	if !d.InAccount {
+		writeError(w, http.StatusConflict, "device_off", "这台音箱已不在账号中")
 		return
 	}
 	items := make([]takeover.Item, 0, len(refs))

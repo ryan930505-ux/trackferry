@@ -13,14 +13,17 @@ public static partial class LrcParser
 {
     private static bool _native = TfCoreNative.IsAvailable;
 
-    [GeneratedRegex(@"\[(\d{1,2}):(\d{2})(?:[\.:](\d{1,3}))?\]", RegexOptions.Compiled)]
+    [GeneratedRegex(@"\[(\d{1,4}):(\d{2})(?:[\.:](\d{1,3}))?\]", RegexOptions.Compiled)]
     private static partial Regex LineTimeRegex();
 
-    [GeneratedRegex(@"<(\d{1,2}):(\d{2})(?:[\.:](\d{1,3}))?>([^<]*)", RegexOptions.Compiled)]
+    [GeneratedRegex(@"<(\d{1,4}):(\d{2})(?:[\.:](\d{1,3}))?>([^<]*)", RegexOptions.Compiled)]
     private static partial Regex WordTimeRegex();
 
     [GeneratedRegex(@"^\[offset:([+-]?\d+)\]$", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     private static partial Regex OffsetTagRegex();
+
+    [GeneratedRegex(@"^\[\s*[a-zA-Z]+\s*:.*\]$", RegexOptions.Compiled)]
+    private static partial Regex MetaTagRegex();
 
     /// <summary>
     /// 解析原始主歌词 LRC 与可选双语翻译 LRC，合并同时间戳译文并补齐结束时间。
@@ -50,6 +53,7 @@ public static partial class LrcParser
         var embeddedOffsetMs = 0;
         var parsedEntries = new List<(TimeSpan Time, string Text, List<(TimeSpan Start, string Word)> Words)>();
         var anyWordTiming = false;
+        var markedEnds = new List<TimeSpan>(); // 只有时间、没有字的行：上一句唱到这里为止
 
         foreach (var rawLine in rawLrc.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
         {
@@ -71,6 +75,8 @@ public static partial class LrcParser
             var body = trimmed[(lastMatch.Index + lastMatch.Length)..].Trim();
             if (string.IsNullOrEmpty(body))
             {
+                markedEnds.AddRange(timeMatches.Select(match =>
+                    ParseTimestamp(match.Groups[1].Value, match.Groups[2].Value, match.Groups[3].Value)));
                 continue;
             }
 
@@ -81,24 +87,38 @@ public static partial class LrcParser
             if (wordMatches.Count > 0)
             {
                 anyWordTiming = true;
-                var sb = new System.Text.StringBuilder();
+                var prefix = body[..wordMatches[0].Index];
+                var pieces = new List<(TimeSpan Start, string Text)>();
+                if (prefix.Length > 0)
+                    pieces.Add((ParseTimestamp(lastMatch.Groups[1].Value, lastMatch.Groups[2].Value, lastMatch.Groups[3].Value), prefix));
                 foreach (Match wm in wordMatches)
                 {
                     var wt = ParseTimestamp(wm.Groups[1].Value, wm.Groups[2].Value, wm.Groups[3].Value);
-                    var token = wm.Groups[4].Value;
-                    if (!string.IsNullOrEmpty(token))
-                    {
-                        wordList.Add((wt, token));
-                        sb.Append(token);
-                    }
+                    // 空标记也留着：它是前一个字的结束时间
+                    pieces.Add((wt, wm.Groups[4].Value));
                 }
-                plainText = sb.ToString();
+                for (var p = 0; p < pieces.Count; p++)
+                {
+                    var trimmedStart = pieces[p].Text.TrimStart();
+                    pieces[p] = (pieces[p].Start, trimmedStart);
+                    if (trimmedStart.Length > 0) break;
+                }
+                for (var p = pieces.Count - 1; p >= 0; p--)
+                {
+                    var trimmedEnd = pieces[p].Text.TrimEnd();
+                    pieces[p] = (pieces[p].Start, trimmedEnd);
+                    if (trimmedEnd.Length > 0) break;
+                }
+                wordList = pieces;
+                plainText = string.Concat(pieces.Select(piece => piece.Text));
             }
             else
             {
                 plainText = body;
             }
 
+            // 字的时间是绝对时间，一行重复几次时只对得上其中一次
+            if (timeMatches.Count > 1) wordList.Clear();
             foreach (Match tm in timeMatches)
             {
                 var lineTime = ParseTimestamp(tm.Groups[1].Value, tm.Groups[2].Value, tm.Groups[3].Value);
@@ -108,44 +128,112 @@ public static partial class LrcParser
 
         if (parsedEntries.Count == 0)
         {
-            return new LyricDocument(trackId, true, false, userOffsetMs + embeddedOffsetMs, Array.Empty<LyricLine>());
+            var plainLines = new List<LyricLine>();
+            foreach (var rawLine in rawLrc.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+            {
+                var trimmed = rawLine.Trim();
+                if (trimmed.Length == 0 || MetaTagRegex().IsMatch(trimmed)) continue;
+                plainLines.Add(new LyricLine(
+                    TimeSpan.FromMilliseconds(-1),
+                    TimeSpan.FromMilliseconds(-1),
+                    trimmed,
+                    null,
+                    Array.Empty<LyricWord>()));
+            }
+            return new LyricDocument(trackId, plainLines.Count == 0, false, userOffsetMs, plainLines);
         }
 
-        parsedEntries.Sort((a, b) => a.Time.CompareTo(b.Time));
-
-        // 解析译文映射表（容差 120ms 内视为同句译文）
-        var translations = ParseSimpleMap(translationLrc);
-        var finalLines = new List<LyricLine>(parsedEntries.Count);
-
-        for (var i = 0; i < parsedEntries.Count; i++)
+        // 合并同一时间戳的多行（第二行及以后放入译文，用换行分隔并去重）
+        var grouped = new SortedDictionary<TimeSpan, (string Text, List<(TimeSpan Start, string Word)> Words, List<string> Extras)>();
+        foreach (var entry in parsedEntries)
         {
-            var entry = parsedEntries[i];
-            var endTime = i + 1 < parsedEntries.Count
-                ? parsedEntries[i + 1].Time
-                : entry.Time + TimeSpan.FromSeconds(5);
-
-            var words = new List<LyricWord>(entry.Words.Count);
-            if (entry.Words.Count > 0)
+            if (grouped.TryGetValue(entry.Time, out var existing))
             {
-                for (var w = 0; w < entry.Words.Count; w++)
+                if (!string.IsNullOrEmpty(entry.Text) &&
+                    existing.Text != entry.Text &&
+                    !existing.Extras.Contains(entry.Text))
                 {
-                    var wStart = entry.Words[w].Start;
-                    var wEnd = w + 1 < entry.Words.Count ? entry.Words[w + 1].Start : endTime;
-                    if (wEnd <= wStart) wEnd = wStart + TimeSpan.FromMilliseconds(220);
-                    words.Add(new LyricWord(wStart, wEnd, entry.Words[w].Word));
+                    existing.Extras.Add(entry.Text);
                 }
             }
-
-            var translation = FindClosestTranslation(translations, entry.Time);
-            finalLines.Add(new LyricLine(entry.Time, endTime, entry.Text, translation, words));
+            else
+            {
+                grouped[entry.Time] = (entry.Text, entry.Words, new List<string>());
+            }
         }
 
-        return new LyricDocument(trackId, false, anyWordTiming, embeddedOffsetMs + userOffsetMs, finalLines);
+        var ordered = grouped.ToList();
+        // 解析译文映射表（容差 150ms 内视为同句译文）
+        var translations = ParseSimpleMap(translationLrc);
+        var finalLines = new List<LyricLine>(ordered.Count);
+
+        for (var i = 0; i < ordered.Count; i++)
+        {
+            var time = ordered[i].Key;
+            var entry = ordered[i].Value;
+            var inlineTrans = entry.Extras.Count > 0 ? string.Join("\n", entry.Extras) : null;
+            var translation = FindClosestTranslation(translations, time) ?? inlineTrans;
+            var endTime = SungEnd(time, i + 1 < ordered.Count ? ordered[i + 1].Key : null,
+                entry.Text.Length + (translation is null ? 0 : 1 + translation.Length), markedEnds);
+
+            var words = new List<LyricWord>(entry.Words.Count);
+            var previous = time;
+            for (var w = 0; w < entry.Words.Count; w++)
+            {
+                var wStart = entry.Words[w].Start > previous ? entry.Words[w].Start : previous;
+                previous = wStart;
+                if (entry.Words[w].Word.Length == 0) continue;
+                var wEnd = w + 1 < entry.Words.Count ? entry.Words[w + 1].Start : endTime;
+                words.Add(new LyricWord(wStart, wEnd, entry.Words[w].Word));
+            }
+            finalLines.Add(new LyricLine(time, endTime, entry.Text, translation, words));
+        }
+
+        if (embeddedOffsetMs != 0)
+        {
+            TimeSpan Shift(TimeSpan value)
+            {
+                var shifted = value - TimeSpan.FromMilliseconds(embeddedOffsetMs);
+                return shifted < TimeSpan.Zero ? TimeSpan.Zero : shifted;
+            }
+            finalLines = finalLines.Select(line => line with
+            {
+                StartTime = Shift(line.StartTime),
+                EndTime = Shift(line.EndTime),
+                Words = line.Words.Select(word => word with
+                {
+                    StartTime = Shift(word.StartTime),
+                    EndTime = Shift(word.EndTime),
+                }).ToArray(),
+            }).ToList();
+        }
+
+        return new LyricDocument(trackId, false, anyWordTiming, userOffsetMs, finalLines);
+    }
+
+    /// <summary>一行唱到什么时候：有标记用标记，否则到下一行，长间奏里不会一直拖着（与核心和网页一致）。</summary>
+    private static TimeSpan SungEnd(TimeSpan start, TimeSpan? next, int units, List<TimeSpan> markedEnds)
+    {
+        var marked = markedEnds.Where(end => end > start && (next is null || end < next)).DefaultIfEmpty().Min();
+        var span = marked > start
+            ? Math.Max(400, (marked - start).TotalMilliseconds)
+            : Math.Clamp(next is { } following ? (following - start).TotalMilliseconds : 4000, 400, 600 + Math.Max(1, units) * 420);
+        return start + TimeSpan.FromMilliseconds(span);
+    }
+
+    /// <summary>
+    /// 桌面歌词等固定单行副标题位置，只取多行译文的最后一行（通常为中文译文）。
+    /// </summary>
+    public static string? LastTranslationLine(string? translation)
+    {
+        if (string.IsNullOrWhiteSpace(translation)) return null;
+        var parts = translation.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return parts.Length > 0 ? parts[^1] : null;
     }
 
     private static LyricDocument ParseNative(string trackId, string rawLrc, string? translation, int userOffset)
     {
-        var request = new { id = trackId, lrc = rawLrc, translation, user_offset = userOffset };
+        var request = new { id = trackId, lrc = rawLrc, translation, bake_offset = true, user_offset = userOffset };
         var pointer = TfCoreNative.tf_lyrics_parse(JsonSerializer.Serialize(request));
         using var result = JsonDocument.Parse(TfCoreNative.ConsumeJsonString(pointer));
         var data = result.RootElement.GetProperty("data");
@@ -201,41 +289,46 @@ public static partial class LrcParser
     }
 
     /// <summary>
-    /// 计算指定行在当前播放时刻的逐字卡拉 OK 染色进度（0.0 ~ 1.0）。
+    /// 这一行唱到了哪里（0.0 ~ 1.0，按显示宽度算）：有逐字时间就跟着字走，停顿时停住；没有就整句匀速。
     /// </summary>
     public static double ComputeLineProgress(LyricLine line, TimeSpan position, int offsetMs)
     {
         var adjusted = position + TimeSpan.FromMilliseconds(offsetMs);
-        if (adjusted <= line.StartTime) return 0.0;
-        if (adjusted >= line.EndTime) return 1.0;
-
-        if (line.Words.Count > 0 && line.Text.Length > 0)
+        if (line.Words.Count == 0)
         {
-            var totalChars = line.Text.Length;
-            var consumedChars = 0.0;
-            foreach (var w in line.Words)
-            {
-                if (adjusted >= w.EndTime)
-                {
-                    consumedChars += w.Text.Length;
-                }
-                else if (adjusted > w.StartTime)
-                {
-                    var span = Math.Max(0.05, (w.EndTime - w.StartTime).TotalSeconds);
-                    var frac = Math.Clamp((adjusted - w.StartTime).TotalSeconds / span, 0.0, 1.0);
-                    consumedChars += w.Text.Length * frac;
-                    break;
-                }
-                else
-                {
-                    break;
-                }
-            }
-            return Math.Clamp(consumedChars / totalChars, 0.0, 1.0);
+            var lineSpan = Math.Max(0.1, (line.EndTime - line.StartTime).TotalSeconds);
+            return Math.Clamp((adjusted - line.StartTime).TotalSeconds / lineSpan, 0.0, 1.0);
         }
 
-        var lineSpan = Math.Max(0.1, (line.EndTime - line.StartTime).TotalSeconds);
-        return Math.Clamp((adjusted - line.StartTime).TotalSeconds / lineSpan, 0.0, 1.0);
+        double total = 0, sung = 0;
+        for (var i = 0; i < line.Words.Count; i++)
+        {
+            var word = line.Words[i];
+            var width = TextWidth(word.Text);
+            total += width;
+            if (adjusted < word.StartTime) continue;
+            if (i + 1 < line.Words.Count && adjusted >= line.Words[i + 1].StartTime || adjusted >= word.EndTime)
+                sung += width;
+            else if (!string.IsNullOrWhiteSpace(word.Text))
+                sung += width * ((adjusted - word.StartTime) / (word.EndTime - word.StartTime));
+        }
+        return total > 0 ? Math.Clamp(sung / total, 0.0, 1.0) : 0.0;
+    }
+
+    /// <summary>文字的大致显示宽度：全角和表情算 1，拉丁字母算 0.55，空格算 0.3，与网页、电视相同。</summary>
+    public static double TextWidth(ReadOnlySpan<char> text)
+    {
+        var width = 0.0;
+        foreach (var rune in text.EnumerateRunes())
+            width += rune.Value switch
+            {
+                0x20 or 0x09 or 0xA0 => 0.3,
+                (>= 0x1100 and <= 0x115F) or (>= 0x2E80 and <= 0xA4CF) or (>= 0xAC00 and <= 0xD7A3)
+                    or (>= 0xF900 and <= 0xFAFF) or (>= 0xFE10 and <= 0xFE6F) or (>= 0xFF01 and <= 0xFF60)
+                    or (>= 0xFFE0 and <= 0xFFE6) or (>= 0x1F000 and <= 0x3FFFF) => 1.0,
+                _ => 0.55,
+            };
+        return width;
     }
 
     private static List<(TimeSpan Time, string Text)> ParseSimpleMap(string? lrc)

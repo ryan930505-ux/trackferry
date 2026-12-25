@@ -9,17 +9,23 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.core.content.ContextCompat
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
@@ -42,15 +48,21 @@ class MainActivity : ComponentActivity() {
     private var connection: ListenableFuture<MediaController>? = null
     private var controller by mutableStateOf<MediaController?>(null)
     private var connectionFailed by mutableStateOf(false)
+    private val deck = TvMvDeck { controller }
+    private val mv by lazy { MvHost(this, lifecycleScope, deck) { nas } }
     private var backAt = 0L
     private var backHint: Toast? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Motion.markLaunch()
         intro = savedInstanceState == null
         ScreenSettings.load(this)
+        CommentSettings.load(this)
+        TvBrand.init(this)
         setContent {
-            TrackFerryScreen {
+            val ownStage = page == Page.Library || page == Page.Player || page == Page.Demo || page == Page.Follow
+            TrackFerryScreen(backdrop = !ownStage) { CompositionLocalProvider(LocalMvHost provides mv) {
                 val player = controller
                 KeepAwakeWhilePlaying(player)
                 BackHandler(page == Page.Library || page == Page.Setup) {
@@ -85,7 +97,25 @@ class MainActivity : ComponentActivity() {
                 }
                 if (picking) nas?.let { current -> TvFollowPicker(current, ::follow) { picking = false } } ?: run { picking = false }
                 if (saveFailed) Text("无法保存电视配对", color = Accent, fontSize = 16.sp)
+                mv.show?.let { show ->
+                    DisposableEffect(show, player) {
+                        val follow = object : Player.Listener {
+                            override fun onEvents(player: Player, events: Player.Events) {
+                                if (events.contains(Player.EVENT_VOLUME_CHANGED)) (show.video as? ExoVideo)?.volume(player.volume)
+                                if (show.songOn) show.songStarted()
+                            }
+                        }
+                        player?.addListener(follow)
+                        if (show.songOn) show.songStarted() // 在后台时歌可能已经被接力启动
+                        onDispose { player?.removeListener(follow) }
+                    }
+                    TvMvScreen(show, nas)
+                }
                 if (intro) Intro { intro = false }
+            } }
+            LaunchedEffect(nas) {
+                val current = nas ?: return@LaunchedEffect
+                repeatOnLifecycle(Lifecycle.State.STARTED) { while (true) { MvIndex.refresh(current); delay(5 * 60_000L) } }
             }
             LaunchedEffect(Unit) { NasPlayback.revoked.collect { if (it) { forget(); NasPlayback.revoked.value = false } } }
             LaunchedEffect(Unit) {
@@ -129,12 +159,32 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        mv.show?.wake()
         NasPlayback.visible = true
+        nas?.let { current -> lifecycleScope.launch(Dispatchers.IO) { TvBrand.sync(current, applicationContext) } }
         if (nas != null && NasPlayback.remoteSelection.value != null) { page = Page.Player; NasPlayback.remoteSelection.value = null }
         connect()
     }
 
+    override fun onResume() {
+        super.onResume()
+        mv.show?.resumed()
+    }
+
+    // 主页键、屏保和待机都先走到这里
+    override fun onPause() {
+        mv.show?.pause()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        mv.show?.close(MvEnd.Away)
+        super.onDestroy()
+    }
+
     override fun onStop() {
+        mv.show?.sleep()
+        deck.forget()
         NasPlayback.visible = false
         disconnect()
         super.onStop()
@@ -159,7 +209,8 @@ class MainActivity : ComponentActivity() {
                     connectionFailed = true
                     null
                 }
-
+                controller?.addListener(object : Player.Listener { override fun onEvents(player: Player, events: Player.Events) = deck.settle() })
+                deck.settle()
             }
         }, ContextCompat.getMainExecutor(this))
     }
@@ -189,7 +240,10 @@ class MainActivity : ComponentActivity() {
         NasPlayback.connection = current
         page = Page.Library
         // 服务器的名字和角标先拉一次：直接进搜索、播放页时来源图标和名字就是对的
-        lifecycleScope.launch(Dispatchers.IO) { current.sourceLabels() }
+        lifecycleScope.launch(Dispatchers.IO) {
+            current.sourceLabels()
+            TvBrand.sync(current, applicationContext)
+        }
         syncAlternate(current)
     }
 
@@ -211,6 +265,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun forget() {
+        mv.show?.close(MvEnd.Away)
+        MvIndex.clear()
         controller?.let { it.stop(); it.clearMediaItems() }
         credentials.clear()
         saved = null

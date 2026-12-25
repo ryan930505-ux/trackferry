@@ -15,9 +15,8 @@ import (
 	"strings"
 	"time"
 	"trackferry/internal/config"
+	"trackferry/internal/mdns"
 	"unicode/utf8"
-
-	"github.com/grandcat/zeroconf"
 
 	"trackferry/internal/store"
 	"trackferry/internal/tv"
@@ -92,7 +91,7 @@ func (t *tvListener) announce(ctx context.Context, log *slog.Logger) {
 	if addr.IP.IsLoopback() {
 		return
 	}
-	var current *zeroconf.Server
+	var current *mdns.Server
 	defer func() {
 		if current != nil {
 			current.Shutdown()
@@ -101,6 +100,10 @@ func (t *tvListener) announce(ctx context.Context, log *slog.Logger) {
 	var previous []string
 	refresh := func() {
 		ifaces, ips := lanAddresses(systemInterfaces(), addr.IP)
+		if addr.IP.To4() != nil {
+			// 只在 IPv4 上监听时，IPv6 地址连不上，不报出去
+			ips = slices.DeleteFunc(ips, func(ip string) bool { return net.ParseIP(ip).To4() == nil })
+		}
 		slices.Sort(ips)
 		if current != nil && slices.Equal(previous, ips) {
 			return
@@ -115,9 +118,14 @@ func (t *tvListener) announce(ctx context.Context, log *slog.Logger) {
 		// 实例名保持每台服务器唯一；TXT 记录保留原有电视端字段，并补齐通用原生客户端所需的
 		// server_id、主端口 port 与 client_proto=1。
 		var err error
-		current, err = zeroconf.RegisterProxy("TrackFerry "+t.pairer.Pin[:6], "_trackferry._tcp", "local.", addr.Port,
-			"trackferry-"+t.pairer.Pin[:12]+".local.", ips,
-			mdnsTXTRecords(t.pairer.Pin, t.pairer.Name, version, t.serverID, t.mainPort), ifaces)
+		// 广播只走 IPv4 组播，不在 IPv6 上开 5353（飞牛多半有公网 IPv6）。
+		addrs := make([]net.IP, 0, len(ips))
+		for _, ip := range ips {
+			addrs = append(addrs, net.ParseIP(ip))
+		}
+		current, err = mdns.Announce(mdns.Service{Instance: "TrackFerry " + t.pairer.Pin[:6], Service: "_trackferry._tcp",
+			Host: "trackferry-" + t.pairer.Pin[:12] + ".local.", Port: addr.Port, IPs: addrs,
+			Text: mdnsTXTRecords(t.pairer.Pin, t.pairer.Name, version, t.serverID, t.mainPort)}, ifaces)
 		if err != nil {
 			log.Debug("电视　局域网广播暂不可用", "原因", err)
 			return

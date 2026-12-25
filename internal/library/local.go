@@ -27,7 +27,7 @@ const NetCover = "net-"
 // stored rows are older, so albums and covers reach libraries scanned before they existed.
 const (
 	settingFilesFormat = "library.files_format"
-	filesFormat        = "2"
+	filesFormat        = "3"
 )
 
 // Image names, lower case without extension, a folder's cover may have, best first.
@@ -54,7 +54,7 @@ func localAlbumID(root, rel, album, albumArtist string) string {
 
 // folderCovers finds, once per folder and scan, the image that is the folder's cover.
 type folderCovers struct {
-	dir   string
+	file  func(rel string) string // where a library path is on disk
 	known map[string]string
 }
 
@@ -64,7 +64,7 @@ func (c *folderCovers) of(rel string) string {
 		return v
 	}
 	v := ""
-	if entries, err := os.ReadDir(filepath.Join(c.dir, filepath.FromSlash(d))); err == nil {
+	if entries, err := os.ReadDir(filepath.Dir(c.file(rel))); err == nil {
 		best := 99
 		for _, e := range entries {
 			if e.IsDir() || !e.Type().IsRegular() {

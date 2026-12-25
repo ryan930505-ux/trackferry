@@ -19,7 +19,7 @@ public sealed class GlobalHotkeyManager : IDisposable
     private static readonly UIntPtr SubclassId = new(0x5446_0001);
 
     private readonly IntPtr _hwnd;
-    private readonly PlaybackStore _store;
+    private readonly AppServices _services;
     private readonly Action _toggleDesktopLyrics;
     private readonly Action? _toggleDesktopLyricsLock;
     private readonly Func<string, Shortcut> _bindingFor;
@@ -28,13 +28,13 @@ public sealed class GlobalHotkeyManager : IDisposable
 
     public GlobalHotkeyManager(
         IntPtr hwnd,
-        PlaybackStore store,
+        AppServices services,
         Action toggleDesktopLyrics,
         Action? toggleDesktopLyricsLock,
         Func<string, Shortcut> bindingFor)
     {
         _hwnd = hwnd;
-        _store = store;
+        _services = services;
         _toggleDesktopLyrics = toggleDesktopLyrics;
         _toggleDesktopLyricsLock = toggleDesktopLyricsLock;
         _bindingFor = bindingFor;
@@ -114,19 +114,19 @@ public sealed class GlobalHotkeyManager : IDisposable
             switch (hotkeyId)
             {
                 case HotkeyPlayPause:
-                    await _store.TogglePlayPauseAsync();
+                    await _services.TogglePlayAsync();
                     break;
                 case HotkeyPrev:
-                    await _store.PreviousAsync();
+                    await _services.PreviousTrackAsync();
                     break;
                 case HotkeyNext:
-                    await _store.NextAsync();
+                    await _services.NextTrackAsync();
                     break;
                 case HotkeyVolUp:
-                    _store.SetVolume(_store.Volume + 0.05f);
+                    _services.NudgeVolume(0.05f);
                     break;
                 case HotkeyVolDown:
-                    _store.SetVolume(_store.Volume - 0.05f);
+                    _services.NudgeVolume(-0.05f);
                     break;
                 case HotkeyDesktopLyrics:
                     _toggleDesktopLyrics();

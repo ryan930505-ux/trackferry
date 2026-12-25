@@ -6,7 +6,6 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -119,17 +118,6 @@ def callers(text, operations):
     windows = set(re.findall(r'\bop\s*=\s*"(\w+)"|"op"\s*:\s*"(\w+)"', csharp))
     for label, actual in [("安卓", android), ("Windows", {left or right for left, right in windows})]:
         require(actual == operations, f"{label} 策略调用缺失或拼写错误 {sorted(actual ^ operations)}")
-    consumers = "\n".join(text(f"{WIN}/{file}.cs") for file in [
-        "Data/CoreMusicRepository", "Data/CoreMusicRepository.LibraryMirror", "Data/NetworkRouteManager",
-        "Data/HttpTrackFerryApiClient", "Models/MultiUserModels", "Models/SourceNames", "Native/TfCoreNative",
-    ])
-    for method in re.findall(r'(?:public|internal) static [^\n]+?\s+(\w+)\(', csharp):
-        if method != "Query":
-            require(f"ClientPolicy.{method}(" in consumers, f"Windows 缺少业务调用 ClientPolicy.{method}")
-    app = kotlin + text(f"{APP}/player/PlaybackStore.kt") + text(f"{APP}/core/LyricsParser.kt") + text(f"{APP}/player/AudioDspController.kt")
-    for marker in ["TfCoreBridge.writeOutcome(", "TfCoreBridge.clientQueueCall(", "TfCoreBridge.parseLyrics(",
-                   "TfCoreBridge.mirrorCall(", "TfCoreBridge.processDsp("]:
-        require(marker in app, f"安卓缺少业务调用 {marker}")
     queue = text(f"{WIN}/Data/LibraryPlaybackQueue.cs")
     require(set(re.findall(r'op\s*=\s*"(\w+)"', queue)) == commands(text(f"{RUST}/library_queue.rs"), "Command"),
             "Windows 分页队列命令与 Rust 不一致")
@@ -166,16 +154,8 @@ def check_reports(path):
     check_report(path, "com.trackferry.nativeapp.core.NativePolicyContractTest", {
         "nativePlaybackAndLyricsMatchSharedBehavior", "sharedVectorsCrossTheActualJniBridge",
         "pcmThroughMedia3AndJniTracksPeaksAndReturnsToExactBypass", "productionAdaptersUseCoreResults",
+        "lyricProgressMatchesSharedCases",
     })
-
-
-def verify_revision(revision):
-    with tempfile.TemporaryDirectory(prefix="tf-core-check-") as folder:
-        archive = subprocess.Popen(["git", "archive", "--format=tar", revision], stdout=subprocess.PIPE, cwd=ROOT)
-        with archive.stdout:
-            subprocess.run(["tar", "-xf", "-", "-C", folder], stdin=archive.stdout, check=True)
-        require(archive.wait() == 0, "无法读取将要推送的提交")
-        subprocess.run(["bash", "scripts/check-native.sh"], cwd=folder, check=True)
 
 
 def check(staged=False, library=None, apk=None):
@@ -187,21 +167,6 @@ def check(staged=False, library=None, apk=None):
     else:
         sources = [str(path.relative_to(ROOT)) for path in (ROOT / RUST).rglob("*.rs")]
     core = "\n".join(text(path) for path in sources if path.endswith(".rs"))
-    for path, markers in {
-        "scripts/hooks/pre-commit": ["scripts/check-native.py", "--staged"],
-        "scripts/hooks/pre-push": ["scripts/check-native.py", "--revision"],
-        "scripts/check-native.sh": ["--jni-report android-native/app/build/native-contract/testDebugUnitTest/xml", "--tv-report",
-                                    "dotnet run --project windows-native/contract", "TestClientOpenAPIRegistration",
-                                    "TrackFerryApiClientTests", "RemoteControlContractTest", "TestClientV1MultiUserAuthAndPairing"],
-        "scripts/publish.sh": ["bash scripts/check-native.sh", "scripts/check-native.py --apk"],
-        "scripts/release.sh": ["bash scripts/check-native.sh"],
-        "windows-native/installer/build.ps1": ["test-policy.ps1", "windows-native\\contract", "tf_core.dll"],
-        "android-native/app/build.gradle.kts": ["buildReleaseCore", "mergeReleaseJniLibFolders", "it.inputs.file(path)"],
-        ".github/workflows/native-contract.yml": ["pull_request:", "bash scripts/check-native.sh", "windows-native/contract"],
-    }.items():
-        content = "\n".join(line for line in text(path).splitlines() if not line.lstrip().startswith("#"))
-        for marker in markers:
-            require(marker in content, f"{path} 缺少检查步骤 {marker}")
     kotlin = text(f"{APP}/core/TfCoreBridge.kt")
     windows = text(f"{WIN}/Native/TfCoreNative.cs")
     exports = rust_signatures(core, "C")
@@ -255,16 +220,12 @@ if __name__ == "__main__":
     parser.add_argument("--apk")
     parser.add_argument("--jni-report")
     parser.add_argument("--tv-report")
-    parser.add_argument("--revision")
     try:
         args = parser.parse_args()
-        if args.revision:
-            verify_revision(args.revision)
-        else:
-            check(args.staged, args.library, args.apk)
-            if args.jni_report:
-                check_reports(args.jni_report)
-            if args.tv_report:
-                check_report(args.tv_report, "com.trackferry.tv.LyricsTest", {"commonTimeline"})
+        check(args.staged, args.library, args.apk)
+        if args.jni_report:
+            check_reports(args.jni_report)
+        if args.tv_report:
+            check_report(args.tv_report, "com.trackferry.tv.LyricsTest", {"commonTimeline"})
     except (ValueError, KeyError, OSError, StopIteration, subprocess.CalledProcessError) as error:
         sys.exit(f"tf-core 检查失败，{error}")

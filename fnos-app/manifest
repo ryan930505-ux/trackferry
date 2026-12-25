@@ -1,5 +1,5 @@
 appname=trackferry
-version=1.26.8
+version=1.31.1
 display_name=TrackFerry
 desc=掌管音响的神。说一句歌名，它先翻 NAS 上的曲库；曲库没有就去酷我、酷狗、咪咕、网易云找；都没有，把话还给小爱。找得到的歌可以放进小爱音箱、电视、Chromecast、DLNA 音响，也能在电脑和手机上直接听。
 source=thirdparty
@@ -16,4 +16,4 @@ service_port=18561
 checkport=false
 disable_authorization_path=false
 install_type=
-changelog=1.26.8：继续修复小爱/小米音箱播放进度与曲目状态读取——状态查询补齐小米官方参数并兼容旧固件，新增诊断对比；不影响连播、切歌、接管和闹钟。保留在线推荐连播、指定音乐库转存、音源排序、流转洛雪、网易登录等定制。
+changelog=1.31.1：同步官方 1.31.0（MV、超长播放列表、网页列表保存、流转与歌词修复），并保留洛雪音源/排序、网易登录、闹钟规则、转存目录、多音箱接管、在线连播和小米诊断等定制。

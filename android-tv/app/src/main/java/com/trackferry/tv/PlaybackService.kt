@@ -75,7 +75,7 @@ class PlaybackService : MediaSessionService() {
             else {
                 val media = tracks.map { it.mediaItem(true) }
                 player.setMediaItems(media, index, position)
-                player.startMode(if (listening?.ordered == true) "order" else player.modeName())
+                player.startMode(if (listening?.ordered == true) "order" else if (listening?.shuffled == true) "shuffle" else player.modeName())
                 remote?.setContinuation(goesOn, listening?.title.orEmpty(), listening?.playlist.orEmpty(), System.currentTimeMillis())
                 player.prepare()
                 player.play()

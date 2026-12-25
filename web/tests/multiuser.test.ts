@@ -13,6 +13,7 @@ test('设置页按角色显示分组：管理员完整、无闹钟成员精简�
   const adminGroups = visibleSettingGroups(true, true);
   const adminKeys = adminGroups.flatMap(([, items]) => items.map(([k]) => k));
   assert.ok(adminKeys.includes('feiniu'));
+  assert.ok(adminKeys.includes('brand'));
   assert.ok(adminKeys.includes('xiaomi'));
   assert.ok(adminKeys.includes('family'));
   assert.ok(adminKeys.includes('password'));

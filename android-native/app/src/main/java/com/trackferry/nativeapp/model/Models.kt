@@ -81,6 +81,8 @@ data class Track(
     val restricted: Boolean = false,
     val dead: String = "",
     val note: String = "",
+    /** 外文歌的中文译名，只在搜索结果里显示。 */
+    val also: String = "",
 )
 
 @Immutable
@@ -254,7 +256,23 @@ data class NeteasePlaylist(
     val artwork: ArtworkPalette,
     val entries: List<SyncedPlaylistEntry> = emptyList(),
     val summary: SyncedPlaylistSummary = SyncedPlaylistSummary(),
-)
+) {
+    /** 和曲库歌单排在一起、按同一条路读曲目时用。 */
+    fun asPlaylist() = Playlist(
+        id = id,
+        guid = id,
+        name = name,
+        description = "",
+        trackIds = emptyList(),
+        artwork = artwork,
+        isLocal = false,
+        fromLabel = "网易云",
+        trackCount = trackCount,
+        readOnly = true,
+        coverUrl = coverUrl,
+        canManage = false,
+    )
+}
 
 @Immutable
 data class NeteaseAccountPlaylist(
@@ -297,6 +315,12 @@ data class CommentItem(
     val timestampMs: Long = 0L,
 )
 
+/** 搜索结果里的歌名：原名（译名）。 */
+val Track.titleWithAlso: String get() = if (also.isBlank()) title else "$title（$also）"
+
+/** 只知道歌名、放的时候才按歌名去找的在线歌（键是 name:歌名）。 */
+val Track.byName: Boolean get() = id.removePrefix("online:").startsWith("name:")
+
 @Immutable
 data class ChartItem(
     val rank: Int,
@@ -314,6 +338,8 @@ data class ChartBoard(
     val items: List<ChartItem>,
     val key: String = "",
     val summary: SyncedPlaylistSummary? = null,
+    /** 榜单的来历说明，服务端写好。 */
+    val about: com.trackferry.nativeapp.network.ListAbout? = null,
 )
 
 @Immutable

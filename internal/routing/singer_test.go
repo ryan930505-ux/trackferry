@@ -14,6 +14,7 @@ import (
 
 	"trackferry/internal/intent"
 	"trackferry/internal/library"
+	"trackferry/internal/lists"
 	"trackferry/internal/online"
 	"trackferry/internal/store"
 )
@@ -24,6 +25,7 @@ type shelf struct {
 	songs []online.Candidate
 	mu    sync.Mutex
 	asked []string
+	st    *store.Store
 }
 
 func (s *shelf) Name() string { return "kuwo" }
@@ -33,7 +35,11 @@ func (s *shelf) Search(_ context.Context, q string) ([]online.Candidate, error) 
 	s.mu.Unlock()
 	var out []online.Candidate
 	for _, c := range s.songs {
-		if strings.Contains(c.Title, q) || strings.Contains(c.Artist, q) {
+		all := true
+		for _, w := range strings.Fields(q) { // each word, as a platform reads "title singer"
+			all = all && (strings.Contains(c.Title, w) || strings.Contains(c.Artist, w))
+		}
+		if all {
 			out = append(out, c)
 		}
 	}
@@ -75,7 +81,7 @@ func shelfRouter(t *testing.T, files []string, songs ...online.Candidate) (*Rout
 	if err := lib.Scan(ctx); err != nil {
 		t.Fatal(err)
 	}
-	sh := &shelf{url: srv.URL, songs: songs}
+	sh := &shelf{url: srv.URL, songs: songs, st: st}
 	return &Router{Library: lib, Online: online.New(log, srv.Client(), sh), Log: log}, sh
 }
 
@@ -178,5 +184,29 @@ func TestLatinAliasOfTwoSingersIsNotOne(t *testing.T) {
 	}
 	if got := songsOf([]online.Candidate{{Title: "甲", Artist: "Eric甲某/嘉宾"}, {Title: "乙", Artist: "Eric甲某"}}, "Eric"); len(got) != 2 {
 		t.Errorf("同一位: %+v", got)
+	}
+}
+
+// A list synced from a platform holds songs nobody searched: when one is not to be had by its
+// key, it is looked for by its title, as a chart's song is.
+func TestListOfOnlineSongsNobodySearchedPlays(t *testing.T) {
+	r, sh := shelfRouter(t, nil, offered("1", "好久不见", "陈奕迅", false))
+	ctx, log := context.Background(), slog.New(slog.DiscardHandler)
+	shelf := &lists.Service{St: sh.st, Lib: r.Library, Online: r.Online, Log: log}
+	if err := shelf.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	row, err := sh.st.CreateMirror(ctx, "netease", "77", "", "夜里", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sh.st.SetMirror(ctx, row.ID, "夜里", "", []store.ListItem{{Ref: "on:kuwo:unseen", Title: "好久不见", Artist: "陈奕迅",
+		Song: `{"source":"kuwo","id":"unseen","title":"好久不见","artist":"陈奕迅"}`}}); err != nil {
+		t.Fatal(err)
+	}
+	r.Lists = shelf
+	rt := r.Decide(ctx, intent.Parse("播放夜里歌单"), "播放夜里歌单")
+	if rt.Decision != Online || rt.Title != "好久不见" {
+		t.Fatalf("%+v", rt)
 	}
 }

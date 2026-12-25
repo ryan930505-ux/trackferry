@@ -38,6 +38,7 @@ import com.trackferry.nativeapp.network.SpeakerControlState
 import com.trackferry.nativeapp.network.SpeakerHandoffSnapshot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -192,7 +193,72 @@ class NetworkRepository(
         (mirrorQuery(JSONObject().put("op", "favorites").put("limit", limit)) as? JSONArray)
             ?.let { mirrorRows(it, ::mirrorTrack) }
 
+    internal suspend fun loadFoldersTree(summary: Boolean = false): Result<com.trackferry.nativeapp.network.FolderTreePayload> =
+        withContext(Dispatchers.IO) {
+            val conn = resolveConnection()
+            if (conn != null) {
+                val online = apiService.getFoldersTree(conn.first, conn.second, summary)
+                if (online.isSuccess || online.exceptionOrNull() !is java.io.IOException) return@withContext online
+            }
+            val raw = mirrorQuery(JSONObject().put("op", "folder_tree")) as? JSONObject
+                ?: return@withContext Result.failure(IllegalStateException("离线状态下暂无本地目录树"))
+            val baseUrl = conn?.first.orEmpty()
+            Result.success(apiService.parseFolderTreeJson(raw, baseUrl))
+        }
+
+    internal suspend fun loadFolderDetail(
+        folderId: String,
+        childSort: String = "name",
+        sort: String = "",
+        recursive: Boolean? = null,
+    ): Result<com.trackferry.nativeapp.network.FolderDetailPayload> = withContext(Dispatchers.IO) {
+        val conn = resolveConnection()
+        if (conn != null) {
+            val online = apiService.getFolderDetail(conn.first, conn.second, folderId, childSort, sort, activeQualityKey(), recursive)
+            if (online.isSuccess || online.exceptionOrNull() !is java.io.IOException) return@withContext online
+        }
+        val raw = mirrorQuery(
+            JSONObject()
+                .put("op", "folder_detail")
+                .put("id", folderId)
+                .put("child_sort", childSort)
+                .put("sort", sort),
+        ) as? JSONObject ?: return@withContext Result.failure(IllegalStateException("找不到这个文件夹"))
+        val count = raw.optJSONObject("folder")?.optInt(if (recursive == true) "total_tracks" else "direct_tracks") ?: 0
+        if (recursive != null && count > com.trackferry.nativeapp.core.ListRules.MAX_QUEUE) {
+            return@withContext Result.failure(IllegalArgumentException("一次最多播放 20,000 首，请选择子目录或较小的歌单"))
+        }
+        if (recursive == true) {
+            val tracks = mirrorQuery(JSONObject().put("op", "folder_tracks").put("id", folderId)
+                .put("recursive", true).put("sort", sort)) as? JSONArray
+                ?: return@withContext Result.failure(IllegalStateException("离线目录暂不可用"))
+            raw.put("tracks", tracks)
+        }
+        val detail = apiService.parseFolderDetailJson(raw, mirrorBaseUrl(), conn?.second.orEmpty(), activeQualityKey())
+        Result.success(detail.copy(playbackId = detail.listId + if (recursive == true) ":recursive" else ""))
+    }
+
+    internal suspend fun setFolderListening(
+        listId: String,
+        listening: com.trackferry.nativeapp.network.FolderListeningPayload,
+    ): Result<com.trackferry.nativeapp.network.FolderListeningPayload> = withContext(Dispatchers.IO) {
+        val (baseUrl, token) = resolveConnection()
+            ?: return@withContext Result.failure(IllegalStateException("需要连接服务端才能修改顺序与进度"))
+        apiService.setListListening(baseUrl, token, listId, listening)
+    }
+
+    internal suspend fun setFolderRandomExclusion(
+        listId: String,
+        exclude: Boolean,
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        val (baseUrl, token) = resolveConnection()
+            ?: return@withContext Result.failure(IllegalStateException("需要连接服务端才能修改随机排除"))
+        apiService.setListRandomExclusion(baseUrl, token, listId, exclude)
+    }
+
     private val favoriteWrites = Mutex()
+    private val confirmedFavorites = kotlinx.coroutines.flow.MutableSharedFlow<Pair<String, Boolean>>(extraBufferCapacity = 16)
+    internal val favoriteChanges: kotlinx.coroutines.flow.SharedFlow<Pair<String, Boolean>> = confirmedFavorites
     private val onlineFavorites = ConcurrentHashMap<String, Track>()
     internal var onFavoriteConfirmed: (String, Boolean) -> Unit = { _, _ -> }
     internal var onWriteError: (String) -> Unit = {}
@@ -461,6 +527,12 @@ class NetworkRepository(
         return emptyList()
     }
 
+    /** 切换歌词来源后立即覆盖内存缓存并触发界面刷新。 */
+    fun replaceLyrics(trackId: String, rawLyrics: String) {
+        lyricsCache[trackId] = LyricsParser.parse(rawLyrics, null)
+        _dataRevision.update { it + 1 }
+    }
+
     override fun getComments(trackId: String): List<CommentItem> {
         val track = getTrack(trackId)
         return fetchCommentsInternal(
@@ -603,10 +675,63 @@ class NetworkRepository(
                         tracks = snap.tracks.map { if (it.id == trackId) it.copy(isFavorite = nextFav) else it },
                         catalogRevision = snap.catalogRevision + 1,
                     ) }
+                    confirmedFavorites.emit(trackId to nextFav)
                     onFavoriteConfirmed(trackId, nextFav)
                     persistMirrorAsync()
                 }
             }
+        }
+    }
+
+    /** 一次选定的曲库歌曲按显示顺序写入，保留每张歌单的反馈，纯听和家庭模式共用。 */
+    suspend fun addTracksToPlaylists(ids: List<String>, tracks: List<Track>): Result<String> = runCatching {
+        require(ids.size in 1..30) { "请选择 1 到 30 张歌单" }
+        val numbers = tracks.map { it.id.toLongOrNull()?.takeIf { id -> id > 0 } ?: error("请选择曲库歌曲") }.distinct()
+        require(numbers.size in 1..2000) { "一次请选择 1 到 2,000 首" }
+        val songs = JSONArray().apply { numbers.forEach { put(JSONObject().put("track_id", it)) } }
+        val body = JSONObject().put("ids", JSONArray(ids)).put("songs", songs)
+        val targets = confirmedWrite("POST", "/api/lists/playlist-writes/batch", body).getOrThrow().getJSONArray("targets")
+        val results = List(targets.length()) { targets.getJSONObject(it) }
+        check(results.map { it.getString("id") }.toSet() == ids.toSet()) { "未收到全部歌单的写入结果，请刷新后核对" }
+        ids.forEach { playlistTracksCache.remove(it) }
+        scope.launch { refreshPlaylists() }
+        val summary = results.joinToString("；") { it.optString("name") + " · " + it.optString("message", "未确认") }
+        check(results.all { it.optString("status") in setOf("changed", "unchanged", "queued") }) { summary }
+        summary
+    }
+
+    /** 转存任务按服务端上限分批。一次操作只能写入开始时选定的服务器。 */
+    suspend fun acquireTracks(tracks: List<Track>): Result<String> = withContext(Dispatchers.IO) {
+        val generation = syncGeneration.get()
+        val connection = resolveConnection() ?: return@withContext Result.failure(IllegalStateException("未连接到 TrackFerry 服务端"))
+        val pending = tracks.distinctBy { it.id }
+        var confirmed = 0
+        var existing = 0
+        var failed = 0
+        try {
+            for (chunk in pending.chunked(50)) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                check(homeAllowed && generation == syncGeneration.get()) { "服务端或播放模式已切换" }
+                val songs = JSONArray()
+                for (track in chunk) {
+                    val item = JSONObject().put("title", track.title).put("artist", track.artist).put("album", track.album)
+                    val key = resolveOnlineKeyForTrack(track)
+                    if (key.isNotBlank() && !key.startsWith("name:")) item.put("key", key)
+                    songs.put(item)
+                }
+                val result = postAdminJson(connection.first, connection.second, "POST", "/api/acquire/tasks", JSONObject().put("songs", songs)).getOrThrow()
+                val tasks = result.getJSONArray("tasks")
+                check(tasks.length() == chunk.size) { "部分任务未确认" }
+                for (i in 0 until tasks.length()) when (tasks.getJSONObject(i).optString("status")) {
+                    "existed" -> existing++
+                    "failed" -> failed++
+                }
+                confirmed += chunk.size
+            }
+            Result.success("队列中 ${confirmed - existing - failed} 首，曲库已有 $existing 首，失败 $failed 首")
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) {
+            Result.failure(IllegalStateException("已确认 $confirmed 首，剩余 ${pending.size - confirmed} 首请核对队列后重试。${e.message}"))
         }
     }
 
@@ -756,7 +881,7 @@ class NetworkRepository(
             check(it.optString("guid") == id) { "服务端未确认这张歌单" }
             check(it.optString("sync_error").isBlank()) { it.optString("sync_error") }
             it
-        }
+        }.onSuccess { playlistTracksCache.remove(id) }
         _library.update { current ->
             current.copy(
                 neteasePlaylists = current.neteasePlaylists.map { pl ->
@@ -832,6 +957,7 @@ class NetworkRepository(
             }
             val client = apiService.okHttpClient()
             val timeout = when {
+                path == "/api/lists/playlist-writes/batch" -> 105L
                 body?.optBoolean("wait_for_confirmation") == true -> 30L
                 path.endsWith("/sync") || path == "/api/lists/netease" -> 65L
                 else -> 0L
@@ -841,7 +967,10 @@ class NetworkRepository(
                 .callTimeout(timeout + 5, java.util.concurrent.TimeUnit.SECONDS).build() else client
             transport.newCall(builder.build()).execute().use { resp ->
                 val text = resp.body?.string().orEmpty().trim()
-                if (!resp.isSuccessful) error(ClientApiService.extractErrorMessage(text, "HTTP ${resp.code}"))
+                if (!resp.isSuccessful) throw com.trackferry.nativeapp.network.AdminApiException(
+                    resp.code, com.trackferry.nativeapp.network.parseAdminApiException(resp.code, text).errorCode,
+                    ClientApiService.extractErrorMessage(text, "HTTP ${resp.code}"),
+                )
                 if (text.isBlank()) JSONObject() else JSONObject(text)
             }
         }
@@ -940,7 +1069,7 @@ class NetworkRepository(
             val (baseUrl, token) = conn
             val qualityKey = activeQualityKey()
             val streamRef = if (track.id.toLongOrNull() != null) track.id else "online:${track.id.removePrefix("online:")}"
-            val url = apiService.downloadUrl(baseUrl, streamRef, qualityKey)
+            val url = apiService.downloadUrl(baseUrl, streamRef, qualityKey, track.title, track.artist)
             val cfg = serverConfigProvider()
             scope.launch {
                 val res = cacheMgr.downloadTrack(
@@ -1086,6 +1215,12 @@ class NetworkRepository(
                 res = fetchSyncPage(baseUrl, token, currentSince, cursor, qualityKey)
             }
             val payload = res.getOrElse { return Result.failure(it) }
+            if (page > 0 && (payload.fullSync != isFull || isFull && payload.version != newestVersion)) {
+                return Result.failure(IllegalStateException("同步期间曲库已更新，请重新同步"))
+            }
+            if (payload.hasMore && (if (payload.fullSync) payload.nextCursor <= cursor else payload.version <= currentSince)) {
+                return Result.failure(IllegalStateException("曲库分页未推进，请重新同步"))
+            }
             if (payload.rawJson.isNotBlank()) {
                 val handle = ensureRustLibraryHandle()
                 if (handle != 0L) {
@@ -1100,36 +1235,16 @@ class NetworkRepository(
             deletedPlaylistIds.addAll(payload.deletedPlaylistIds)
             if (payload.catalogTag.isNotBlank()) catalog = payload
             if (payload.playlists.isNotEmpty()) latestPlaylists = payload.playlists
-            newestVersion = maxOf(newestVersion, payload.version, payload.latestVersion)
-            // 第一次同步边收边显示，不用等全部收完
-            if (isFull && mirrorVersion == 0L && payload.hasMore && page % 5 == 0) {
-                val soFar = accumulatedTracks.toList()
-                _library.update {
-                    if (gen == syncGeneration.get() && soFar.size > it.tracks.size) it.copy(tracks = soFar) else it
-                }
-            }
-
+            newestVersion = payload.version
             if (!payload.hasMore) {
                 completedAllPages = true
                 break
             }
-            if (payload.fullSync || isFull) {
-                if (payload.nextCursor <= cursor) {
-                    completedAllPages = true
-                    break
-                }
-                cursor = payload.nextCursor
-            } else {
-                // 增量同步分页：后端以 version 推进下一页 since（无 nextCursor），不可按 nextCursor<=cursor 提前退出
-                if (payload.version <= currentSince) {
-                    completedAllPages = true
-                    break
-                }
-                currentSince = payload.version
-            }
+            if (isFull) cursor = payload.nextCursor else currentSince = payload.version
         }
 
         if (gen != syncGeneration.get()) return Result.success(0)
+        if (!completedAllPages) return Result.failure(IllegalStateException("曲库分页尚未完成，已保留原镜像"))
 
         val currentSnap = _library.value
         val cacheMgr = audioCacheManagerProvider()
@@ -1148,7 +1263,7 @@ class NetworkRepository(
                 t.copy(streamUrl = null)
             } else {
                 val streamRef = streamRefForTrackId(t.id)
-                val stream = apiService.streamUrl(baseUrl, streamRef, qualityKey)
+                val stream = apiService.streamUrl(baseUrl, streamRef, qualityKey, t.title, t.artist)
                 t.copy(streamUrl = stream)
             }
         }
@@ -1172,10 +1287,8 @@ class NetworkRepository(
 
         if (gen != syncGeneration.get()) return Result.success(0)
 
-        if (completedAllPages) {
-            mirrorVersion = newestVersion
-            catalog?.let { catalogTag = it.catalogTag }
-        }
+        mirrorVersion = newestVersion
+        catalog?.let { catalogTag = it.catalogTag }
         _library.value = currentSnap.copy(
             tracks = mergedTracks,
             albums = mergedAlbums,
@@ -1469,7 +1582,7 @@ class NetworkRepository(
                 "online:${track.sourceKey}:${track.id}"
             else -> return null
         }
-        return apiService.streamUrl(baseUrl, ref, qualityKey.ifBlank { "original" })
+        return apiService.streamUrl(baseUrl, ref, qualityKey.ifBlank { "original" }, track.title, track.artist)
     }
 
     suspend fun ensurePlayableTrack(track: Track, qualityKey: String = "original"): Track {
@@ -1484,12 +1597,7 @@ class NetworkRepository(
         return apiService.pauseSpeakerHandoff(baseUrl, token, deviceId, runId)
     }
 
-    private fun isLibraryTrack(track: Track): Boolean {
-        if (track.id.contains(':')) return false
-        val sk = track.sourceKey.trim().lowercase()
-        return sk.isBlank() || sk == "library" || sk == "feiniu" || sk == "folder" ||
-            sk == "navidrome" || sk == "jellyfin" || sk == "emby"
-    }
+    private fun isLibraryTrack(track: Track): Boolean = track.inLibrary()
 
     private fun resolveOnlineKeyForTrack(track: Track): String {
         val raw = track.id.removePrefix("online:").trim()
@@ -1553,7 +1661,15 @@ class NetworkRepository(
         val device: String, val revision: String, val entry: String, val tracks: List<Track>,
         val index: Int, val position: Long, val phase: String, val mode: String, val volume: Int?,
         val list: String, val playlistId: String?, val drift: Boolean,
+        /** false：列表太长，[tracks] 只是正在放的那首附近的一段 */
+        val whole: Boolean = true,
     )
+
+    /** 接力前取整份；给不了整份就说清楚，不能只接过来一段。 */
+    suspend fun takeTvSnapshot(id: String): Result<TvSnapshot> = tvSnapshot(id).mapCatching {
+        check(it.whole) { "列表超过 20,000 首，不能从这里接力，原设备继续播放" }
+        it
+    }
 
     suspend fun tvSnapshot(id: String): Result<TvSnapshot> = withContext(Dispatchers.IO) {
         if (!homeAllowed) return@withContext Result.failure(IllegalStateException("当前使用纯听模式"))
@@ -1570,7 +1686,8 @@ class NetworkRepository(
             TvSnapshot(id, state.optString("revision"), state.optString("entry"), tracks, state.optInt("index"),
                 state.optLong("position_ms"), state.optString("phase"), state.optString("mode"),
                 state.optInt("volume", -1).takeIf { it in 0..100 }, state.optString("list"),
-                state.optString("playlist_id").ifBlank { null }, state.optBoolean("drift"))
+                state.optString("playlist_id").ifBlank { null }, state.optBoolean("drift"),
+                response.optBoolean("whole", true))
         }
     }
 
@@ -2112,3 +2229,14 @@ internal fun rustTrackArray(res: org.json.JSONObject?): org.json.JSONArray? {
     }
     return res.optJSONArray("data")
 }
+
+/** 是曲库里的歌，不是在线搜来的。 */
+internal fun Track.inLibrary(): Boolean {
+    if (id.contains(':')) return false
+    val sk = sourceKey.trim().lowercase()
+    return sk.isBlank() || sk == "library" || sk == "feiniu" || sk == "folder" ||
+        sk == "navidrome" || sk == "jellyfin" || sk == "emby"
+}
+
+/** 曲库里的编号；在线的歌没有。 */
+internal fun Track.libraryNumber(): Long? = if (inLibrary()) id.toLongOrNull()?.takeIf { it > 0 } else null

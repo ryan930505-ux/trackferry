@@ -1,6 +1,14 @@
 # 飞牛应用包
 
-把 TrackFerry 打成飞牛 fnOS 的 `.fpk`，在应用中心里一键装、一键起停。
+[文档首页](../docs/README.md) · [上一篇 · 部署](../docs/deployment.md) · [下一篇 · 配置](../docs/configuration.md)
+
+## 安装和首次打开
+
+1. 在飞牛应用中心安装 TrackFerry。也可从 [Releases](https://github.com/madrays/trackferry/releases/latest) 下载应用包，在应用中心选「手动安装」。Intel 和 AMD 选 `trackferry-<版本>-fnos-x86.fpk`，ARM64 选 `trackferry-<版本>-fnos-arm.fpk`。
+2. 启动后点桌面图标，按页面显示的初始化码设置管理密码。「文件管理 → 应用文件 → trackferry」里的 `初始化码.txt` 也有说明。
+3. 在「设置 → 曲库」[连接曲库](../docs/usage.md#曲库从哪来)。用音乐文件夹时，先在应用设置中给目录只读权限。遇到问题先看[常见问题](#常见问题)。
+
+**自己打包**　在 `fnos-app` 目录运行下列命令。
 
 ```
 ./build.sh                 x86 与 ARM 各打一个包（不签名：自用、侧载）
@@ -20,7 +28,7 @@
 |---|---|---|
 | 声明方式 | `config/resource` 里写 `docker-project` | `app/server/` 放可执行文件 |
 | 谁管进程 | 应用中心拉起容器 | `cmd/main` 自己起、自己看 |
-| 装机体积 | 拉镜像（几十 MB 起） | 包自带，约 13 MB |
+| 装机体积 | 拉镜像（几十 MB 起） | 包自带，约 18 MB |
 | 网络 | 要映射端口 | 就是宿主网络，音箱取歌不用转 |
 | 宿主的 ffmpeg | 用不上 | 能用上 |
 
@@ -53,6 +61,10 @@ fnos-app/
 桌面入口通过 `app/ui/config` 的 `images/icon_{0}.png` 加载 `icon_64.png` 和
 `icon_256.png`，包根目录的 `ICON.PNG` 和 `ICON_256.PNG`
 同样使用循环播放的「跃水」APNG，默认帧保留原来的金鱼标志。
+同一个文件里的 `feature.app` 管飞牛 App（1.36.0 及以上）里网页容器的样子：`navigationStyle: custom` 去掉
+App 的导航栏，页面铺满屏幕，只留右上角的菜单。更早的 App 和桌面网页忽略它。入口地址带 `?fnos=1`，网页据此
+（`web/src/fnos.ts`）把顶栏往下让开状态栏和菜单；飞牛没有公布菜单的尺寸，让出的高度是按文档截图估的。
+
 更新图标时请同步替换并保留动画帧，避免飞牛应用中心与桌面回退为静态图。
 `app/ui/favicon.png` 只在网页标签上用，保持几 KB 的静态图。
 
@@ -84,7 +96,7 @@ curl -L https://static2.fnnas.com/fnpack/fnpack-1.3.3-darwin-arm64 -o ~/bin/fnpa
    签名时还要有 `META-INF/` 的三个文件，并逐个核对 `checksums.json` 里的 SHA-256。
 
 **为什么分两个包**：飞牛的规范是 `platform=all` 只用于不带架构相关程序的包。
-分开后各约 13 MB（原来一个通用包 25 MB）。装错架构时，`install_callback`
+分开后各约 18 MB。装错架构时，`install_callback`
 会直接说该下哪个文件名。
 
 ### 签名
@@ -114,6 +126,21 @@ fnpack cert import -key developer.key -crt developer.crt
 上架前还要自己做的：在每个支持的 fnOS 版本和架构上实际装一遍（`os_min_version`
 要写真正测过的版本），准备真实截图。
 
+### 上架
+
+应用中心只能在[开发者中心](https://developer.fnnas.com/console)的网页上提交，没找到公开的接口。
+发版后做这几步：
+
+1. 更新说明从应用中心**在架的版本**写起，不是从上一个发布版写起：中间没上架的
+   版本，用户也没用过。它写在 `manifest` 里，所以打包前就要写好，300 字以内。
+2. 在已有的 TrackFerry 里新建版本，上传 x86 和 ARM 两个包，等两个都解析成功，
+   核对版本号、平台和自动带出的更新说明，再提交审核。
+3. 旧版本还在审核时，先决定撤销它还是等它审完。撤销前确认新版的更新说明
+   已经包含旧版的内容。
+4. 审核通过不等于上架，还要点“发布上线”，再确认状态是“已上线”。
+5. 没通过就按意见改。要改安装包的，用新的版本号重新发版再提交；只是资料或说明的
+   问题，改好直接重提。
+
 ---
 
 ## manifest 关键字段
@@ -140,10 +167,10 @@ changelog=1.15.0：……            # 应用中心显示，一两句用户看�
 
 | 文件 | 何时出现 | 收集什么 |
 |---|---|---|
-| `wizard/install` | 安装时 | `wizard_cache_dir`（可留空）、`wizard_ipv6`（默认 false） |
+| `wizard/install` | 安装时 | `wizard_cache_dir`、`wizard_music_dir`（都可留空，音乐文件夹要以 `/vol` 开头、不含 `..`）、`wizard_ipv6`（默认 false） |
 | `wizard/upgrade` | 升级时 | 无，只说明数据会保留 |
 | `wizard/uninstall` | 卸载时 | `wizard_delete_data`（保留 / 删除） |
-| `wizard/config` | 应用设置 | `wizard_cache_dir`（可留空）、`wizard_ipv6`（默认 false） |
+| `wizard/config` | 应用设置 | `wizard_cache_dir`（可留空）、`wizard_music_mode`（默认 keep：保持；set：改成 `wizard_music_dir`；clear：不在这里指定）、`wizard_ipv6`（默认 keep：保持现在的设置） |
 
 字段值会变成同名环境变量交给 `cmd/` 下的脚本，所以字段名改动等于改接口。
 缓存目录另外记在 `var/cache_dir`：应用中心平时起停应用时不保证带着向导的值，
@@ -173,13 +200,13 @@ Packing failed. File "uninstall" is not valid due to JSON format or content vali
 | 脚本 | 职责 |
 |---|---|
 | `install_init` | 认 CPU 架构；检查缓存目录（同 `config_init`） |
-| `install_callback` | 确认包里有这台机器架构的程序；建数据目录；记下缓存目录 |
+| `install_callback` | 确认包里有这台机器架构的程序；建数据目录；记下缓存目录、音乐文件夹（`var/music_dir`）和 IPv6 开关 |
 | `upgrade_init` | 停服务 |
 | `upgrade_callback` | 同 `install_callback` 的检查；清掉旧 pid 文件 |
 | `uninstall_init` | 停服务 |
 | `uninstall_callback` | 停服务；选了“删掉”才清空应用数据目录 |
 | `config_init` | 检查缓存目录：完整路径、不是系统目录、不是存储空间根、不在应用数据目录里 |
-| `config_callback` | 记下缓存目录；原本在运行才重启 |
+| `config_callback` | 记下缓存目录；音乐文件夹按 `wizard_music_mode` 处理（keep 不动 `var/music_dir`，set 且填了路径才写，clear 写空文件）；IPv6 选了打开或关闭才改；原本在运行才重启 |
 | **`main`** | `start` / `stop` / `restart` / `status` |
 
 失败时给用户看的那句话写进 `$TRIM_TEMP_LOGFILE`，应用中心会弹出来；
@@ -207,7 +234,11 @@ TVPORT=$((PORT + 1))          # 18562
 **默认只监听 IPv4**。传给程序的是 `0.0.0.0:端口`，程序对 `0.0.0.0` 只开 IPv4（Go 遇到通配地址默认会开双栈）。
 飞牛多半有公网 IPv6，双栈监听等于把 18561、18562 直接放到互联网上，应用中心审核也不允许。
 用户在安装或应用设置的向导里选「IPv6 访问：打开」时，回调写入 `var/ipv6`，`cmd/main` 改传 `[::]:端口`；
-升级不走这两个回调，所以升级后默认关，之前开过的要在应用设置里再选一次。启动日志的「监听=」写着当前是哪种。
+应用设置的向导读不到当前值，所以那里默认 `keep`，回调不动 `var/ipv6`，只改缓存或音乐文件夹不会把 IPv6 关掉。
+升级不走这两个回调，`var/ipv6` 原样保留（1.26.0 之前的版本没有这个开关，从那时升上来的默认关）。启动日志的「监听=」写着当前是哪种。
+用 IPv6 DDNS 在外访问的人必须打开：两份向导都写明了这一点和风险；网页、安卓、Windows 的「连接」里填的在外地址只能走 IPv6 时，
+服务端会返回 `ipv6_hint`，各端照着提示去应用设置打开。
+电视、手机用的局域网发现（mDNS，UDP 5353）和投屏设备搜索始终只走 IPv4 组播，不在 IPv6 上开端口，也不受这个开关影响。
 
 **3. 起进程并降权**
 
@@ -262,7 +293,7 @@ update_check: true
 
 **做对了的标志**：重启后日志里出现 `缓存目录：/vol1/1000/Cache/trackferry`。
 
-设了缓存目录后，听过的歌和转码的文件默认放在那里，也可以在「设置 → 缓存与空间」里改放数据目录
+设了缓存目录后，听过的歌和转码的文件默认放在那里，也可以在「设置 → 设备与安全 → 缓存与空间」里改放数据目录
 （分别在 `data/heard`、`data/mp3-data`）；线上封面和曲库小封面跟着缓存目录走。
 
 ---
@@ -295,8 +326,12 @@ sudo -u trackferry env TRACKFERRY_CONFIG=/var/apps/trackferry/var/data/config.ya
 **「设置 → 关于」里怎么更新**
 平时等应用中心审核后点「更新」；想早点用上，打开「抢先更新」在页面里直接装，见下面「更新」一节。
 
-**「设置 → 曲库」里音乐文件夹打不开**
-正常。应用包不挂载音乐文件夹，这一项一直是关的。曲库用飞牛音乐，或 Navidrome、Jellyfin、Emby，可以同时开几个。
+**音乐文件夹怎么设**
+安装向导或「应用设置」里填存储空间里的路径（以 `/vol` 开头），再到「应用设置 → 授权目录」把它加上、权限选只读；也可以在 TrackFerry 网页「设置 → 曲库 → 音乐文件夹」里填。两边都填了以网页的为准，之后在应用设置里改成新路径时以新填的为准。
+应用设置里音乐文件夹默认「保持现在的设置」，只改缓存或 IPv6 不会把它清掉。`cmd/main` 只在目录存在且读得到时才把它交给程序（`TRACKFERRY_MUSIC_DIR`），读不到时运行日志写一行提醒，网页里填的目录照旧。
+
+**想用几个音乐文件夹**
+向导里只能填一个主文件夹（飞牛向导没有目录选择器）。其余的先在「应用设置 → 授权目录」授权，再到网页「设置 → 曲库 → 音乐文件夹」点「添加文件夹」。启动时飞牛给的 `TRIM_DATA_ACCESSIBLE_PATHS`（用 `:` 分隔）里的目录会列在最前面；飞牛文档没说启动后新授权的会不会更新到这个变量，所以列表里没有时可以直接粘贴路径，能读就能加。
 
 **自动找不到飞牛音乐**
 
@@ -311,7 +346,7 @@ sudo -u trackferry env TRACKFERRY_CONFIG=/var/apps/trackferry/var/data/config.ya
 
 两条路：
 
-- **应用中心**（默认）：有新版时「设置 → 关于」会提示，等应用中心审核后在那里点「更新」，或下载新版安装包在应用中心手动装。
+- **应用中心**（默认）：有新版时「设置 → 关于」会提示。等应用中心审核后，那里也会提示，和别的应用一样点「更新」即可；也可以下载新版安装包，在应用中心手动装。
 - **抢先更新**：在「设置 → 关于」打开后，新版本一发布就能在页面里直接装，不等审核；装前先备份数据，起不来自动退回。应用中心更新到同一版后，自动换回应用中心的版本。
 
 实现上，`cmd/main` 启动时设 `TRACKFERRY_PACKAGED=1`：没打开抢先更新时，程序只检查、报告，不自己换版本，免得应用中心显示的版本和实际在跑的对不上。
@@ -338,7 +373,7 @@ manifest version=    1.15.0
 trackferry version   1.15.0（commit 也写进去）
 ```
 
-升级时数据全部保留：管理密码、小米账号关联、曲库服务器的连接、曲库索引、收藏和歌单、音箱设置，以及你授权出去的缓存目录。
+升级时数据全部保留，位置不变：管理密码、小米账号关联、曲库服务器的连接、曲库索引、收藏和歌单、音箱设置、缓存，以及你授权出去的缓存目录。
 
 ---
 
@@ -346,16 +381,16 @@ trackferry version   1.15.0（commit 也写进去）
 
 `wizard/uninstall` 里让用户选：
 
-- **保留**（默认）：管理密码、音箱设置、曲库索引都留着，重装接着用
+- **保留**（默认）：管理密码、小米账号关联、音箱设置和曲库索引都留着，重装接着用
 - **删除**：清空应用数据目录（`TRIM_PKGVAR` 是软链时先解析成真实目录，只认名字是 trackferry 的那一个），重装等于全新
 
-两种情况都不动：音乐文件（本来就没复制）、用户选的缓存目录、小米账号关联。
+两种选择都会保留应用数据目录之外的音乐文件和另设的缓存目录。选择「删除」会一并清除本机保存的小米登录凭据，重装后需要重新关联。
 
 ---
 
 ## 与 Docker 部署的关系
 
-两条路互不干扰，但**不能同时跑**——都占 18561。从 Docker 换到这个包时：
+默认配置下，两种装法都占用 18561，不能同时启动。从 Docker 换到这个包时：
 
 ```bash
 docker stop trackferry && docker rm trackferry

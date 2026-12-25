@@ -155,7 +155,8 @@ func (m *Manager) finders() []Finder {
 }
 
 func findChromecasts(ctx context.Context) ([]Device, error) {
-	r, err := zeroconf.NewResolver(nil)
+	// 只用 IPv4 组播找设备，不在 IPv6 上开 5353。
+	r, err := zeroconf.NewResolver(zeroconf.SelectIPTraffic(zeroconf.IPv4))
 	if err != nil {
 		return nil, err
 	}

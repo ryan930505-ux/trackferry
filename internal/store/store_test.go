@@ -43,10 +43,33 @@ func TestOpenMigratesAndPersistsAcrossReopen(t *testing.T) {
 	if got.ID != first.ID || !got.StartedAt.Equal(first.StartedAt) || got.Commit != "abc" {
 		t.Fatalf("first boot = %+v, want %+v", got, first)
 	}
-	// 27 = 上游 0026 + 定制闹钟规则 0027_alarm_custom_rules.sql。
+	// 37 = 上游 0036 + 定制闹钟规则 0037_alarm_custom_rules.sql。
 	v, err := s.SchemaVersion(ctx)
-	if err != nil || v != 27 {
+	if err != nil || v != 37 {
 		t.Fatalf("schema version = %d, %v", v, err)
+	}
+}
+
+func TestScopeResetCannotSkipConcurrentWrites(t *testing.T) {
+	ctx := t.Context()
+	s, err := Open(ctx, filepath.Join(t.TempDir(), "scope.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	_, v, err := s.TrackSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SaveTracks(ctx, 1, []TrackRow{{Path: "示例/新歌.mp3", Title: "新歌"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.SwitchMusicRoot(ctx, map[string]string{}, true, v); !errors.Is(err, ErrSnapshotChanged) {
+		t.Fatal(err)
+	}
+	rows, after, err := s.TrackSnapshot(ctx)
+	if err != nil || len(rows) != 1 || after != v+1 {
+		t.Fatal(rows, after, err)
 	}
 }
 
@@ -187,6 +210,96 @@ func TestTakeoverRunsAndPendingVolume(t *testing.T) {
 	s.ClearPendingVolume(ctx, "d1")
 	if all, _ := s.PendingVolumes(ctx); len(all) != 0 {
 		t.Fatal(all)
+	}
+}
+
+func TestRunsKeepRequestsInReachOfLongLists(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	add := func(dev, kind string, song *Song) int64 {
+		r := TakeoverRun{DeviceID: dev, Kind: kind, StartedMS: 1, Song: song}
+		if err := s.StartRun(ctx, &r); err != nil {
+			t.Fatal(err)
+		}
+		return r.ID
+	}
+	old := add("d1", "push", &Song{Title: `旧记录 "auto":true`})
+	asked := add("d1", "command", nil)
+	for range 100 {
+		for _, dev := range []string{"d1", "d2", "d3"} {
+			add(dev, "push", &Song{Title: "夜渡潮声", Auto: true})
+		}
+	}
+	// The plain list is simply the latest ones, whoever asked for them.
+	runs, err := s.Runs(ctx, 200)
+	if err != nil || len(runs) != 200 || runs[0].ID-runs[199].ID != 199 {
+		t.Fatal(len(runs), err)
+	}
+	// With requests kept, songs that came by themselves fill whatever is left.
+	if runs, err = s.RunsKeepingRequests(ctx, 120); err != nil || len(runs) != 120 || runs[118].ID != asked || runs[119].ID != old || !runs[0].Song.Auto || runs[119].Song.Auto {
+		t.Fatal(len(runs), err)
+	}
+	if runs, err = s.DeviceRuns(ctx, "d1", 500); err != nil || len(runs) != 102 || runs[100].ID != asked {
+		t.Fatal(len(runs), err)
+	}
+	// Both have plenty: the songs that came by themselves get half.
+	for range 50 {
+		add("d1", "push", &Song{Title: "手动"})
+	}
+	for range 100 {
+		add("d1", "push", &Song{Title: "自动", Auto: true})
+	}
+	auto := 0
+	if runs, err = s.RunsKeepingRequests(ctx, 80); err != nil || len(runs) != 80 {
+		t.Fatal(len(runs), err)
+	}
+	for _, r := range runs {
+		if r.Song != nil && r.Song.Auto {
+			auto++
+		}
+	}
+	if auto != 40 {
+		t.Fatal(auto)
+	}
+	// 奇数条时多出的一个名额可给连播，手动记录仍按新旧挑。
+	if runs, err = s.RunsKeepingRequests(ctx, 5); err != nil || len(runs) != 5 ||
+		runs[2].ID != runs[0].ID-2 || runs[3].ID != runs[0].ID-100 || runs[4].ID != runs[0].ID-101 {
+		t.Fatal(runs, err)
+	}
+	// Requests alone fill it too, and an explicit false is not a yes.
+	for range 150 {
+		add("d1", "push", &Song{Title: "手动"})
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE takeover_runs SET song = '{"title":"手动","auto":false}' WHERE id > (SELECT MAX(id) FROM takeover_runs) - 150`); err != nil {
+		t.Fatal(err)
+	}
+	if runs, err = s.RunsKeepingRequests(ctx, 120); err != nil || len(runs) != 120 || runs[0].ID-runs[119].ID != 119 {
+		t.Fatal(len(runs), err)
+	}
+}
+
+func TestRequestsOutliveThousandsOfSongs(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	asked := TakeoverRun{DeviceID: "d1", Kind: "command", StartedMS: 1}
+	if err := s.StartRun(ctx, &asked); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 6000)
+		INSERT INTO takeover_runs(device_id, kind, source, started_ms, song) SELECT 'd1', 'push', '', i, '{"title":"歌","auto":true}' FROM n`); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := s.RunsKeepingRequests(ctx, 120)
+	if err != nil || len(runs) != 120 || runs[119].ID != asked.ID {
+		t.Fatal(len(runs), err)
 	}
 }
 

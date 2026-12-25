@@ -91,6 +91,7 @@
 .fam-opts b { font-size: 15px; font-weight: 540; }
 .fam-opts small { color: var(--ink3); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fam-opts .switch { flex: none; }
+.fam-opts li > .btn { flex: none; white-space: nowrap; }
 
 .fam-bulk { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 4px; color: var(--ink2); font-size: 13.5px; }
 

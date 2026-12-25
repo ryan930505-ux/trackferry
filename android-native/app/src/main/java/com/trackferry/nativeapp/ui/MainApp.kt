@@ -57,6 +57,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -82,6 +83,8 @@ import coil.imageLoader
 import coil.request.ImageRequest
 import com.trackferry.nativeapp.player.PlaybackClock
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -98,6 +101,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -156,7 +160,7 @@ data class TrackFerryActions(
     val openCreatePlaylist: () -> Unit,
     val openHistorySheet: () -> Unit,
     val openAddToPlaylist: (Track) -> Unit,
-    val openCommentsSheet: () -> Unit,
+    val openCommentsSheet: (at: String?) -> Unit,
     val openQueueSheet: () -> Unit,
     val openOutputSheet: () -> Unit,
     val openEqSheet: () -> Unit,
@@ -171,13 +175,16 @@ data class TrackFerryActions(
 val LocalTrackFerryActions = staticCompositionLocalOf<TrackFerryActions?> { null }
 internal val LocalListening = staticCompositionLocalOf { false }
 
+/** 曲库页「按文件夹浏览」入口是否显示；null 时向服务端问。设计比对测试里没有服务端，用它直接给出。 */
+internal val LocalFoldersEntry = staticCompositionLocalOf<Boolean?> { null }
+
 /** 当前保活 Tab 是否处于前台可见状态；后台 Tab 为 false 时冻结所有无限动画与高频订阅。 */
 val LocalTabActive = compositionLocalOf { true }
 
 /** 低频播放时钟锚点流：供首页进度条与歌词局部按帧插值，避免 MainApp 全树高频重组。 */
 val LocalPlaybackClock = staticCompositionLocalOf<StateFlow<PlaybackClock>?> { null }
 
-private tailrec fun Context.findActivity(): Activity? = when (this) {
+internal tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
@@ -382,16 +389,8 @@ fun TrackFerryRoot(
     TrackFerryTheme(preset = themePreset) {
         val palette = LocalPalette.current
         val view = LocalView.current
+        EndTypingWithKeyboard(activeTab, sheetStack.isNotEmpty())
         var backAt by remember(activeTab, currentSheetRoute, isForeground) { mutableStateOf<Long?>(null) }
-
-        // 实时同步系统状态栏与导航栏图标颜色（浅色主题立刻变深色图标，深色主题恢复浅色图标）
-        SideEffect {
-            val window = view.context.findActivity()?.window ?: return@SideEffect
-            WindowInsetsControllerCompat(window, view).apply {
-                isAppearanceLightStatusBars = !palette.isDark
-                isAppearanceLightNavigationBars = !palette.isDark
-            }
-        }
 
         val actions = remember(currentTrack?.id, app.repository) {
             TrackFerryActions(
@@ -408,7 +407,7 @@ fun TrackFerryRoot(
                 openCreatePlaylist = { openRootSheet(SheetRoute.CreatePlaylist(pendingTrack = null)) },
                 openHistorySheet = { openRootSheet(SheetRoute.History) },
                 openAddToPlaylist = { t -> openRootSheet(SheetRoute.AddToPlaylist(t)) },
-                openCommentsSheet = { openRootSheet(SheetRoute.Comments) },
+                openCommentsSheet = { at -> openRootSheet(SheetRoute.Comments(at)) },
                 openQueueSheet = { openRootSheet(SheetRoute.Queue) },
                 openOutputSheet = openPlaybackSheet,
                 openEqSheet = { openRootSheet(SheetRoute.Eq) },
@@ -428,8 +427,23 @@ fun TrackFerryRoot(
         val dialogDepth = remember(enableHaze) { if (enableHaze) androidx.compose.runtime.mutableIntStateOf(0) else null }
         val sheetHazeActive = enableHaze && sheetHazeState != null && (sheetStack.isNotEmpty() || lastRenderedRoute != null)
 
+        val mvOwned by app.mv.owned.collectAsState()
+        val mvEntry = remember(mvOwned) { MvEntry(mvOwned, app.mv::open) }
+        val mvOpen by remember { app.mv.show.map { it != null }.distinctUntilChanged() }.collectAsState(false)
+
+        // 实时同步系统状态栏与导航栏图标颜色（看 MV 时由 MV 页接管，免得浅色主界面把深色全屏状态栏刷黑）
+        SideEffect {
+            if (mvOpen) return@SideEffect
+            val window = view.context.findActivity()?.window ?: return@SideEffect
+            WindowInsetsControllerCompat(window, view).apply {
+                isAppearanceLightStatusBars = !palette.isDark
+                isAppearanceLightNavigationBars = !palette.isDark
+            }
+        }
+
         CompositionLocalProvider(
             LocalTrackFerryActions provides actions,
+            LocalMv provides mvEntry,
             LocalListening provides listen,
             LocalHazeState provides hazeState,
             LocalSheetHazeState provides if (sheetHazeActive) sheetHazeState else null,
@@ -438,8 +452,10 @@ fun TrackFerryRoot(
             LocalCoverAuthToken provides serverConfig.deviceToken,
             LocalPlaybackClock provides app.playbackStore.clock,
         ) {
+            // 看 MV 时整页盖住，读屏不该再读到底下的页面
             Box(modifier = Modifier.fillMaxSize().then(if ((dialogDepth?.intValue ?: 0) > 0)
-                Modifier.blur(DesignTokens.Glass.sheetBlurRadius) else Modifier)) {
+                Modifier.blur(DesignTokens.Glass.sheetBlurRadius) else Modifier)
+                .then(if (mvOpen) Modifier.clearAndSetSemantics { } else Modifier)) {
                 // 仅在弹窗打开时挂接整屏模糊源，平时零第二层离屏录制消耗
                 Box(
                     modifier = Modifier
@@ -456,7 +472,7 @@ fun TrackFerryRoot(
                     if (currentTrack != null) {
                         WaterStageBackground(
                             artwork = currentTrack.artwork,
-                            isActive = isForeground && activeTab == RootTab.Home,
+                            isActive = isForeground && activeTab == RootTab.Home && !mvOpen,
                             performanceTier = performanceTier,
                             enableRippleTap = activeTab == RootTab.Home,
                         )
@@ -480,10 +496,13 @@ fun TrackFerryRoot(
                         modifier = Modifier
                             .fillMaxSize()
                             .safeHorizontalBarsPadding()
+                            // 页面让出键盘的高度，正在输入的那一行会自己滚到键盘上方
+                            .imePadding()
+                            .hideKeyboardOnDrag()
                             .nestedScroll(dockScrollConnection),
                     ) {
                         if (mountedTabs[RootTab.Home] == true) {
-                            KeepAliveTabSlot(active = activeTab == RootTab.Home) {
+                            KeepAliveTabSlot(active = activeTab == RootTab.Home, animateInitialMount = false) {
                                 val homeSpectrum by app.playbackStore.spectrum.collectAsState()
                                 val measuredDockClearance = if (dockHeightPx > 0) {
                                     with(densityLocal) { dockHeightPx.toDp() } + navBarBottom() + DesignTokens.Layout.dockBottomMarginDp
@@ -534,7 +553,7 @@ fun TrackFerryRoot(
                                         }
                                     },
                                     onOpenSwitchOutputSheet = openOutputSwitchSheet,
-                                    onOpenCommentsSheet = { openRootSheet(SheetRoute.Comments) },
+                                    onOpenCommentsSheet = { at -> openRootSheet(SheetRoute.Comments(at)) },
                                     onToggleCommentBubbles = {
                                         app.haptics.lightTick()
                                         app.playbackStore.toggleCommentBubbles()
@@ -592,10 +611,10 @@ fun TrackFerryRoot(
                                         app.haptics.lightTick()
                                         app.playbackStore.toggleTranslation()
                                     },
+                                    topBarEnd = {
+                                        if (activeTab == RootTab.Home && !serverConfig.isSandboxMode) UpdateHomeReminder(app)
+                                    },
                                 )
-                                if (activeTab == RootTab.Home && !serverConfig.isSandboxMode) {
-                                    UpdateHomeReminder(app, Modifier.statusBarsPadding().padding(DesignTokens.Layout.gutterDp))
-                                }
                             }
                         }
 
@@ -998,6 +1017,10 @@ fun TrackFerryRoot(
                                         app.haptics.lightTick()
                                         pushSheet(SheetRoute.AddToPlaylist(track))
                                     },
+                                    onWatchMv = { track ->
+                                        app.haptics.lightTick()
+                                        mvEntry.watch(track)
+                                    },
                                     onToggleFavorite = { track ->
                                         app.haptics.lightTick()
                                         app.repository.setFavorite(track, !track.isFavorite)
@@ -1098,7 +1121,7 @@ fun TrackFerryRoot(
                                                 else -> app.networkRepository.streamRefForTrackId(base.id)
                                             }
                                             val nextStream = if (activeBaseUrl.isNotBlank()) {
-                                                app.apiService.streamUrl(activeBaseUrl, streamRef, qualityKey)
+                                                app.apiService.streamUrl(activeBaseUrl, streamRef, qualityKey, ver.title.ifBlank { base.title }, ver.artist.ifBlank { base.artist })
                                             } else base.streamUrl
                                             val switched = base.copy(
                                                 id = nextId,
@@ -1129,6 +1152,7 @@ fun TrackFerryRoot(
                                     trackOnlineKey = currentTrack?.let { t ->
                                         if (t.id.toLongOrNull() == null) t.id.removePrefix("online:") else null
                                     },
+                                    startId = route.at,
                                     comments = comments,
                                 )
 
@@ -1153,7 +1177,7 @@ fun TrackFerryRoot(
                                                 val cleanKey = entry.onlineKey.ifBlank { entry.trackId.removePrefix("online:") }
                                                 val baseUrl = app.activeBaseUrl()
                                                 val streamUrl = if (baseUrl.isNotBlank()) {
-                                                    app.apiService.streamUrl(baseUrl, "online:$cleanKey", playback.qualityTier.key)
+                                                    app.apiService.streamUrl(baseUrl, "online:$cleanKey", playback.qualityTier.key, entry.title, entry.artist)
                                                 } else null
                                                 Track(
                                                     id = "online:$cleanKey",
@@ -1278,6 +1302,23 @@ fun TrackFerryRoot(
                         }
                     }
                 }
+
+            }
+            Box(Modifier.fillMaxSize()) {
+                MvHostLayer(
+                    mv = app.mv,
+                    showComments = playback.showCommentBubbles,
+                    onToggleComments = {
+                        app.haptics.lightTick()
+                        app.playbackStore.toggleCommentBubbles()
+                    },
+                    commentsFor = { mvTrack ->
+                        remember(mvTrack.id, mvTrack.title, mvTrack.artist, dataRevision) {
+                            if (app.switchingRepository.isSandboxMode()) app.repository.getComments(mvTrack.id)
+                            else app.networkRepository.getCommentsForTrack(mvTrack)
+                        }
+                    },
+                )
 
                 // 播放或接力错误轻提示条（自动 3.5s 消失或点击关闭）
                 val playbackErr = playback.errorMessage
@@ -1419,7 +1460,7 @@ private fun TrackFerryLaunchSplash() {
             },
         ) {
             Image(
-                painter = painterResource(id = R.drawable.fish_mark),
+                painter = com.trackferry.nativeapp.core.rememberBrandMarkPainter(),
                 contentDescription = "TrackFerry",
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
@@ -2015,30 +2056,32 @@ private fun MiniNowBar(
 
 /**
  * Tab 常驻保活槽：
- * - 切 Tab 时通过纯 GPU `graphicsLayer` 做丝滑交叉淡入 + 轻柔上浮缩放转场（零硬切）；
- * - 完全淡出后跳过 measure/draw 释放 GPU/Haze 与触控，同时完整保留组合树、滚动位置与子页状态。
+ * - 非激活页立即跳过 measure/draw 清场，杜绝首次挂载或透明背景页切换时的双页叠影残影，同时完整保留组合树、滚动位置与子页状态；
+ * - 激活页通过纯 GPU `graphicsLayer` 在连续水纹背景上做轻盈淡入上浮（160ms），丝滑且无双页绘制开销。
  */
 @Composable
 private fun KeepAliveTabSlot(
     active: Boolean,
     constrainWidth: Boolean = false,
+    animateInitialMount: Boolean = true,
     content: @Composable () -> Unit,
 ) {
-    val tabAlphaState = animateFloatAsState(
-        targetValue = if (active) 1f else 0f,
-        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-        label = "TabAlpha",
-    )
-    val tabScaleState = animateFloatAsState(
-        targetValue = if (active) 1f else 0.985f,
-        animationSpec = spring(dampingRatio = 0.88f, stiffness = 420f),
-        label = "TabScale",
-    )
-    val tabShiftYState = animateFloatAsState(
-        targetValue = if (active) 0f else 18f,
-        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-        label = "TabShiftY",
-    )
+    val enterProgress = remember {
+        Animatable(if (active && !animateInitialMount) 1f else 0f)
+    }
+    LaunchedEffect(active) {
+        if (active) {
+            if (enterProgress.value < 1f) {
+                enterProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+                )
+            }
+        } else {
+            // 立即归零，避免下次切回或首次挂载新页时残留上一页半透明残影
+            enterProgress.snapTo(0f)
+        }
+    }
 
     CompositionLocalProvider(LocalTabActive provides active) {
         Box(
@@ -2046,8 +2089,8 @@ private fun KeepAliveTabSlot(
             modifier = Modifier
                 .fillMaxSize()
                 .layout { measurable, constraints ->
-                    // 仅在 layout 阶段读 tabAlphaState.value，切 Tab 动画期间零子页重组
-                    if (active || tabAlphaState.value > 0.01f) {
+                    // 仅激活页参与 measure/draw，非激活页立刻清场释放 GPU/Haze 与触控，彻底消除切页残影
+                    if (active) {
                         val placeable = measurable.measure(constraints)
                         layout(placeable.width, placeable.height) {
                             placeable.placeRelative(0, 0)
@@ -2057,10 +2100,9 @@ private fun KeepAliveTabSlot(
                     }
                 }
                 .graphicsLayer {
-                    alpha = tabAlphaState.value
-                    scaleX = tabScaleState.value
-                    scaleY = tabScaleState.value
-                    translationY = tabShiftYState.value
+                    val p = enterProgress.value
+                    alpha = p
+                    translationY = (1f - p) * 10f
                 },
         ) {
             if (constrainWidth) {

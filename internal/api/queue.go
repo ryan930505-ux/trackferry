@@ -71,28 +71,31 @@ func (s *Server) queueSong(slot takeover.ListedSlot) queued {
 // queue lists what comes on a speaker.
 func (s *Server) queue(w http.ResponseWriter, r *http.Request) {
 	out := struct {
-		On     bool     `json:"on"` // a song of ours is
-		List   string   `json:"list"`
-		Total  int      `json:"total"`
-		Aside  bool     `json:"aside"`
-		Mode   string   `json:"mode"`
-		Wishes []queued `json:"wishes"`
-		Songs  []queued `json:"songs"`
-		Left   int      `json:"left"` // songs after these
+		On     bool       `json:"on"` // a song of ours is
+		List   string     `json:"list"`
+		Total  int        `json:"total"`
+		Aside  bool       `json:"aside"`
+		Mode   string     `json:"mode"`
+		Wishes []queued   `json:"wishes"`
+		Songs  []queued   `json:"songs"`
+		Left   int        `json:"left"` // songs after these
+		About  *listAbout `json:"about,omitempty"`
 	}{Wishes: []queued{}, Songs: []queued{}}
 	dev := r.PathValue("id")
-	l, on := s.Dispatcher.Listing(r.Context(), dev)
-	out.On, out.List, out.Total, out.Aside, out.Mode = on, l.List, l.Total, l.Aside, s.Dispatcher.PlayMode(r.Context(), dev)
 	from, _ := strconv.Atoi(r.URL.Query().Get("from"))
-	from = min(max(0, from), len(l.Songs))
-	to := min(from+listrules.Page, len(l.Songs))
-	for _, x := range l.Songs[from:to] {
+	l, on := s.Dispatcher.Listing(r.Context(), dev, from, listrules.Page)
+	out.On, out.List, out.Total, out.Aside, out.Mode = on, l.List, l.Total, l.Aside, s.Dispatcher.PlayMode(r.Context(), dev)
+	if on {
+		a := s.queueAbout(r.Context(), l, out.Mode)
+		out.About = &a
+	}
+	for _, x := range l.Songs {
 		out.Songs = append(out.Songs, s.queueSong(x))
 	}
 	for _, x := range l.Wishes {
 		out.Wishes = append(out.Wishes, s.named(queued{Pick: takeover.Pick{Wish: x.ID, Slot: takeover.Slot{ID: x.Track}}, Title: x.Title, Artist: x.Artist}))
 	}
-	out.Left = len(l.Songs) - to
+	out.Left = l.Left
 	writeJSON(w, http.StatusOK, out)
 }
 

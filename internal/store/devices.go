@@ -28,7 +28,7 @@ const (
 	PlayAPIURL   = "url"
 )
 
-const deviceCols = `device_id, name, alias, model, hardware, miot_did, presence, mode, first_seen_at, last_seen_at, in_account, hush, mp3, cover_audio_id, route_pin, route_learned, route_streak, play_api_learned, play_api_streak`
+const deviceCols = `device_id, name, alias, model, hardware, miot_did, presence, mode, first_seen_at, last_seen_at, in_account, hush, mp3, cover_audio_id, route_pin, route_learned, route_streak, play_api_learned, play_api_streak, account`
 
 // Device is a speaker known to TrackFerry.
 type Device struct {
@@ -52,6 +52,7 @@ type Device struct {
 	FirstSeenAt    time.Time `json:"first_seen_at"`
 	LastSeenAt     time.Time `json:"last_seen_at"`
 	InAccount      bool      `json:"in_account"`
+	Account        string    `json:"-"` // which Xiaomi account listed it last; "" if from before that was kept
 }
 
 // DiscoveredDevice is what an account device list reports.
@@ -63,18 +64,21 @@ type DiscoveredDevice struct {
 	Hardware string
 	MiotDID  string
 	Presence string
+	Account  string
 }
 
 // SyncResult summarises a device-list sync.
 type SyncResult struct {
-	Added   int `json:"added"`
-	Updated int `json:"updated"`
-	Missing int `json:"missing"`
+	Added    int               `json:"added"`
+	Updated  int               `json:"updated"`
+	Missing  int               `json:"missing"`
+	Rejoined map[string]string `json:"rejoined"` // linked again and merged: old id → new id
 }
 
 // SyncDevices records the account's current device list. New speakers start in mode "off";
 // existing ones keep the mode the user chose. Speakers no longer in the account are kept,
-// marked in_account = 0, so their history and settings survive.
+// marked in_account = 0, so their history and settings survive: Xiaomi's list now and then
+// leaves one out. Only DeleteDevice removes them, or rejoin when the same hardware is back.
 func (s *Store) SyncDevices(ctx context.Context, found []DiscoveredDevice, now time.Time) (SyncResult, error) {
 	var res SyncResult
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -95,15 +99,18 @@ func (s *Store) SyncDevices(ctx context.Context, found []DiscoveredDevice, now t
 		}
 		if exists == 0 {
 			res.Added++
+			if _, err := tx.ExecContext(ctx, "DELETE FROM removed_devices WHERE device_id = ?", d.DeviceID); err != nil {
+				return res, err
+			}
 		} else {
 			res.Updated++
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO devices(device_id, name, alias, model, hardware, miot_did, presence, mode, first_seen_at, last_seen_at, in_account)
-			VALUES (?, ?, ?, ?, ?, ?, ?, 'off', ?, ?, 1)
+		_, err := tx.ExecContext(ctx, `INSERT INTO devices(device_id, name, alias, model, hardware, miot_did, presence, mode, first_seen_at, last_seen_at, in_account, account)
+			VALUES (?, ?, ?, ?, ?, ?, ?, 'off', ?, ?, 1, ?)
 			ON CONFLICT(device_id) DO UPDATE SET name = excluded.name, alias = excluded.alias, model = excluded.model,
 				hardware = excluded.hardware, miot_did = excluded.miot_did, presence = excluded.presence,
-				last_seen_at = excluded.last_seen_at, in_account = 1`,
-			d.DeviceID, d.Name, d.Alias, d.Model, d.Hardware, d.MiotDID, d.Presence, at, at)
+				last_seen_at = excluded.last_seen_at, in_account = 1, account = excluded.account`,
+			d.DeviceID, d.Name, d.Alias, d.Model, d.Hardware, d.MiotDID, d.Presence, at, at, d.Account)
 		if err != nil {
 			return res, err
 		}
@@ -133,6 +140,9 @@ func (s *Store) SyncDevices(ctx context.Context, found []DiscoveredDevice, now t
 		}
 	}
 	res.Missing = len(gone)
+	if res.Rejoined, err = rejoin(ctx, tx, found, now); err != nil {
+		return res, err
+	}
 	return res, tx.Commit()
 }
 
@@ -220,7 +230,7 @@ func scanDevice(r scanner) (Device, error) {
 	var d Device
 	var first, last string
 	var in, mp3 int
-	if err := r.Scan(&d.DeviceID, &d.Name, &d.Alias, &d.Model, &d.Hardware, &d.MiotDID, &d.Presence, &d.Mode, &first, &last, &in, &d.Hush, &mp3, &d.CoverAudioID, &d.RoutePin, &d.RouteLearned, &d.RouteStreak, &d.PlayAPILearned, &d.PlayAPIStreak); err != nil {
+	if err := r.Scan(&d.DeviceID, &d.Name, &d.Alias, &d.Model, &d.Hardware, &d.MiotDID, &d.Presence, &d.Mode, &first, &last, &in, &d.Hush, &mp3, &d.CoverAudioID, &d.RoutePin, &d.RouteLearned, &d.RouteStreak, &d.PlayAPILearned, &d.PlayAPIStreak, &d.Account); err != nil {
 		return d, err
 	}
 	d.InAccount, d.MP3, d.MP3Off = in == 1, mp3 == 1, mp3 == 2

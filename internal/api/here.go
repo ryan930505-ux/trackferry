@@ -73,7 +73,7 @@ func (h *here) drop(key string, x *heard) {
 // shown. index=1 gives a browser that cannot find its way in FLAC one that says where what is.
 func (s *Server) hereAudio(w http.ResponseWriter, r *http.Request) {
 	if key := r.URL.Query().Get("online"); key != "" {
-		if len(key) > 200 || s.Dispatcher == nil || s.Dispatcher.Open == nil {
+		if len(key) > maxOnlineKey || s.Dispatcher == nil || s.Dispatcher.Open == nil {
 			writeError(w, http.StatusNotFound, "no_audio", "这首放不了")
 			return
 		}
@@ -95,6 +95,8 @@ func (s *Server) hereAudio(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(x.err, online.ErrGone):
 			writeError(w, http.StatusNotFound, "gone", x.err.Error())
+		case online.SourceUnavailable(key, x.err):
+			writeError(w, http.StatusServiceUnavailable, "source_unavailable", "暂时连不上音源，请稍后再试")
 		case x.err != nil:
 			writeError(w, http.StatusBadGateway, "no_audio", "这首放不了："+x.err.Error())
 		default:
@@ -104,7 +106,7 @@ func (s *Server) hereAudio(w http.ResponseWriter, r *http.Request) {
 					s.here.drop(key, x)
 				}
 				return resp, err
-			}, x.label)
+			}, key, x.label)
 		}
 		return
 	}
@@ -133,6 +135,10 @@ func (s *Server) hereAudio(w http.ResponseWriter, r *http.Request) {
 		s.Log.Warn("转码　网页要的码率没转成，放原文件", "歌", label, "码率", kbps, "原因", err)
 	}
 	if err := s.Stream.SongHere(w, r, t.Path, label, r.URL.Query().Get("index") == "1"); err != nil {
+		if errors.Is(err, stream.ErrHLSNeedsFFmpeg) {
+			writeError(w, http.StatusNotImplemented, "no_ffmpeg", err.Error())
+			return
+		}
 		writeError(w, http.StatusNotFound, "no_audio", "这首歌暂时读不到")
 	}
 }
@@ -176,7 +182,7 @@ func (s *Server) hereList(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		var ok bool
-		if list, songs, ok = s.collectSongs(w, r, q.Get("source"), q.Get("id"), q.Get("name"), nil, q.Get("only"), q.Get("order")); !ok {
+		if list, songs, ok = s.collectSongs(w, r, q.Get("source"), q.Get("id"), q.Get("name"), nil, q.Get("only"), q.Get("order"), false); !ok {
 			return
 		}
 	}
@@ -184,7 +190,7 @@ func (s *Server) hereList(w http.ResponseWriter, r *http.Request) {
 	for _, x := range songs {
 		out = append(out, song{x.ID, x.Online, x.Ref, x.Source, x.Origin, x.Title, x.Artist, x.Album, x.Cover, x.DurationMS})
 	}
-	key, rules := s.playlistScope(r, q.Get("source"), q.Get("id"))
+	key, rules := s.playlistScope(r, q.Get("source"), q.Get("id"), q.Get("only"))
 	resume := s.resumeOf(r.Context(), key, rules, songs)
 	writeJSON(w, http.StatusOK, map[string]any{"list": list, "songs": out, "playlist_id": key, "listening": rules, "resume": resume})
 }

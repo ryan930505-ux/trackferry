@@ -1,5 +1,7 @@
 # 在 Home Assistant 里自由发挥
 
+[文档首页](README.md) · [上一篇 · 智能家居](homeassistant.md) · [下一篇 · 排查](troubleshooting.md)
+
 装好 [TrackFerry 集成](homeassistant.md) 以后，音箱就是 Home Assistant 里普通的实体：卡片、自动化、脚本、模板和自己写的前端都能用。本文把能用的东西列全，示例里的实体 ID 换成你自己的。
 
 在“开发者工具 → 状态”里搜 `trackferry_id`，就能看到每台音箱的媒体播放器和它现在的全部属性。
@@ -287,7 +289,7 @@ actions:
 | 命令 | 参数 | 返回 |
 | --- | --- | --- |
 | `trackferry/speakers` | 无 | 每台音箱：`entity_id`、`wake_entity_id`、`say_entity_id`、`name`、`mode`（`takeover`、`observe`、`off`）、`linked_entity` |
-| `trackferry/lyrics` | `entity_id` | 正在放的歌的歌词 `{"track_id", "play_id", "synced", "lines": [{"t", "text"}]}`，`t` 是毫秒，不同步时为 null |
+| `trackferry/lyrics` | `entity_id` | 正在放的歌的歌词 `{"track_id", "play_id", "synced", "offset_ms", "lines": [{"t", "text"}]}`，`t` 是毫秒，不同步时为 null。`offset_ms` 是用户校准的毫秒数，正数提前，负数延后，旧服务端缺字段时为 0 |
 | `trackferry/set_play_mode` | `entity_id`、`mode` | 改播放方式，`mode` 见上表 |
 
 Home Assistant 自带的也能用：`media_player/browse_media`（翻曲库，带 `media_content_id` 和 `media_content_type` 往里翻）和 `call_service` 调 `media_player.search_media`（`return_response: true`）。
@@ -323,7 +325,7 @@ customElements.define('my-music', MyMusic);
 几点经验：
 
 - **进度**：只在有意义的变化时更新。现在的位置要自己算：`media_position + (现在 − media_position_updated_at) × playback_rate`。
-- **歌词**：`play_id` 变了再取一次，同一首歌的歌词可以缓存。
+- **歌词**：`play_id` 变了就重新取词。调整偏移或换歌词版本不会改变 `play_id`。自带卡片已有歌词时，播放中且卡片可见才会约每 30 秒重新取一次。没有歌词时不会定时重试。
 - **封面**：用 `entity_picture`，经 `hass.hassUrl()` 转一下。浏览结果里的 `thumbnail` 也一样。
 - **深浅色**：看 `hass.themes.darkMode`。
 - **点歌、播报、念话**：调用上面的动作，不需要另外的接口。

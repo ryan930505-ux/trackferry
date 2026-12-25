@@ -64,6 +64,7 @@
             ContainerContentChanging="OnContainerContentChanging"
             DoubleTapped="OnListDoubleTapped"
             DragItemsStarting="OnDragItemsStarting"
+            SelectionChanged="OnTracksSelectionChanged"
             RightTapped="OnListRightTapped">
             <ListView.ItemContainerStyle>
                 <Style TargetType="ListViewItem">
@@ -106,14 +107,18 @@
                                 <Image x:Name="RowCoverImage" Stretch="UniformToFill" />
                             </Border>
                             <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                                <TextBlock Text="{x:Bind Title}" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TfInkBrush}" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{x:Bind DisplayTitle}" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TfInkBrush}" TextTrimming="CharacterEllipsis" />
                                 <Grid VerticalAlignment="Center">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
-                                    <controls:SourceBadgeControl x:Name="RowSourceIcon" BadgeSize="13" Margin="0,0,5,0" VerticalAlignment="Center" Visibility="Collapsed" />
-                                    <TextBlock Grid.Column="1" Text="{x:Bind SourceTag}" FontSize="12" Foreground="{ThemeResource TfInk3Brush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                    <Button x:Name="RowMvMark" Style="{StaticResource TfIconButtonStyle}" Visibility="Collapsed" Margin="0,0,6,0" Padding="4,0" MinWidth="0" MinHeight="0" CornerRadius="4" BorderThickness="1" BorderBrush="{ThemeResource TfInk3Brush}" VerticalAlignment="Center" Click="OnRowMvClick" Tapped="OnRowMvTapped" DoubleTapped="OnRowMvDoubleTapped" ToolTipService.ToolTip="看 MV" AutomationProperties.Name="看 MV">
+                                        <TextBlock Text="MV" FontSize="10" FontWeight="SemiBold" Foreground="{ThemeResource TfInk2Brush}" />
+                                    </Button>
+                                    <controls:SourceBadgeControl x:Name="RowSourceIcon" Grid.Column="1" BadgeSize="13" Margin="0,0,5,0" VerticalAlignment="Center" Visibility="Collapsed" />
+                                    <TextBlock Grid.Column="2" Text="{x:Bind SourceTag}" FontSize="12" Foreground="{ThemeResource TfInk3Brush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                                 </Grid>
                             </StackPanel>
                         </Grid>
@@ -127,7 +132,7 @@
 
                         <!-- 右侧快捷操作 + 时长 -->
                         <StackPanel Grid.Column="5" Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right" VerticalAlignment="Center">
-                            <Button Style="{StaticResource TfIconButtonStyle}" Click="OnRowAddToPlaylistClick" Padding="5" ToolTipService.ToolTip="加入歌单（在线曲目自动先下载转存）">
+                            <Button Style="{StaticResource TfIconButtonStyle}" Click="OnRowAddToPlaylistClick" Padding="5" ToolTipService.ToolTip="加入歌单">
                                 <controls:MorphIcon Kind="Add" Size="12" />
                             </Button>
                             <Button x:Name="RowPushButton" Style="{StaticResource TfIconButtonStyle}" Click="OnRowPushSpeakerClick" Padding="5" ToolTipService.ToolTip="推送到小爱音箱">

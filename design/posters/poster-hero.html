@@ -1,0 +1,39 @@
+<!doctype html><meta charset="utf-8">
+<style>
+#hero{left:3.2%;top:35%}
+#hero h1{font-size:6.42vw;line-height:1.15;letter-spacing:-.065em}
+#hero em{font-size:7.45vw;letter-spacing:-.08em}
+#hero p{font-size:2.23vw;margin-top:1.5vw;text-shadow:0 2px 16px #051019}
+#hero .logo{zoom:1.33;margin-bottom:1.65vw}
+#glow{inset:0;background:radial-gradient(ellipse 65% 58% at 82% 34%,#56d5ea8d,transparent 80%),linear-gradient(180deg,#05111922 48%,transparent 72%)}
+#boat{left:14.5%;top:73.25%;width:12.5%;filter:drop-shadow(0 6px 6px #0006);-webkit-box-reflect:below -3px linear-gradient(transparent 35%,#0008)}
+/* 放大播放器，保留封面、水面和歌词，右边允许出画。 */
+main .laptop .screen>canvas{width:145%;margin:-5.25% 0 -30.8% -9%}
+</style>
+<main data-size="2400x1200" data-light=".241" data-moon=".724" data-radius=".042" data-horizon=".80" data-tint="#ff883c" data-base="#00121f #13435b #298394" data-sky="#278e99">
+  <div id="glow"></div>
+  <header id="hero">
+    <div class="logo"></div>
+    <h1>家里的喇叭，<br><em>都听你的。</em></h1>
+    <p>开口点歌，先找自己的曲库。</p>
+  </header>
+  <svg id="boat" viewBox="0 0 240 83" fill="#10232b">
+    <path d="M0 61Q130 68 240 55L209 78H26Z M42 63V41H180V63Z M25 41L46 34H163L191 41Z M77 37V23H119V37Z M60 24L81 18H113L133 24Z M96 20V0H99V20Z"/>
+    <path d="M6 79H200M40 82H162" stroke="#f7ae69" stroke-width="1.5"/>
+    <path d="M54 46H169M83 29H114" stroke="#ffc275" stroke-width="7" stroke-dasharray="9 6"/>
+  </svg>
+  <tf-device class="laptop" data-shot="d-now-dark" style="width:70%;left:40%;bottom:12.5%;transform:perspective(4500px) rotateY(-8deg)"></tf-device>
+  <tf-device class="phone" data-shot="m-library" style="width:14.6%;left:36.7%;bottom:5%;transform:perspective(3000px) rotateY(8deg)"></tf-device>
+</main>
+<script>
+// 从同一张截图放大歌词栏。左边缘渐隐，避免盖住封面。
+function detail(el,screen) {
+  const src=screen.querySelector('canvas')
+  if(!el.matches('.laptop') || !src) return
+  const zoom=document.createElement('canvas'), scale=src.width/1600
+  zoom.width=530*scale; zoom.height=640*scale
+  zoom.getContext('2d').drawImage(src,599*scale,58*scale,zoom.width,zoom.height,0,0,zoom.width,zoom.height)
+  zoom.style.cssText='position:absolute;left:40%;top:0;width:48%;margin:0;mask-image:linear-gradient(90deg,transparent,black 5%);filter:brightness(1.09)'
+  screen.append(zoom)
+}
+</script>

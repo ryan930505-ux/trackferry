@@ -7,6 +7,7 @@ import { hereName, trackHere } from '../here';
 import type { Place } from '../nav';
 import { playOn, type Playback } from '../playback';
 import { AddToSheet } from './AddTo';
+import { MVMenu } from './MV';
 import { Sheet } from './Sheet';
 import { SpeakerChip } from './SpeakerChip';
 import { activeTV, useTVOutputs } from '../tv';
@@ -52,6 +53,7 @@ export function TrackMenu({ track, from, devices, navigate }: { track: Track; fr
           <div className="picks plain">
             <button type="button" onClick={() => send('last')}><i>{icon('M4 6h16M4 11h16M4 16h6M17 14v7M13.5 17.5h7')}</i><span><b>放到队尾</b></span></button>
             <button type="button" onClick={() => { setOpen(false); setAdding(true); }}><i>{icon('M4 7h14M4 12h9M4 17h8M18 12v8M14 16h8')}</i><span><b>加入歌单</b></span></button>
+            <MVMenu song={track} close={() => setOpen(false)} />
             {track.album_id && <button type="button" onClick={() => { setOpen(false); navigate({ page: 'library', kind: 'album', id: track.album_id! }); }}><i>{icon('M12 3.5a8.5 8.5 0 1 1 0 17 8.5 8.5 0 0 1 0-17zM12 9.6a2.4 2.4 0 1 1 0 4.8 2.4 2.4 0 0 1 0-4.8z')}</i><span><b>看专辑</b><small>{track.album}</small></span></button>}
             {singers(track.artist).map((a) => <button key={a} type="button" onClick={() => { setOpen(false); navigate({ page: 'library', kind: 'artist', id: a }); }}><i>{icon('M12 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM4.5 20c1-4.4 4-6 7.5-6s6.5 1.6 7.5 6')}</i><span><b>看歌手</b><small>{a}</small></span></button>)}
           </div>

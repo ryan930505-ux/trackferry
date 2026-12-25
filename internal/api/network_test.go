@@ -303,8 +303,8 @@ func TestAwayRemovedIsExplicit(t *testing.T) {
 	}
 }
 
-// #02：从仅旧 public_url / TRACKFERRY_URL 升级后，换新地址、仅客户端可用、或删除后，音箱默认取流地址不应残留旧地址。
-func TestLegacyPublicURLDoesNotLeakAfterChangeOrDelete(t *testing.T) {
+// 调整在外地址不改变部署时指定的取歌地址，也不能把已删除的地址推断回来。
+func TestDeployURLIndependentOfAwayChanges(t *testing.T) {
 	s, tok, _ := setupClientTestServer(t)
 	s.Stream = stream.New("", t.TempDir())
 	s.DeployURL = "https://old.example.com"
@@ -314,21 +314,26 @@ func TestLegacyPublicURLDoesNotLeakAfterChangeOrDelete(t *testing.T) {
 	}
 	h := s.Handler()
 
-	// 1. 换成新的公网地址后，Stream.Base() 必须同步为新地址
+	// 1. 新在外地址能取歌，音箱仍优先用部署地址。
 	awayPut(t, h, tok, `{"url":"https://new.example.com","client_ok":true,"stream_ok":true,"verified":true}`, 200)
-	if s.Stream.Base() != "https://new.example.com" || s.Stream.AwayBase() != "https://new.example.com" {
+	if s.Stream.Base() != s.DeployURL || s.Stream.AwayBase() != s.DeployURL {
 		t.Fatalf("after change: base=%q away=%q", s.Stream.Base(), s.Stream.AwayBase())
 	}
 
-	// 2. 新地址仅 client_ok（stream_ok=false）时，音箱取流地址应为空而非回退到旧地址
+	// 2. 仅客户端可用的地址不占用音箱线路。
 	awayPut(t, h, tok, `{"url":"https://client-only.example.com","client_ok":true,"stream_ok":false,"verified":true}`, 200)
-	if s.Stream.Base() != "" || s.Stream.AwayBase() != "" {
-		t.Fatalf("client-only should not fallback to legacy: base=%q away=%q", s.Stream.Base(), s.Stream.AwayBase())
+	if s.Stream.Base() != s.DeployURL || s.Stream.AwayBase() != s.DeployURL {
+		t.Fatalf("client-only: base=%q away=%q", s.Stream.Base(), s.Stream.AwayBase())
 	}
 
-	// 3. 删除后，即便配置里有 TRACKFERRY_URL（Config.PublicURL），也不应残留旧地址
-	call(h, "DELETE", "/api/network/away", tok, "")
-	if s.Stream.Base() != "" || s.Stream.AwayBase() != "" {
+	// 3. 删除在外地址后，部署地址仅供音箱取歌。
+	if r := call(h, "DELETE", "/api/network/away", tok, ""); r.Code != 200 {
+		t.Fatal(r.Code, r.Body)
+	}
+	if s.LoadNetworkConfig(t.Context()).AwayURL != "" {
+		t.Fatal("删除后又推断出了在外地址")
+	}
+	if s.Stream.Base() != s.DeployURL || s.Stream.AwayBase() != s.DeployURL {
 		t.Fatalf("after delete: base=%q away=%q", s.Stream.Base(), s.Stream.AwayBase())
 	}
 }

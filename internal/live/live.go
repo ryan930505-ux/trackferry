@@ -9,6 +9,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"trackferry/internal/store"
 )
 
 // Flow is one request on its way from a speaker's microphone to its loudspeaker.
@@ -20,6 +22,7 @@ type Flow struct {
 	CommandID  int64          `json:"command_id,omitempty"`
 	Said       string         `json:"said"`
 	By         string         `json:"by,omitempty"`          // the browser that put it on: 客厅 iPad
+	Auto       bool           `json:"auto,omitempty"`        // a list went on by itself; nobody asked for this song
 	UpstreamMS int64          `json:"upstream_ms,omitempty"` // Xiaomi understood the words
 	SeenMS     int64          `json:"seen_ms"`
 	Intent     any            `json:"intent,omitempty"`
@@ -32,6 +35,31 @@ type Flow struct {
 	Done       bool           `json:"done"`
 	Note       string         `json:"note,omitempty"`
 	UpdatedMS  int64          `json:"updated_ms"`
+}
+
+// playback keeps the song actually sent to the speaker, never the request or search results.
+func (f *Flow) playback() *Flow {
+	out := &Flow{
+		ID: f.ID, Kind: f.Kind, DeviceID: f.DeviceID, Device: f.Device, By: f.By, Auto: f.Auto,
+		CommandID: f.CommandID, UpstreamMS: f.UpstreamMS, RouteMS: f.RouteMS,
+		SeenMS: f.SeenMS, UpdatedMS: f.UpdatedMS, Done: f.Done, Audio: f.Audio, Player: f.Player,
+		Layers: map[string]any{},
+	}
+	if run, ok := f.Run.(store.TakeoverRun); ok {
+		run.Source, run.Detail = "", "" // free-form track label and diagnostics
+		run.Steps = slices.Clone(run.Steps)
+		for i := range run.Steps {
+			run.Steps[i].Detail = ""
+		}
+		// The list name can be built from the artist the speaker heard.
+		if run.Song != nil {
+			song := *run.Song
+			song.List = ""
+			run.Song = &song
+		}
+		out.Run = run
+	}
+	return out
 }
 
 // Audio is what the speaker fetched from us.
@@ -71,6 +99,8 @@ type Pulse struct {
 	AtMS     int64  `json:"at_ms"`
 }
 
+// keep is how many flows stay in memory. Songs that came on by themselves are counted apart,
+// so they never push out what somebody asked for.
 const keep = 12
 
 // Hub is safe for concurrent use. A nil Hub does nothing.
@@ -79,7 +109,7 @@ type Hub struct {
 	next   int64
 	flows  []*Flow // oldest first
 	pulses map[string]Pulse
-	subs   map[chan []byte]struct{}
+	subs   map[chan []byte]bool // include request details
 	wakes  map[chan struct{}]struct{}
 
 	// OnDone hears of every flow that ends, on its own goroutine; set it before use.
@@ -88,7 +118,7 @@ type Hub struct {
 
 // New returns an empty Hub.
 func New() *Hub {
-	return &Hub{next: time.Now().UnixMilli(), pulses: map[string]Pulse{}, subs: map[chan []byte]struct{}{}, wakes: map[chan struct{}]struct{}{}}
+	return &Hub{next: time.Now().UnixMilli(), pulses: map[string]Pulse{}, subs: map[chan []byte]bool{}, wakes: map[chan struct{}]struct{}{}}
 }
 
 // Watching reports whether anyone is looking.
@@ -103,11 +133,23 @@ func (h *Hub) Watching() bool {
 
 // Subscribe returns messages ready to send. The channel is closed when the reader is too slow.
 func (h *Hub) Subscribe() (<-chan []byte, func()) {
+	return h.SubscribeWithDetails(true)
+}
+
+// SubscribeWithDetails limits both the initial snapshot and subsequent flows to playback when details is false.
+func (h *Hub) SubscribeWithDetails(details bool) (<-chan []byte, func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	ch := make(chan []byte, 64)
-	ch <- encode("hello", map[string]any{"now_ms": time.Now().UnixMilli(), "flows": h.flows, "pulses": h.pulses})
-	h.subs[ch] = struct{}{}
+	flows := h.flows
+	if !details {
+		flows = slices.Clone(flows)
+		for i, f := range flows {
+			flows[i] = f.playback()
+		}
+	}
+	ch <- encode("hello", map[string]any{"now_ms": time.Now().UnixMilli(), "flows": flows, "pulses": h.pulses})
+	h.subs[ch] = details
 	return ch, func() {
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -136,11 +178,24 @@ func (h *Hub) send(event string, v any) {
 			}
 		}
 	}
-	if len(h.subs) == 0 {
-		return
-	}
-	msg := encode(event, v)
-	for ch := range h.subs {
+	var full, playback []byte
+	for ch, details := range h.subs {
+		var msg []byte
+		if event == "flow" && !details {
+			if playback == nil {
+				f, ok := v.(*Flow)
+				if !ok {
+					continue
+				}
+				playback = encode(event, f.playback())
+			}
+			msg = playback
+		} else {
+			if full == nil {
+				full = encode(event, v)
+			}
+			msg = full
+		}
 		select {
 		case ch <- msg:
 		default:
@@ -188,6 +243,16 @@ func (h *Hub) Pulse(p Pulse) {
 	h.send("pulse", p)
 }
 
+// Forget drops the last look at a speaker that is no longer read.
+func (h *Hub) Forget(deviceID string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.pulses, deviceID)
+}
+
 // Broadcast 向所有已订阅的实时通道客户端广播一条自定义事件（如网络地址变更或扫码验证完成）。
 func (h *Hub) Broadcast(event string, data any) {
 	if h == nil || event == "" {
@@ -211,10 +276,16 @@ func (h *Hub) Begin(f Flow) *Trace {
 		f.SeenMS = f.UpdatedMS
 	}
 	h.flows = append(h.flows, &f)
-	if len(h.flows) > keep {
+	var same []*Flow
+	for _, x := range h.flows {
+		if x.Auto == f.Auto {
+			same = append(same, x)
+		}
+	}
+	if len(same) > keep {
 		// A song that is still on outlives newer requests.
-		i := max(0, slices.IndexFunc(h.flows[:len(h.flows)-1], func(x *Flow) bool { return x.Done }))
-		h.flows = slices.Delete(slices.Clone(h.flows), i, i+1)
+		drop := same[max(0, slices.IndexFunc(same[:len(same)-1], func(x *Flow) bool { return x.Done }))]
+		h.flows = slices.DeleteFunc(slices.Clone(h.flows), func(x *Flow) bool { return x == drop })
 	}
 	h.send("flow", &f)
 	return &Trace{h, &f}

@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -45,7 +47,7 @@ type NetworkConfig struct {
 	AwayHTTPOK   bool         `json:"away_http_ok,omitempty"`
 	Prev         *awayAddress `json:"-"` // 新地址验证通过前继续用的旧地址
 	Removed      []string     `json:"-"`
-	LegacyOnly   bool         `json:"-"` // 尚未迁移为新双地址键，当前来自旧 public_url / TRACKFERRY_URL
+	LegacyOnly   bool         `json:"-"` // 地址由 public_url / TRACKFERRY_URL 临时推断
 }
 
 type awayAddress struct {
@@ -166,7 +168,7 @@ func MaskAwayURL(raw string) string {
 	return u.Scheme + "://" + masked
 }
 
-// LoadNetworkConfig 读取当前双地址配置，并自动兼容升级前的旧 public_url / TRACKFERRY_URL。
+// LoadNetworkConfig 读取双地址配置。两者都为空时，临时从取歌地址推断。
 func (s *Server) LoadNetworkConfig(ctx context.Context) NetworkConfig {
 	var cfg NetworkConfig
 	if s.Store != nil {
@@ -214,25 +216,20 @@ func (s *Server) LoadNetworkConfig(ctx context.Context) NetworkConfig {
 	return cfg
 }
 
-// SyncStreamBases 将最新的在家/在外地址同步到音频流服务。
+// SyncStreamBases 取歌地址占用对应线路，另一条仍可用作备选。
 func (s *Server) SyncStreamBases(ctx context.Context) {
 	if s.Stream == nil {
 		return
 	}
 	cfg := s.LoadNetworkConfig(ctx)
-	home := cfg.HomeURL
-	away := cfg.StreamAwayURL()
-	fallback := ""
-	if home != "" {
-		fallback = home
-	} else if away != "" {
-		fallback = away
-	} else if cfg.LegacyOnly {
-		if legacy := s.publicURL(ctx); legacy != "" && !slices.Contains(cfg.Removed, legacy) {
-			fallback = legacy
-		}
+	home, away := cfg.HomeURL, cfg.StreamAwayURL()
+	base := s.publicURL(ctx)
+	if IsHomeAddress(base) {
+		home = base
+	} else if base != "" {
+		away = base
 	}
-	s.Stream.SetBases(home, away, fallback)
+	s.Stream.SetBases(home, away, base)
 }
 
 // clientNetwork 是登录后下发给手机、电脑和电视的线路信息。
@@ -272,6 +269,8 @@ type networkCheckResult struct {
 	Message      string `json:"message"`
 	Detail       string `json:"detail,omitempty"`
 	MS           int64  `json:"ms"`
+	IPv6Hint     string `json:"ipv6_hint,omitempty"` // only IPv6 reaches it, and the server listens on IPv4 only
+	dialFailed   bool   // nothing answered at all: the connection itself failed (not TLS, not an HTTP error)
 }
 
 func normaliseAwayInput(raw string) (explicitScheme bool, clean string, err error) {
@@ -287,14 +286,14 @@ func normaliseAwayInput(raw string) (explicitScheme bool, clean string, err erro
 	return explicitScheme, clean, err
 }
 
-func (s *Server) probeClientPing(ctx context.Context, base, wantServerID string) (ok, other, reached bool, detail string) {
+func (s *Server) probeClientPing(ctx context.Context, base, wantServerID string) (ok, other, reached bool, detail string, cause error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+clientAPI+"/ping", nil)
 	if err != nil {
-		return false, false, false, err.Error()
+		return false, false, false, err.Error(), nil
 	}
 	res, err := probeClient.Do(req)
 	if err != nil {
-		return false, false, false, err.Error()
+		return false, false, false, err.Error(), err
 	}
 	defer res.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
@@ -304,35 +303,58 @@ func (s *Server) probeClientPing(ctx context.Context, base, wantServerID string)
 		}
 		if json.Unmarshal(body, &payload) == nil && payload.ServerID != "" {
 			if payload.ServerID == wantServerID {
-				return true, false, true, ""
+				return true, false, true, "", nil
 			}
-			return false, true, true, "返回了另一台 TrackFerry 的标识"
+			return false, true, true, "返回了另一台 TrackFerry 的标识", nil
 		}
-		return false, true, true, "返回的不是 TrackFerry 接口"
+		return false, true, true, "返回的不是 TrackFerry 接口", nil
 	}
-	return false, false, true, fmt.Sprintf("HTTP %d", res.StatusCode)
+	return false, false, true, fmt.Sprintf("HTTP %d", res.StatusCode), nil
 }
 
-func (s *Server) probeStreamPath(ctx context.Context, base string) (ok, other, reached bool, detail string) {
+// connectFailed: the address could not be connected to at all (refused, unroutable, timed
+// out), the one failure an IPv4-only listener explains. A TLS or certificate error means
+// something did answer.
+func connectFailed(err error) bool {
+	if err == nil {
+		return false
+	}
+	var cert *tls.CertificateVerificationError
+	var rec tls.RecordHeaderError
+	var unknown x509.UnknownAuthorityError
+	var host x509.HostnameError
+	var invalid x509.CertificateInvalidError
+	if errors.As(err, &cert) || errors.As(err, &rec) || errors.As(err, &unknown) || errors.As(err, &host) || errors.As(err, &invalid) {
+		return false
+	}
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "dial" {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout() || errors.Is(err, context.DeadlineExceeded)
+}
+
+func (s *Server) probeStreamPath(ctx context.Context, base string) (ok, other, reached bool, detail string, cause error) {
 	nonce := newProbe()
 	defer dropProbe(nonce)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/stream/_probe/"+nonce, nil)
 	if err != nil {
-		return false, false, false, err.Error()
+		return false, false, false, err.Error(), nil
 	}
 	res, err := probeClient.Do(req)
 	if err != nil {
-		return false, false, false, err.Error()
+		return false, false, false, err.Error(), err
 	}
 	defer res.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(res.Body, 256))
 	if res.StatusCode == http.StatusOK {
 		if strings.TrimSpace(string(body)) == "trackferry:"+nonce {
-			return true, false, true, ""
+			return true, false, true, "", nil
 		}
-		return false, true, true, "取歌路径返回了别的服务内容"
+		return false, true, true, "取歌路径返回了别的服务内容", nil
 	}
-	return false, false, true, fmt.Sprintf("HTTP %d", res.StatusCode)
+	return false, false, true, fmt.Sprintf("HTTP %d", res.StatusCode), nil
 }
 
 func (s *Server) runDualCheck(ctx context.Context, base, wantServerID string) (networkCheckResult, bool) {
@@ -344,16 +366,17 @@ func (s *Server) runDualCheck(ctx context.Context, base, wantServerID string) (n
 		clientOK, clientOther, clientReached bool
 		streamOK, streamOther, streamReached bool
 		clientDetail, streamDetail           string
+		clientCause, streamCause             error
 		wg                                   sync.WaitGroup
 	)
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		clientOK, clientOther, clientReached, clientDetail = s.probeClientPing(cctx, base, wantServerID)
+		clientOK, clientOther, clientReached, clientDetail, clientCause = s.probeClientPing(cctx, base, wantServerID)
 	}()
 	go func() {
 		defer wg.Done()
-		streamOK, streamOther, streamReached, streamDetail = s.probeStreamPath(cctx, base)
+		streamOK, streamOther, streamReached, streamDetail, streamCause = s.probeStreamPath(cctx, base)
 	}()
 	wg.Wait()
 
@@ -365,6 +388,7 @@ func (s *Server) runDualCheck(ctx context.Context, base, wantServerID string) (n
 		MS:           time.Since(start).Milliseconds(),
 	}
 	reached := clientReached || streamReached
+	res.dialFailed = !reached && connectFailed(clientCause) && connectFailed(streamCause)
 	switch {
 	case clientOK && streamOK:
 		res.Status = "both_ok"
@@ -425,6 +449,10 @@ func (s *Server) networkCheck(w http.ResponseWriter, r *http.Request) {
 		if reachedHTTP || resHTTP.ClientOK || resHTTP.StreamOK || resHTTP.OtherService {
 			res = resHTTP
 		}
+	}
+	// 只在根本连不上时才怪 IPv6：证书错、404、别的服务都说明有东西应答了，提示会误导人。
+	if res.dialFailed {
+		res.IPv6Hint = s.ipv6Hint(r.Context(), res.URL)
 	}
 	writeJSON(w, http.StatusOK, res)
 }
@@ -851,32 +879,47 @@ func (s *Server) networkState(w http.ResponseWriter, r *http.Request) {
 		"using_away":     curRoute == "away" && cfg.AwayURL != "",
 		"prefill_away":   s.prefillAwayCandidate(r, cfg),
 	}
+	if p := splitURLParts(cfg.HomeURL); p != nil {
+		resp["home_url_parts"] = p
+	}
 	if cfg.Prev != nil && !cfg.AwayVerified {
 		resp["away_in_use"] = cfg.Prev.URL
 	}
 	if suggestHome != "" {
 		resp["suggest_home_url"] = suggestHome
+		if p := splitURLParts(suggestHome); p != nil {
+			resp["suggest_home_url_parts"] = p
+		}
 	}
 	if ipChangedURL != "" {
 		resp["ip_changed_url"] = ipChangedURL
+		if p := splitURLParts(ipChangedURL); p != nil {
+			resp["ip_changed_url_parts"] = p
+		}
 	}
 	if canEdit {
 		resp["devices"] = s.networkDeviceStatuses(ctx, cfg)
+		// 已经验证能用（比如走了带 https 的反向代理、它用 IPv4 回源）就不提示。
+		if works := cfg.AwayClientOK || cfg.AwayStreamOK || cfg.AwayVerified; !works {
+			if hint := s.ipv6Hint(ctx, cfg.AwayURL); hint != "" {
+				resp["ipv6_hint"] = hint
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
-// prefillAwayCandidate 按 4.1 规则猜测可预填的在外地址：当前正用公网地址打开的填当前地址，原取歌地址是公网地址的填那个。
+// prefillAwayCandidate 按 4.1 规则猜测可预填的在外地址：当前正用公网地址打开的填当前地址，原取歌地址是公网地址的填那个；跳过临时中继域名。
 func (s *Server) prefillAwayCandidate(r *http.Request, cfg NetworkConfig) string {
 	if cfg.AwayURL != "" {
 		return cfg.AwayURL
 	}
-	if origin := requestOriginURL(r); origin != "" && !IsHomeAddress(origin) {
+	if origin := requestOriginURL(r); origin != "" && !IsHomeAddress(origin) && !IsRelayAddress(origin) {
 		if clean, err := normalisePublicURL(origin); err == nil {
 			return clean
 		}
 	}
-	if legacy := s.publicURL(r.Context()); legacy != "" && !IsHomeAddress(legacy) {
+	if legacy := s.publicURL(r.Context()); legacy != "" && !IsHomeAddress(legacy) && !IsRelayAddress(legacy) {
 		return legacy
 	}
 	return ""
@@ -889,19 +932,6 @@ func flag(b bool) string {
 	return ""
 }
 
-// keepLegacyAway 把只存在旧取歌地址里的公网地址写成正式的在外地址。
-func keepLegacyAway(cur NetworkConfig) map[string]string {
-	if !cur.LegacyOnly || cur.AwayURL == "" {
-		return map[string]string{}
-	}
-	return map[string]string{
-		SettingAwayURL:      cur.AwayURL,
-		SettingAwayClientOK: flag(cur.AwayClientOK),
-		SettingAwayStreamOK: flag(cur.AwayStreamOK),
-		SettingAwayVerified: flag(cur.AwayVerified),
-	}
-}
-
 func (s *Server) networkSaveHome(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var req struct {
@@ -912,13 +942,7 @@ func (s *Server) networkSaveHome(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Empty {
-		cur := s.LoadNetworkConfig(ctx)
-		updates := keepLegacyAway(cur)
-		updates[SettingHomeURL] = ""
-		if legacy, _ := s.Store.Setting(ctx, SettingPublicURL); IsHomeAddress(legacy) {
-			updates[SettingPublicURL] = cur.StreamAwayURL()
-		}
-		if err := s.Store.SetSettings(ctx, updates); err != nil {
+		if err := s.Store.SetSetting(ctx, SettingHomeURL, ""); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal", err.Error())
 			return
 		}
@@ -932,9 +956,11 @@ func (s *Server) networkSaveHome(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_url", err.Error())
 		return
 	}
-	// public_url 一并改成在家地址，其中原来的公网地址先存成在外地址，外地音箱还要用。
-	updates := keepLegacyAway(s.LoadNetworkConfig(ctx))
-	updates[SettingHomeURL], updates[SettingPublicURL] = clean, clean
+	updates := map[string]string{SettingHomeURL: clean}
+	// NAS 换 IP 时，取歌地址原本和在家地址（含推断值）相同才一起更新，保留单独填写的地址。
+	if public := s.publicURL(ctx); public != "" && public == s.LoadNetworkConfig(ctx).HomeURL {
+		updates[SettingPublicURL] = clean
+	}
 	if err := s.Store.SetSettings(ctx, updates); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
@@ -996,7 +1022,7 @@ func (s *Server) networkSaveAway(w http.ResponseWriter, r *http.Request) {
 	cur := s.LoadNetworkConfig(ctx)
 	// 换成还没验证的地址时，各设备先继续用原来那个，免得填错后全部掉线。
 	var prev awayAddress
-	if a := cur.inUse(); !verified && a.URL != clean {
+	if a := cur.inUse(); !verified && !cur.LegacyOnly && a.URL != clean {
 		if cur.AwayVerified || cur.Prev != nil {
 			prev = a
 		}
@@ -1019,8 +1045,8 @@ func (s *Server) networkSaveAway(w http.ResponseWriter, r *http.Request) {
 		settingAwayPrevOK:   strings.Join(prevOK, ","),
 		settingAwayRemoved:  strings.Join(removed, ","),
 	}
-	// 如果之前只有旧公网地址在 public_url，避免被兼容逻辑重复读取
-	if cur.HomeURL != "" {
+	// 保存后不再推断地址，保留当前推断出的在家地址，让新登录的客户端仍能拿到它。
+	if cur.LegacyOnly && cur.HomeURL != "" {
 		updates[SettingHomeURL] = cur.HomeURL
 	}
 	if err := s.Store.SetSettings(ctx, updates); err != nil {
@@ -1054,10 +1080,6 @@ func (s *Server) networkDeleteAway(w http.ResponseWriter, r *http.Request) {
 		SettingAwayStreamOK: "",
 		SettingAwayVerified: "",
 		SettingAwayHTTPOK:   "",
-	}
-	// 如果旧 public_url 存的就是这个在外地址，一并清空，免得回退兼容逻辑又把它读回来。
-	if legacy, _ := s.Store.Setting(ctx, SettingPublicURL); strings.TrimRight(strings.TrimSpace(legacy), "/") == cur.AwayURL && cur.AwayURL != "" {
-		updates[SettingPublicURL] = cur.HomeURL
 	}
 	if err := s.Store.SetSettings(ctx, updates); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())

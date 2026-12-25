@@ -78,8 +78,13 @@ internal static class ClientPolicy
     internal static string? Quality(bool weak, string? requested, string? manual, string route, string lan, string wan) =>
         Call(new { op = "quality", weak, requested, manual, route, lan, wan })?.GetString();
 
-    internal static string SourceName(string source, string? origin, string? label) =>
-        Call(new { op = "source", source, origin, label })?.GetString() ?? source;
+    internal static string SourceName(string source, string? origin, string? label)
+    {
+        // 外部网址，或平台还不清楚的在线歌：不能落到曲库
+        if (source.Trim().ToLowerInvariant() is "link" or "online" && (string.IsNullOrEmpty(origin) || !IsOrigin(origin)))
+            return source.Trim().Equals("link", StringComparison.OrdinalIgnoreCase) ? "外部音频" : "在线音源";
+        return Call(new { op = "source", source, origin, label })?.GetString() ?? source;
+    }
 
     internal static bool IsOrigin(string origin) =>
         Call(new { op = "origin", origin })?.GetBoolean() == true;

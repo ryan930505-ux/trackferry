@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/skip2/go-qrcode"
@@ -104,6 +105,8 @@ type Manager struct {
 	triedErr error
 	miot     *Session  // a Mi Home token; with syncMu
 	renewed  time.Time // last renewal that worked; with syncMu
+
+	homeRests atomic.Int64 // Mi Home speech is not tried before this moment, UnixNano
 }
 
 // ErrUnlinked means the account was unlinked while the login that was linking it still ran.
@@ -192,6 +195,7 @@ func (m *Manager) Unlink() error {
 	defer m.mu.Unlock()
 	m.gen++ // a login still finishing must not write the account back
 	m.sess, m.relink, m.lastSync, m.miot = nil, false, nil, nil
+	m.homeRests.Store(0)
 	if err := os.Remove(m.path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}

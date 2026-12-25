@@ -1,23 +1,25 @@
 package com.trackferry.tv
 
-import android.graphics.Bitmap
+import android.view.KeyEvent as AndroidKeyEvent
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LongState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -26,108 +28,493 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Surface
-import kotlin.math.PI
-import kotlin.math.exp
-import kotlin.math.sin
+import androidx.tv.material3.Text
 
-internal val StageGlass = Brush.linearGradient(listOf(Color(0xFFBDEDF4), Color(0x66A2C1CA), Color(0xFFE8A994)))
+internal enum class TvGlyph {
+    Back, Play, Pause, Previous, Next, Shuffle, Repeat, RepeatOne, Order, Volume,
+    Queue, Favorite, Home, Discover, Search, Profile, Add, Lyrics, Lock, Settings,
+    About, Close, Talk, Speaker, Screen, Download,
+    Folder, FolderTree, Chart, Library, Globe, Filter, Sort, SaveList, ChevronLeft, ChevronRight, ChevronUp, More, Film, Back10, Ahead10, Swap,
+}
 
-internal enum class TvGlyph { Back, Play, Pause, Previous, Next, Shuffle, Repeat, RepeatOne, Volume, Queue, Favorite, Home, Discover, Search, Profile, Add, Lyrics, Lock, Settings, About, Close, Talk, Speaker, Screen, Download }
-
+/** 只有图标的按钮。[main] 是播放键：和网页一样没有底，靠图标大一圈；记号同 [lightMark]。 */
 @Composable
-internal fun GlyphButton(label: String, glyph: TvGlyph, modifier: Modifier = Modifier, size: Dp = 38.dp,
-                         glass: Boolean = false, selected: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun GlyphButton(label: String, glyph: TvGlyph, modifier: Modifier = Modifier, size: Dp = 38.dp, main: Boolean = false,
+                         selected: Boolean = false, enabled: Boolean = true, icon: Dp = if (main) size * .62f else if (size >= 44.dp) 23.dp else 18.dp, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
-    Surface(onClick = onClick, enabled = enabled, modifier = modifier.tapToClick(enabled = enabled, onClick = onClick).size(size).onFocusChanged { focused = it.isFocused }
-        .semantics { contentDescription = label }.then(if (focused || glass) Modifier.border(if (focused) 1.8.dp else 1.dp, StageGlass, CircleShape) else Modifier),
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier
+            .tapToClick(enabled = enabled, onClick = onClick)
+            .requiredSize(size)
+            .onFocusChanged { focused = it.isFocused }
+            .semantics { contentDescription = label }
+            .lightMark(focused, enabled = enabled, inset = size * .2f),
         shape = ClickableSurfaceDefaults.shape(CircleShape),
-        colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color.White.copy(alpha = .16f)),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f, pressedScale = 1f)) {
-        Box(Modifier.fillMaxSize().clip(CircleShape).then(if (glass) Modifier.background(Brush.verticalGradient(listOf(Color(0x664996A1), Color(0x58252F39), Color(0x88E6AC98)))) else Modifier), contentAlignment = Alignment.Center) {
-            StageIcon(glyph, Modifier.size(if (glass) 24.dp else 20.dp), if (!enabled) Ink.copy(alpha = .28f) else if (selected) Accent else Ink)
+        colors = clearSurfaceColors(),
+        border = clearSurfaceBorder(),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f, pressedScale = .95f),
+    ) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            val tint = when {
+                !enabled -> Ink.copy(alpha = if (focused) .5f else .26f)
+                selected -> Accent
+                focused || main -> Ink
+                else -> Ink.copy(alpha = .72f)
+            }
+            StageIcon(glyph, Modifier.size(icon), tint)
         }
     }
 }
 
+/**
+ * 统一 24×24 光学网格的 SVG 级精致矢量图标（全圆头、全圆拐角，视觉对齐 Lucide / SF Symbols）。
+ */
 @Composable
 internal fun StageIcon(glyph: TvGlyph, modifier: Modifier = Modifier, color: Color = Ink) {
     Canvas(modifier) {
         val u = size.minDimension / 24f
-        fun path(vararg points: Float, close: Boolean = false, filled: Boolean = false) {
+        val stroke = Stroke(width = 1.75f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val thinStroke = Stroke(width = 1.55f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+
+        fun path(vararg points: Float, close: Boolean = false, filled: Boolean = false, s: Stroke = stroke) {
             val p = Path().apply {
                 moveTo(points[0] * u, points[1] * u)
                 for (i in 2 until points.size step 2) lineTo(points[i] * u, points[i + 1] * u)
                 if (close) close()
             }
-            if (filled) drawPath(p, color) else drawPath(p, color, style = Stroke(1.7f * u, cap = StrokeCap.Round))
+            if (filled) drawPath(p, color) else drawPath(p, color, style = s)
         }
-        fun line(x1: Float, y1: Float, x2: Float, y2: Float) = path(x1, y1, x2, y2)
-        fun circle(x: Float, y: Float, r: Float, fill: Boolean = false) {
+        fun line(x1: Float, y1: Float, x2: Float, y2: Float, s: Stroke = stroke) =
+            drawLine(color, Offset(x1 * u, y1 * u), Offset(x2 * u, y2 * u), strokeWidth = s.width, cap = StrokeCap.Round)
+        fun circle(x: Float, y: Float, r: Float, fill: Boolean = false, s: Stroke = thinStroke) {
             if (fill) drawCircle(color, r * u, Offset(x * u, y * u))
-            else drawCircle(color, r * u, Offset(x * u, y * u), style = Stroke(1.55f * u))
+            else drawCircle(color, r * u, Offset(x * u, y * u), style = s)
         }
+        fun roundRect(x: Float, y: Float, w: Float, h: Float, r: Float, fill: Boolean = false, s: Stroke = stroke) {
+            if (fill) drawRoundRect(color, Offset(x * u, y * u), Size(w * u, h * u), CornerRadius(r * u))
+            else drawRoundRect(color, Offset(x * u, y * u), Size(w * u, h * u), CornerRadius(r * u), style = s)
+        }
+
         when (glyph) {
-            TvGlyph.Play -> path(7f, 3.5f, 20f, 12f, 7f, 20.5f, close = true, filled = true)
-            TvGlyph.Pause -> for (x in listOf(6f, 13.5f)) drawRoundRect(color, Offset(x * u, 4f * u), Size(4.5f * u, 16f * u), CornerRadius(1.2f * u))
-            TvGlyph.Previous -> { line(5f, 5f, 5f, 19f); path(19f, 4f, 7f, 12f, 19f, 20f, close = true, filled = true) }
-            TvGlyph.Next -> { line(19f, 5f, 19f, 19f); path(5f, 4f, 17f, 12f, 5f, 20f, close = true, filled = true) }
-            TvGlyph.Back -> path(15f, 5f, 8f, 12f, 15f, 19f)
-            TvGlyph.Shuffle -> { path(3f, 6f, 7f, 6f, 16f, 18f, 21f, 18f); path(3f, 18f, 7f, 18f, 10f, 14f); path(13f, 10f, 16f, 6f, 21f, 6f); path(18f, 3f, 21f, 6f, 18f, 9f); path(18f, 15f, 21f, 18f, 18f, 21f) }
-            TvGlyph.Repeat, TvGlyph.RepeatOne -> {
-                path(4f, 10f, 4f, 6f, 20f, 6f); path(17f, 3f, 20f, 6f, 17f, 9f)
-                path(20f, 14f, 20f, 18f, 4f, 18f); path(7f, 15f, 4f, 18f, 7f, 21f)
-                if (glyph == TvGlyph.RepeatOne) path(10.5f, 11f, 12f, 10f, 12f, 14f)
+            TvGlyph.Play -> drawPath(Path().apply {
+                moveTo(8.1f * u, 6.72f * u)
+                cubicTo(8.1f * u, 5.46f * u, 9.48f * u, 4.68f * u, 10.56f * u, 5.34f * u)
+                lineTo(19.22f * u, 10.62f * u)
+                cubicTo(20.26f * u, 11.25f * u, 20.26f * u, 12.75f * u, 19.22f * u, 13.38f * u)
+                lineTo(10.56f * u, 18.66f * u)
+                cubicTo(9.48f * u, 19.32f * u, 8.1f * u, 18.54f * u, 8.1f * u, 17.28f * u)
+                close()
+            }, color)
+
+            TvGlyph.Pause -> {
+                roundRect(6.2f, 4.8f, 4.1f, 14.4f, 1.4f, fill = true)
+                roundRect(13.7f, 4.8f, 4.1f, 14.4f, 1.4f, fill = true)
             }
-            TvGlyph.Volume -> { path(3f, 9f, 6f, 9f, 11f, 5f, 11f, 19f, 6f, 15f, 3f, 15f, close=true); path(15f, 8f, 17f, 12f, 15f, 16f); path(18f, 5f, 21f, 12f, 18f, 19f) }
-            TvGlyph.Queue -> { line(3f, 5f, 20f, 5f); line(3f, 11f, 13f, 11f); line(3f, 17f, 10f, 17f); path(16f, 18f, 16f, 10f, 21f, 12f); circle(14f, 18f, 2f, true) }
+
+            TvGlyph.Previous -> {
+                roundRect(5.2f, 6.2f, 2.1f, 11.6f, 1.05f, fill = true)
+                drawPath(Path().apply {
+                    moveTo(18.6f * u, 7.65f * u)
+                    cubicTo(18.6f * u, 6.52f * u, 17.36f * u, 5.84f * u, 16.40f * u, 6.44f * u)
+                    lineTo(9.78f * u, 10.79f * u)
+                    cubicTo(8.92f * u, 11.35f * u, 8.92f * u, 12.65f * u, 9.78f * u, 13.21f * u)
+                    lineTo(16.40f * u, 17.56f * u)
+                    cubicTo(17.36f * u, 18.16f * u, 18.6f * u, 17.48f * u, 18.6f * u, 16.35f * u)
+                    close()
+                }, color)
+            }
+
+            TvGlyph.Next -> {
+                drawPath(Path().apply {
+                    moveTo(5.4f * u, 7.65f * u)
+                    cubicTo(5.4f * u, 6.52f * u, 6.64f * u, 5.84f * u, 7.60f * u, 6.44f * u)
+                    lineTo(14.22f * u, 10.79f * u)
+                    cubicTo(15.08f * u, 11.35f * u, 15.08f * u, 12.65f * u, 14.22f * u, 13.21f * u)
+                    lineTo(7.60f * u, 17.56f * u)
+                    cubicTo(6.64f * u, 18.16f * u, 5.4f * u, 17.48f * u, 5.4f * u, 16.35f * u)
+                    close()
+                }, color)
+                roundRect(16.7f, 6.2f, 2.1f, 11.6f, 1.05f, fill = true)
+            }
+
+            TvGlyph.Back, TvGlyph.ChevronLeft -> path(15f, 5.5f, 8.5f, 12f, 15f, 18.5f)
+            TvGlyph.ChevronRight -> path(9f, 5.5f, 15.5f, 12f, 9f, 18.5f)
+            TvGlyph.ChevronUp -> path(5.5f, 15f, 12f, 8.5f, 18.5f, 15f)
+
+            TvGlyph.Shuffle -> {
+                drawPath(Path().apply {
+                    moveTo(3.5f * u, 7f * u)
+                    lineTo(7.2f * u, 7f * u)
+                    cubicTo(10.5f * u, 7f * u, 13.2f * u, 17f * u, 16.8f * u, 17f * u)
+                    lineTo(20.5f * u, 17f * u)
+                }, color, style = stroke)
+                drawPath(Path().apply {
+                    moveTo(3.5f * u, 17f * u)
+                    lineTo(7.2f * u, 17f * u)
+                    cubicTo(10.5f * u, 17f * u, 13.2f * u, 7f * u, 16.8f * u, 7f * u)
+                    lineTo(20.5f * u, 7f * u)
+                }, color, style = stroke)
+                path(18f, 4.5f, 20.8f, 7f, 18f, 9.5f)
+                path(18f, 14.5f, 20.8f, 17f, 18f, 19.5f)
+            }
+
+            TvGlyph.Repeat, TvGlyph.RepeatOne -> {
+                drawPath(Path().apply {
+                    moveTo(4f * u, 10.5f * u)
+                    lineTo(4f * u, 8.5f * u)
+                    quadraticTo(4f * u, 6f * u, 6.5f * u, 6f * u)
+                    lineTo(19.5f * u, 6f * u)
+                }, color, style = stroke)
+                path(17f, 3.5f, 19.8f, 6f, 17f, 8.5f)
+                drawPath(Path().apply {
+                    moveTo(20f * u, 13.5f * u)
+                    lineTo(20f * u, 15.5f * u)
+                    quadraticTo(20f * u, 18f * u, 17.5f * u, 18f * u)
+                    lineTo(4.5f * u, 18f * u)
+                }, color, style = stroke)
+                path(7f, 15.5f, 4.2f, 18f, 7f, 20.5f)
+                if (glyph == TvGlyph.RepeatOne) {
+                    path(11f, 10.4f, 12.2f, 9.4f, 12.2f, 14.6f, s = thinStroke)
+                    line(11f, 14.6f, 13.4f, 14.6f, s = thinStroke)
+                }
+            }
+
+            TvGlyph.Order -> {
+                line(3.5f, 7f, 14.5f, 7f)
+                line(3.5f, 12f, 20f, 12f)
+                path(17f, 9f, 20.2f, 12f, 17f, 15f)
+                line(3.5f, 17f, 14.5f, 17f)
+            }
+
+            TvGlyph.Volume -> {
+                path(3.5f, 9.5f, 7.2f, 9.5f, 11.8f, 5.5f, 11.8f, 18.5f, 7.2f, 14.5f, 3.5f, 14.5f, close = true)
+                drawPath(Path().apply {
+                    moveTo(15.4f * u, 8.8f * u)
+                    quadraticTo(17.5f * u, 12f * u, 15.4f * u, 15.2f * u)
+                }, color, style = stroke)
+                drawPath(Path().apply {
+                    moveTo(18.5f * u, 6.2f * u)
+                    quadraticTo(21.5f * u, 12f * u, 18.5f * u, 17.8f * u)
+                }, color, style = stroke)
+            }
+
+            TvGlyph.Queue -> {
+                line(3.5f, 6f, 19.5f, 6f)
+                line(3.5f, 11.5f, 13f, 11.5f)
+                line(3.5f, 17f, 10.5f, 17f)
+                path(16.5f, 17.5f, 16.5f, 10.5f, 20.8f, 12f)
+                circle(14.7f, 17.8f, 2f, fill = true)
+            }
+
             TvGlyph.Favorite -> drawPath(Path().apply {
-                moveTo(12f*u,20f*u); cubicTo(8f*u,16f*u,2f*u,12f*u,2.5f*u,8f*u); cubicTo(3f*u,3f*u,9f*u,2f*u,12f*u,7f*u)
-                cubicTo(15f*u,2f*u,21f*u,3f*u,21.5f*u,8f*u); cubicTo(22f*u,12f*u,16f*u,16f*u,12f*u,20f*u)
-            }, color, style = Stroke(1.8f * u))
-            TvGlyph.Home -> { path(3f, 11f, 12f, 3f, 21f, 11f); path(6f, 9f, 6f, 20f, 18f, 20f, 18f, 9f); line(12f, 20f, 12f, 14f) }
-            TvGlyph.Discover -> { circle(12f, 12f, 9f); path(8f, 16f, 10f, 10f, 16f, 8f, 14f, 14f, close=true) }
-            TvGlyph.Search -> { circle(10f, 10f, 6.5f); line(15f, 15f, 21f, 21f) }
-            TvGlyph.Profile -> { circle(12f, 7f, 4f); path(4f, 21f, 5f, 17f, 8f, 14f, 16f, 14f, 19f, 17f, 20f, 21f) }
-            TvGlyph.Add -> { line(4f, 6f, 20f, 6f); line(4f, 12f, 11f, 12f); line(4f, 18f, 10f, 18f); line(17f, 11f, 17f, 21f); line(12f, 16f, 22f, 16f) }
-            TvGlyph.Lyrics -> { line(4f, 5f, 18f, 5f); line(4f, 10f, 21f, 10f); line(4f, 15f, 15f, 15f); line(4f, 20f, 18f, 20f) }
-            TvGlyph.Lock -> { path(7f, 10f, 7f, 7f, 9f, 4f, 15f, 4f, 17f, 7f, 17f, 10f); path(5f, 10f, 19f, 10f, 19f, 21f, 5f, 21f, close = true); line(12f, 14f, 12f, 17f) }
-            TvGlyph.Settings -> { line(3f, 6f, 21f, 6f); line(3f, 12f, 21f, 12f); line(3f, 18f, 21f, 18f); circle(9f, 6f, 2f, true); circle(15f, 12f, 2f, true); circle(9f, 18f, 2f, true) }
-            TvGlyph.About -> { circle(12f, 12f, 9f); circle(12f, 8f, 1f, true); line(12f, 12f, 12f, 17f) }
-            TvGlyph.Close -> { line(6f, 6f, 18f, 18f); line(6f, 18f, 18f, 6f) }
-            TvGlyph.Speaker -> { path(6f, 3f, 18f, 3f, 18f, 21f, 6f, 21f, close = true); circle(12f, 14.5f, 3.3f); circle(12f, 7.3f, 1.1f, true) }
-            TvGlyph.Screen -> { path(3f, 4.5f, 21f, 4.5f, 21f, 16f, 3f, 16f, close = true); line(12f, 16f, 12f, 20f); line(8f, 20f, 16f, 20f) }
-            TvGlyph.Download -> { line(12f, 3f, 12f, 15f); path(7f, 10f, 12f, 15f, 17f, 10f); line(4f, 20f, 20f, 20f) }
-            TvGlyph.Talk -> { path(4f, 5f, 20f, 5f, 20f, 16f, 12f, 16f, 7.5f, 20f, 7.5f, 16f, 4f, 16f, close = true); line(8f, 10.5f, 16f, 10.5f) }
+                moveTo(12f * u, 20f * u)
+                cubicTo(7.8f * u, 16.4f * u, 3f * u, 12.6f * u, 3f * u, 8.4f * u)
+                cubicTo(3f * u, 5.4f * u, 5.3f * u, 3.6f * u, 7.9f * u, 3.6f * u)
+                cubicTo(9.6f * u, 3.6f * u, 11.1f * u, 4.5f * u, 12f * u, 5.9f * u)
+                cubicTo(12.9f * u, 4.5f * u, 14.4f * u, 3.6f * u, 16.1f * u, 3.6f * u)
+                cubicTo(18.7f * u, 3.6f * u, 21f * u, 5.4f * u, 21f * u, 8.4f * u)
+                cubicTo(21f * u, 12.6f * u, 16.2f * u, 16.4f * u, 12f * u, 20f * u)
+                close()
+            }, color, style = stroke)
+
+            TvGlyph.Home -> {
+                path(3.5f, 10.8f, 12f, 3.8f, 20.5f, 10.8f)
+                drawPath(Path().apply {
+                    moveTo(5.8f * u, 9.8f * u)
+                    lineTo(5.8f * u, 18.2f * u)
+                    quadraticTo(5.8f * u, 20f * u, 7.6f * u, 20f * u)
+                    lineTo(16.4f * u, 20f * u)
+                    quadraticTo(18.2f * u, 20f * u, 18.2f * u, 18.2f * u)
+                    lineTo(18.2f * u, 9.8f * u)
+                }, color, style = stroke)
+                line(10f, 20f, 10f, 14.5f)
+                line(14f, 20f, 14f, 14.5f)
+                line(10f, 14.5f, 14f, 14.5f)
+            }
+
+            TvGlyph.Folder -> drawPath(Path().apply {
+                moveTo(3.2f * u, 7.2f * u)
+                quadraticTo(3.2f * u, 5.2f * u, 5.2f * u, 5.2f * u)
+                lineTo(9.4f * u, 5.2f * u)
+                lineTo(11.4f * u, 7.5f * u)
+                lineTo(18.8f * u, 7.5f * u)
+                quadraticTo(20.8f * u, 7.5f * u, 20.8f * u, 9.5f * u)
+                lineTo(20.8f * u, 17.2f * u)
+                quadraticTo(20.8f * u, 19.2f * u, 18.8f * u, 19.2f * u)
+                lineTo(5.2f * u, 19.2f * u)
+                quadraticTo(3.2f * u, 19.2f * u, 3.2f * u, 17.2f * u)
+                close()
+            }, color, style = stroke)
+
+            TvGlyph.FolderTree -> {
+                drawPath(Path().apply {
+                    moveTo(3f * u, 8.2f * u)
+                    quadraticTo(3f * u, 6.8f * u, 4.4f * u, 6.8f * u)
+                    lineTo(8.4f * u, 6.8f * u)
+                    lineTo(10.1f * u, 8.8f * u)
+                    lineTo(17.6f * u, 8.8f * u)
+                    quadraticTo(19f * u, 8.8f * u, 19f * u, 10.2f * u)
+                    lineTo(19f * u, 17.8f * u)
+                    quadraticTo(19f * u, 19.2f * u, 17.6f * u, 19.2f * u)
+                    lineTo(4.4f * u, 19.2f * u)
+                    quadraticTo(3f * u, 19.2f * u, 3f * u, 17.8f * u)
+                    close()
+                }, color, style = stroke)
+                drawPath(Path().apply {
+                    moveTo(6.5f * u, 4.4f * u)
+                    lineTo(11f * u, 4.4f * u)
+                    lineTo(12.6f * u, 6.2f * u)
+                    lineTo(19.8f * u, 6.2f * u)
+                    quadraticTo(21.2f * u, 6.2f * u, 21.2f * u, 7.6f * u)
+                    lineTo(21.2f * u, 15.6f * u)
+                }, color.copy(alpha = color.alpha * 0.72f), style = thinStroke)
+            }
+
+            TvGlyph.Chart -> {
+                roundRect(4f, 12.2f, 3.6f, 7.6f, 1.3f, fill = false)
+                roundRect(10.2f, 5.2f, 3.6f, 14.6f, 1.3f, fill = false)
+                roundRect(16.4f, 9.2f, 3.6f, 10.6f, 1.3f, fill = false)
+            }
+
+            TvGlyph.Library -> {
+                circle(12f, 12f, 8.6f, s = stroke)
+                circle(12f, 12f, 2.7f, s = thinStroke)
+                drawPath(Path().apply {
+                    moveTo(7.2f * u, 12f * u)
+                    quadraticTo(7.4f * u, 8.6f * u, 10.2f * u, 7.5f * u)
+                }, color, style = thinStroke)
+            }
+
+            TvGlyph.Globe -> {
+                circle(12f, 12f, 8.6f, s = stroke)
+                line(3.6f, 12f, 20.4f, 12f, s = thinStroke)
+                drawPath(Path().apply {
+                    moveTo(12f * u, 3.4f * u)
+                    cubicTo(8.2f * u, 7.5f * u, 8.2f * u, 16.5f * u, 12f * u, 20.6f * u)
+                    cubicTo(15.8f * u, 16.5f * u, 15.8f * u, 7.5f * u, 12f * u, 3.4f * u)
+                }, color, style = thinStroke)
+            }
+
+            TvGlyph.Filter -> {
+                line(4f, 6.8f, 20f, 6.8f)
+                line(6.8f, 12f, 17.2f, 12f)
+                line(10f, 17.2f, 14f, 17.2f)
+            }
+
+            TvGlyph.Sort -> {
+                line(8f, 5.5f, 8f, 18.5f)
+                path(5f, 8.5f, 8f, 5.2f, 11f, 8.5f)
+                line(16f, 5.5f, 16f, 18.5f)
+                path(13f, 15.5f, 16f, 18.8f, 19f, 15.5f)
+            }
+
+            TvGlyph.SaveList, TvGlyph.Add -> {
+                line(4f, 6.5f, 19f, 6.5f)
+                line(4f, 12f, 12f, 12f)
+                line(4f, 17.5f, 10.5f, 17.5f)
+                line(17f, 11.5f, 17f, 20.5f)
+                line(12.5f, 16f, 21.5f, 16f)
+            }
+
+            TvGlyph.Discover -> {
+                circle(12f, 12f, 8.8f, s = stroke)
+                path(8.5f, 15.5f, 10.2f, 10.2f, 15.5f, 8.5f, 13.8f, 13.8f, close = true, s = thinStroke)
+            }
+
+            TvGlyph.Search -> {
+                circle(10.5f, 10.5f, 6.5f, s = stroke)
+                line(15.3f, 15.3f, 20.5f, 20.5f)
+            }
+
+            TvGlyph.Profile -> {
+                circle(12f, 7.5f, 3.8f, s = stroke)
+                drawPath(Path().apply {
+                    moveTo(4.5f * u, 20.2f * u)
+                    cubicTo(5.2f * u, 15.8f * u, 8.2f * u, 14f * u, 12f * u, 14f * u)
+                    cubicTo(15.8f * u, 14f * u, 18.8f * u, 15.8f * u, 19.5f * u, 20.2f * u)
+                }, color, style = stroke)
+            }
+
+            TvGlyph.Lyrics -> {
+                line(4.5f, 6f, 16.5f, 6f)
+                line(4.5f, 10.5f, 19.5f, 10.5f)
+                line(4.5f, 15f, 13.5f, 15f)
+                line(4.5f, 19.2f, 16.5f, 19.2f)
+            }
+
+            TvGlyph.Lock -> {
+                drawPath(Path().apply {
+                    moveTo(7.5f * u, 10.5f * u)
+                    lineTo(7.5f * u, 7.8f * u)
+                    cubicTo(7.5f * u, 5f * u, 9.5f * u, 3.8f * u, 12f * u, 3.8f * u)
+                    cubicTo(14.5f * u, 3.8f * u, 16.5f * u, 5f * u, 16.5f * u, 7.8f * u)
+                    lineTo(16.5f * u, 10.5f * u)
+                }, color, style = stroke)
+                roundRect(5f, 10.5f, 14f, 9.8f, 2.5f)
+                line(12f, 14.2f, 12f, 16.8f)
+            }
+
+            TvGlyph.Settings -> {
+                line(3.5f, 6.5f, 20.5f, 6.5f)
+                line(3.5f, 12f, 20.5f, 12f)
+                line(3.5f, 17.5f, 20.5f, 17.5f)
+                circle(9f, 6.5f, 2.1f, fill = true)
+                circle(15.2f, 12f, 2.1f, fill = true)
+                circle(9.5f, 17.5f, 2.1f, fill = true)
+            }
+
+            TvGlyph.About -> {
+                circle(12f, 12f, 8.8f, s = stroke)
+                circle(12f, 8.2f, 1.1f, fill = true)
+                line(12f, 11.6f, 12f, 16.6f)
+            }
+
+            TvGlyph.Close -> {
+                line(6.2f, 6.2f, 17.8f, 17.8f)
+                line(17.8f, 6.2f, 6.2f, 17.8f)
+            }
+
+            TvGlyph.Speaker -> {
+                roundRect(5.5f, 3.2f, 13f, 17.6f, 2.8f)
+                circle(12f, 14.3f, 3.2f, s = thinStroke)
+                circle(12f, 7.4f, 1.2f, fill = true)
+            }
+
+            TvGlyph.Screen -> {
+                roundRect(3.2f, 4.5f, 17.6f, 11.5f, 2.2f)
+                line(12f, 16f, 12f, 19.6f)
+                line(8f, 19.6f, 16f, 19.6f)
+            }
+
+            TvGlyph.Download -> {
+                line(12f, 4f, 12f, 15.2f)
+                path(7.5f, 11f, 12f, 15.5f, 16.5f, 11f)
+                line(4.5f, 19.6f, 19.5f, 19.6f)
+            }
+
+            TvGlyph.More -> {
+                circle(5.5f, 12f, 1.55f, fill = true)
+                circle(12f, 12f, 1.55f, fill = true)
+                circle(18.5f, 12f, 1.55f, fill = true)
+            }
+
+            TvGlyph.Film -> {
+                roundRect(3.4f, 5.4f, 17.2f, 13.2f, 2.6f)
+                path(10.2f, 9.2f, 14.8f, 12f, 10.2f, 14.8f, close = true)
+            }
+
+            TvGlyph.Back10, TvGlyph.Ahead10 -> {
+                // 绕一圈的箭头，中间写着 10；往前跳的是往后跳的镜像
+                val ahead = glyph == TvGlyph.Ahead10
+                fun x(v: Float) = if (ahead) 24f - v else v
+                drawArc(color, if (ahead) 0f else 180f, if (ahead) 317f else -317f, false, Offset(3f * u, 3f * u), Size(18f * u, 18f * u), style = thinStroke)
+                path(x(5.42f), 5.86f, x(3f), 8f, s = thinStroke)
+                path(x(3f), 3.2f, x(3f), 8f, x(7.8f), 8f, s = thinStroke)
+                val digit = Stroke(1.35f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                path(8.4f, 10.4f, 9.7f, 9.5f, 9.7f, 14.7f, s = digit)
+                roundRect(11.9f, 9.5f, 3.6f, 5.2f, 1.8f, s = digit)
+            }
+
+            TvGlyph.Swap -> {
+                line(4f, 8f, 19.5f, 8f)
+                path(16.2f, 4.7f, 19.7f, 8f, 16.2f, 11.3f)
+                line(20f, 16f, 4.5f, 16f)
+                path(7.8f, 12.7f, 4.3f, 16f, 7.8f, 19.3f)
+            }
+
+            TvGlyph.Talk -> {
+                drawPath(Path().apply {
+                    moveTo(5.8f * u, 5f * u)
+                    lineTo(18.2f * u, 5f * u)
+                    quadraticTo(20.2f * u, 5f * u, 20.2f * u, 7f * u)
+                    lineTo(20.2f * u, 14.2f * u)
+                    quadraticTo(20.2f * u, 16.2f * u, 18.2f * u, 16.2f * u)
+                    lineTo(11.6f * u, 16.2f * u)
+                    lineTo(7.4f * u, 19.8f * u)
+                    lineTo(7.4f * u, 16.2f * u)
+                    lineTo(5.8f * u, 16.2f * u)
+                    quadraticTo(3.8f * u, 16.2f * u, 3.8f * u, 14.2f * u)
+                    lineTo(3.8f * u, 7f * u)
+                    quadraticTo(3.8f * u, 5f * u, 5.8f * u, 5f * u)
+                    close()
+                }, color, style = stroke)
+                line(8f, 10.6f, 16f, 10.6f)
+            }
         }
     }
 }
 
-@Composable
-internal fun StageTile(modifier: Modifier, enabled: Boolean = true, quiet: Boolean = false, onLongClick: (() -> Unit)? = null, onClick: () -> Unit, content: @Composable () -> Unit) {
-    var focused by remember { mutableStateOf(false) }
-    val shape = androidx.compose.foundation.shape.RoundedCornerShape(11.dp)
-    val rim = Brush.verticalGradient(listOf(Color(0x557CC1DC), Color(0x1AB9D1E0), Color(0x12728B9F)))
-    val edge = when {
-        focused -> Modifier.border(1.6.dp, StageGlass, shape)
-        quiet -> Modifier
-        else -> Modifier.border(.8.dp, rim, shape)
+/**
+ * 响应电视遥控器「菜单键」(KEYCODE_MENU / KEYCODE_INFO / KEYCODE_BOOKMARK / KEYCODE_BUTTON_X)，
+ * 焦点停在任意歌曲行或卡片上按菜单键即直接弹出更多操作，无需长按。
+ */
+internal fun Modifier.onMenuKey(action: (() -> Unit)?): Modifier {
+    if (action == null) return this
+    return this.onKeyEvent { event ->
+        if (event.type == KeyEventType.KeyUp) {
+            when (event.nativeKeyEvent.keyCode) {
+                AndroidKeyEvent.KEYCODE_MENU,
+                AndroidKeyEvent.KEYCODE_INFO,
+                AndroidKeyEvent.KEYCODE_BOOKMARK,
+                AndroidKeyEvent.KEYCODE_BUTTON_X -> {
+                    action()
+                    true
+                }
+                else -> false
+            }
+        } else {
+            false
+        }
     }
-    Surface(onClick = onClick, onLongClick = onLongClick, enabled = enabled,
-        modifier = modifier.tapToClick(enabled = enabled, onLongClick = onLongClick, onClick = onClick).onFocusChanged { focused = it.isFocused }.clip(shape).then(edge),
-        shape = ClickableSurfaceDefaults.shape(shape),
-        colors = ClickableSurfaceDefaults.colors(containerColor = if (quiet) Color.Transparent else Backdrop, focusedContainerColor = Color(0xFF2A3846)),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f, pressedScale = 1f)) { content() }
+}
+
+/** 列表行尾直达操作小键（下载 / 更多 ⋯）：遥控器往右一按直达，适配无独立菜单键的极简遥控器。 */
+@Composable
+internal fun RowActionIcon(
+    label: String,
+    glyph: TvGlyph,
+    tint: Color = Ink.copy(alpha = 0.78f),
+    text: String = "",
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val fg = if (focused) Ink else tint
+    Surface(
+        onClick = onClick,
+        modifier = modifier
+            .tapToClick(onClick = onClick)
+            .onFocusChanged { focused = it.isFocused }
+            .semantics { contentDescription = label }
+            .lightMark(focused, inset = 8.dp),
+        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(9.dp)),
+        colors = clearSurfaceColors(content = fg, focusedContent = fg),
+        border = clearSurfaceBorder(),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f, pressedScale = .96f),
+    ) {
+        Row(
+            Modifier.height(38.dp).widthIn(min = 38.dp).padding(horizontal = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            StageIcon(glyph, Modifier.size(17.dp), fg)
+            if (text.isNotEmpty()) Text(text, color = Ink.copy(alpha = if (focused) 1f else .8f), fontSize = 12.sp, maxLines = 1, softWrap = false)
+        }
+    }
 }
 
 private fun heartPath(x: Float, y: Float, width: Float, height: Float) = Path().apply {

@@ -21,7 +21,11 @@
                             <TextBlock Text="是他们，把 TrackFerry 渡向下一程。" FontSize="30" FontWeight="Bold" TextWrapping="Wrap" Foreground="{ThemeResource TfInkBrush}" />
                             <TextBlock Text="每一笔心意都记在船上。名字按心意从多到少排，上船的先后也一直留着。" FontSize="13.5" Foreground="{ThemeResource TfInk2Brush}" TextWrapping="Wrap" />
 
-                            <StackPanel Orientation="Horizontal" Spacing="32" Margin="0,8,0,0">
+                            <StackPanel x:Name="WaitingRow" Orientation="Horizontal" Spacing="12" Margin="0,8,0,0" Visibility="Collapsed">
+                                <ProgressRing x:Name="WaitingRing" Width="22" Height="22" IsActive="False" Foreground="{ThemeResource TfStoneBrush}" />
+                                <TextBlock Text="正在请同路人登船…" FontSize="14" Foreground="{ThemeResource TfInk2Brush}" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" />
+                            </StackPanel>
+                            <StackPanel x:Name="StatsRow" Orientation="Horizontal" Spacing="32" Margin="0,8,0,0">
                                 <StackPanel Spacing="2">
                                     <TextBlock x:Name="StatRaisedText" Text="¥0" FontSize="24" FontWeight="Bold" Foreground="{ThemeResource TfStoneBrush}" />
                                     <TextBlock Text="一起攒下" FontSize="11.5" Foreground="{ThemeResource TfInk3Brush}" />

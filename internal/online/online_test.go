@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -445,6 +446,180 @@ func TestNeteaseStreamProbeAndOpenSetsReferer(t *testing.T) {
 			if ref != "" {
 				t.Fatalf("request %d: unexpected Referer %q", i, ref)
 			}
+		}
+	})
+}
+
+type delayStubSource struct {
+	name       string
+	cands      []Candidate
+	audioURL   string
+	resolveErr error
+	delay      time.Duration
+	preferred  bool
+	label      string
+}
+
+func (s *delayStubSource) Name() string { return s.name }
+func (s *delayStubSource) Search(context.Context, string) ([]Candidate, error) {
+	return slices.Clone(s.cands), nil
+}
+func (s *delayStubSource) Resolve(ctx context.Context, _ Candidate) (string, error) {
+	if s.delay > 0 {
+		select {
+		case <-time.After(s.delay):
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	if s.resolveErr != nil {
+		return "", s.resolveErr
+	}
+	return s.audioURL, nil
+}
+func (s *delayStubSource) Preferred() bool { return s.preferred }
+
+type ownDelayStubSource struct {
+	*delayStubSource
+}
+
+func (s *ownDelayStubSource) Label() string { return s.label }
+func (s *ownDelayStubSource) Kind() string  { return "subsonic" }
+func (s *ownDelayStubSource) Brand() string { return "navidrome" }
+
+func TestPreferredNeteasePriority(t *testing.T) {
+	payload := fakeMP3Payload(full)
+	client := &http.Client{
+		CheckRedirect: redirects,
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return serveAudioRange(req, payload), nil
+		}),
+	}
+	newSvc := func(wait time.Duration, srcs ...Source) *Service {
+		s := New(slog.New(slog.DiscardHandler), client, srcs...)
+		s.preferWait = wait
+		return s
+	}
+	rd := []Reading{{Title: "晴天", Artist: "周杰伦"}}
+	cand := func(src, id string) []Candidate {
+		return []Candidate{{Source: src, ID: id, Title: "晴天", Artist: "周杰伦", Duration: 200 * time.Second}}
+	}
+
+	t.Run("netease slower within wait wins", func(t *testing.T) {
+		kuwo := &delayStubSource{name: "kuwo", cands: cand("kuwo", "k1"), audioURL: "https://sycdn.kuwo.cn/k1.mp3"}
+		ne := &delayStubSource{name: "netease", cands: cand("netease", "n1"), audioURL: "https://m801.music.126.net/n1.mp3", delay: 60 * time.Millisecond, preferred: true}
+		f, outs := newSvc(3*time.Second, kuwo, ne).Find(context.Background(), rd, "播放晴天")
+		if f == nil || f.Candidate.Source != "netease" {
+			t.Fatalf("应选网易云，实际 found=%+v outs=%+v", f, outs)
+		}
+		if outs[0].State != StateSkipped || outs[0].Detail != "先到了，等网易云会员版" {
+			t.Fatalf("先到的免费源应标记等网易云: %+v", outs[0])
+		}
+		if outs[1].State != StateHit || outs[1].Detail != "网易云会员优先" {
+			t.Fatalf("网易云应标明会员优先: %+v", outs[1])
+		}
+	})
+
+	t.Run("netease exceeds wait uses first", func(t *testing.T) {
+		kuwo := &delayStubSource{name: "kuwo", cands: cand("kuwo", "k1"), audioURL: "https://sycdn.kuwo.cn/k1.mp3"}
+		ne := &delayStubSource{name: "netease", cands: cand("netease", "n1"), audioURL: "https://m801.music.126.net/n1.mp3", delay: 3 * time.Second, preferred: true}
+		start := time.Now()
+		f, outs := newSvc(80*time.Millisecond, kuwo, ne).Find(context.Background(), rd, "播放晴天")
+		if f == nil || f.Candidate.Source != "kuwo" {
+			t.Fatalf("超时后应放先到的酷我: found=%+v outs=%+v", f, outs)
+		}
+		if time.Since(start) > 1500*time.Millisecond {
+			t.Fatalf("超时等待过长: %v", time.Since(start))
+		}
+		if outs[0].State != StateHit || outs[0].Detail != "网易云没来得及，放先到的" {
+			t.Fatalf("超时文案不对: %+v", outs[0])
+		}
+	})
+
+	t.Run("netease fails releases fallback immediately", func(t *testing.T) {
+		kuwo := &delayStubSource{name: "kuwo", cands: cand("kuwo", "k1"), audioURL: "https://sycdn.kuwo.cn/k1.mp3"}
+		ne := &delayStubSource{name: "netease", cands: cand("netease", "n1"), resolveErr: ErrTrial, delay: 40 * time.Millisecond, preferred: true}
+		start := time.Now()
+		f, outs := newSvc(3*time.Second, kuwo, ne).Find(context.Background(), rd, "播放晴天")
+		if f == nil || f.Candidate.Source != "kuwo" {
+			t.Fatalf("网易云核对失败应放酷我: found=%+v outs=%+v", f, outs)
+		}
+		if time.Since(start) > 1500*time.Millisecond {
+			t.Fatalf("网易云失败后未立刻放行: %v", time.Since(start))
+		}
+		if outs[1].State != StateRestricted {
+			t.Fatalf("网易云应保留受限状态: %+v", outs[1])
+		}
+	})
+
+	t.Run("netease miss does not wait", func(t *testing.T) {
+		kuwo := &delayStubSource{name: "kuwo", cands: cand("kuwo", "k1"), audioURL: "https://sycdn.kuwo.cn/k1.mp3"}
+		ne := &delayStubSource{name: "netease", cands: nil, delay: 500 * time.Millisecond, preferred: true}
+		start := time.Now()
+		f, outs := newSvc(3*time.Second, kuwo, ne).Find(context.Background(), rd, "播放晴天")
+		if f == nil || f.Candidate.Source != "kuwo" || outs[1].State != StateMiss {
+			t.Fatalf("网易云没搜到应直接放酷我: found=%+v outs=%+v", f, outs)
+		}
+		if time.Since(start) > 1500*time.Millisecond {
+			t.Fatalf("网易云没搜到不应等待: %v", time.Since(start))
+		}
+	})
+
+	t.Run("netease restricted candidate does not wait", func(t *testing.T) {
+		kuwo := &delayStubSource{name: "kuwo", cands: cand("kuwo", "k1"), audioURL: "https://sycdn.kuwo.cn/k1.mp3"}
+		restricted := cand("netease", "n1")
+		restricted[0].Restricted = true
+		ne := &delayStubSource{name: "netease", cands: restricted, delay: 500 * time.Millisecond, preferred: true}
+		start := time.Now()
+		f, outs := newSvc(3*time.Second, kuwo, ne).Find(context.Background(), rd, "播放晴天")
+		if f == nil || f.Candidate.Source != "kuwo" || outs[1].State != StateRestricted {
+			t.Fatalf("网易云全是受限候选时应直接放酷我: found=%+v outs=%+v", f, outs)
+		}
+		if time.Since(start) > 1500*time.Millisecond {
+			t.Fatalf("网易云全是受限候选时不应等待: %v", time.Since(start))
+		}
+	})
+
+	t.Run("not preferred races as before", func(t *testing.T) {
+		kuwo := &delayStubSource{name: "kuwo", cands: cand("kuwo", "k1"), audioURL: "https://sycdn.kuwo.cn/k1.mp3"}
+		ne := &delayStubSource{name: "netease", cands: cand("netease", "n1"), audioURL: "https://m801.music.126.net/n1.mp3", delay: 2 * time.Second, preferred: false}
+		f, _ := newSvc(300*time.Millisecond, kuwo, ne).Find(context.Background(), rd, "播放晴天")
+		if f == nil || f.Candidate.Source != "kuwo" {
+			t.Fatalf("非会员或关闭开关时应先到先放: found=%+v", f)
+		}
+	})
+
+	t.Run("own server does not wait for netease", func(t *testing.T) {
+		own := &ownDelayStubSource{&delayStubSource{name: "subsonic-1", label: "自家曲库", cands: cand("subsonic-1", "s1"), audioURL: "https://sycdn.kuwo.cn/s1.mp3"}}
+		ne := &delayStubSource{name: "netease", cands: cand("netease", "n1"), audioURL: "https://m801.music.126.net/n1.mp3", delay: 3 * time.Second, preferred: true}
+		start := time.Now()
+		f, _ := newSvc(3*time.Second, own, ne).Find(context.Background(), rd, "播放晴天")
+		if f == nil || f.Candidate.Source != "subsonic-1" {
+			t.Fatalf("自家服务器先到应直接放自家服务器: found=%+v", f)
+		}
+		if time.Since(start) > 1500*time.Millisecond {
+			t.Fatalf("自家服务器先到不应等网易云: %v", time.Since(start))
+		}
+	})
+
+	t.Run("split artists tries preferred netease first", func(t *testing.T) {
+		kuwo := &delayStubSource{
+			name:     "kuwo",
+			cands:    []Candidate{{Source: "kuwo", ID: "k1", Title: "学猫叫", Artist: "甲", Duration: 200 * time.Second}},
+			audioURL: "https://sycdn.kuwo.cn/k1.mp3",
+		}
+		ne := &delayStubSource{
+			name:      "netease",
+			cands:     []Candidate{{Source: "netease", ID: "n1", Title: "学猫叫", Artist: "乙", Duration: 200 * time.Second}},
+			audioURL:  "https://m801.music.126.net/n1.mp3",
+			preferred: true,
+		}
+		f, outs := newSvc(300*time.Millisecond, kuwo, ne).Find(context.Background(), []Reading{{Title: "学猫叫"}}, "播放学猫叫")
+		if f == nil || f.Candidate.Source != "netease" {
+			t.Fatalf("原唱说法不一时应优先试网易云: found=%+v outs=%+v", f, outs)
+		}
+		if outs[0].State != StateSkipped || outs[1].State != StateHit {
+			t.Fatalf("状态不符: %+v", outs)
 		}
 	})
 }

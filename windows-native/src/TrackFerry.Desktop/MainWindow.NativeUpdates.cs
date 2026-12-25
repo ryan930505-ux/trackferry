@@ -25,7 +25,7 @@ public sealed partial class MainWindow
         if (required)
         {
             var p = _services.ThemeManager.CurrentPalette;
-            NativeUpdateGateFish.Source ??= BrandAssets.Load("brand/fish-mark.png");
+            NativeUpdateGateFish.Source = BrandAssets.FishMark();
             NativeUpdateGate.Background = new LinearGradientBrush
             {
                 StartPoint = new global::Windows.Foundation.Point(0.5, 0),
@@ -45,10 +45,7 @@ public sealed partial class MainWindow
             (_reminderIsServer || update.HasAppUpdate) && !NativeAppUpdater.IsReminderDismissed(_reminderIsServer, _reminderVersion);
         NativeUpdateReminder.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         if (show)
-        {
-            NativeUpdateReminderText.Text = _reminderIsServer ? $"服务端可以升到 {_reminderVersion}" : $"新版 {_reminderVersion} 到港了";
-            NativeUpdateReminderAction.Content = _reminderIsServer ? "查看" : "更新";
-        }
+            NativeUpdateReminderText.Text = _reminderIsServer ? $"服务端可升到 {_reminderVersion}" : $"更新到 {_reminderVersion}";
     }
 
     private async void OnNativeUpdateReminderClick(object sender, RoutedEventArgs e)
@@ -91,7 +88,7 @@ public sealed partial class MainWindow
             Height = 56,
             CornerRadius = new CornerRadius(16),
             Background = new SolidColorBrush(palette.WaterTop),
-            Child = new Image { Source = BrandAssets.Load("brand/fish-mark.png"), Width = 38, Height = 38 },
+            Child = new Image { Source = BrandAssets.FishMark(), Width = 38, Height = 38 },
         });
         var headText = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
         var kicker = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };

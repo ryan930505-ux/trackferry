@@ -36,6 +36,12 @@ export function barOutput(shown: string, outputs: readonly OutputNow[]): OutputN
   return outputs.find((o) => o.id === shown && o.song) ?? outputs.find((o) => o.playing) ?? outputs.find((o) => o.song);
 }
 
+/**
+ * The speaker 流转 looks at: the pick when it is a speaker, else all of them (''). Only speakers are
+ * spoken to, so a television, this device or a speaker taken out would leave the page empty.
+ */
+export const heardSpeaker = (pick: string, speakers: ReadonlySet<string>) => speakers.has(pick) ? pick : '';
+
 /** Whether a television that just came on is picked by itself. */
 export const takesNewTV = (pick: string, outputs: readonly OutputNow[]) =>
   (pick === HERE_ID || pick === '') && !outputs.some((o) => o.id === HERE_ID && o.playing);

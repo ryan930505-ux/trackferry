@@ -350,6 +350,13 @@ func (s *Server) playClip(ctx context.Context, d store.Device, label string, a c
 		Ready: ready, Started: started, Over: h.SilenceSpeech, Fresh: fresh})
 	for _, h := range handles {
 		h.SilenceSpeech()
+		h.AfterOver(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			if s.Engine.EndStray(ctx, d.DeviceID, d.CoverAudioID) {
+				s.Log.Info(label+"　播完了音箱还在放，已让它停下", "音箱", firstNonEmpty(d.Alias, d.Name))
+			}
+		})
 	}
 	return res, note, err
 }

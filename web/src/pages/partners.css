@@ -10,7 +10,7 @@
 @keyframes pt-twinkle { 50% { opacity: .2; } }
 
 .pt-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0 0; }
-@media (max-width: 760px) { .at-partners .content { padding-top: calc(env(safe-area-inset-top) + 64px); } .pt .pt-top { display: none; } } /* 手机：返回用顶上统一的玻璃按钮 */
+@media (max-width: 760px) { .at-partners .content { padding-top: calc(var(--safe-top) + 64px); } .pt .pt-top { display: none; } } /* 手机：返回用顶上统一的玻璃按钮 */
 .pt-back { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 16px 0 10px; border: 0; border-radius: 20px; color: var(--ink); font: 520 14px var(--sans); cursor: pointer; transition: transform .2s; } /* 和其他页顶上的返回按钮同一块玻璃 */
 .pt-back:active { transform: scale(.96); }
 .pt-claim { display: inline-flex; align-items: center; gap: 7px; min-height: 40px; padding: 0 16px; border-radius: 20px; color: var(--gold2); text-decoration: none; font: 540 13.5px var(--sans); transition: transform .2s, color .2s; }
@@ -253,3 +253,15 @@ i[data-top] { background: rgb(var(--ok-rgb) / .16); color: var(--ok); }
   .pt-steps { width: 100%; }
 }
 .pt-card-at { color: var(--ink3); font-size: 11.5px; letter-spacing: .02em; }
+
+/* 名单还在路上：空座位先转着，领奖台和名片墙先占好位置 */
+.pt .pt-loading { display: flex; align-items: center; margin-top: 34px; color: var(--ink2); font-size: 15px; }
+.pt-bone { display: block; width: 100%; height: 14px; border-radius: 7px; background: linear-gradient(100deg, rgb(var(--ink-rgb) / .07) 35%, rgb(var(--ink-rgb) / .17) 50%, rgb(var(--ink-rgb) / .07) 65%) 100% 0 / 280% 100%; animation: pt-bone 1.6s linear infinite; }
+@keyframes pt-bone { to { background-position: 0 0; } }
+.pt-bone-short { width: 56%; }
+.pt-wait .pt-podium li > div { display: grid; justify-items: center; gap: 12px; padding: 34px 18px 0; }
+.pt-wait .pt-podium .pt-bone:not(.pt-bone-face) { max-width: 130px; } .pt-wait .pt-podium .pt-bone-short { max-width: 78px; }
+.pt-wait .pt-bone-face { width: min(104px, 100%); height: auto; aspect-ratio: 1; border-radius: 50%; } .pt-wait li[data-place='1'] .pt-bone-face { width: min(132px, 100%); }
+.pt-bone-card { display: grid; grid-template-columns: 56px minmax(0, 1fr); align-items: center; gap: 14px; padding: 16px; border-radius: 18px; background: rgb(var(--ink-rgb) / .035); box-shadow: inset 0 0 0 1px var(--line); }
+.pt-bone-card .pt-bone { animation-delay: calc(var(--i) * 90ms); } .pt-bone-card .pt-bone-face { width: 56px; } .pt-bone-card > span { display: grid; gap: 10px; }
+@media (prefers-reduced-motion: reduce) { .pt-bone { animation: none; } }

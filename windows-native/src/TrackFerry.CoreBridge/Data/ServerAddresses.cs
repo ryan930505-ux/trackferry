@@ -35,7 +35,8 @@ public sealed record ServerAddresses(string Home, string Away, IReadOnlyList<str
 }
 
 /// <summary>设置页「在外面也想听？」用到的服务端状态。</summary>
-public sealed record NetworkState(string AwayUrl, bool AwayVerified, string AwayInUse, bool CanTranscode, IReadOnlyList<(string Name, string Status)> Devices);
+/// <param name="Ipv6Hint">服务端只在 IPv4 上监听、在外地址只能走 IPv6 时，怎么打开 IPv6 和风险；平时为空。</param>
+public sealed record NetworkState(string AwayUrl, bool AwayVerified, string AwayInUse, bool CanTranscode, IReadOnlyList<(string Name, string Status)> Devices, string Ipv6Hint = "");
 
 /// <summary>一次手机流量验证：二维码打开的网址，和查询结果用的编号。</summary>
 public sealed record NetworkVerification(string Id, string Url);

@@ -261,8 +261,12 @@ func reach(err error) error {
 	return ErrUnreachable
 }
 
-// audio checks that a response is audio, not an error in words.
-func audio(resp *http.Response) (*http.Response, error) {
+// audio checks that a response to rng is audio, not an error in words. 416 passes when a later
+// part was asked for: it says that the song ends there, which the player has to learn.
+func audio(resp *http.Response, rng string) (*http.Response, error) {
+	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable && rng != "" && !strings.HasPrefix(rng, "bytes=0-") {
+		return resp, nil
+	}
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 	if resp.StatusCode >= 300 || strings.Contains(ct, "json") || strings.Contains(ct, "xml") || strings.HasPrefix(ct, "text/") {
 		resp.Body.Close()

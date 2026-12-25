@@ -286,6 +286,7 @@ internal fun PushAudioCard(app: TrackFerryApp?, expanded: Boolean, onExpand: (Bo
             }
             Part {
                 Head("允许的内网地址")
+                val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
                 fun add() {
                     val more = host.split(Regex("[\\s,，]+")).filter(String::isNotBlank)
                     if (more.isNotEmpty()) {
@@ -302,7 +303,7 @@ internal fun PushAudioCard(app: TrackFerryApp?, expanded: Boolean, onExpand: (Bo
                         BasicTextField(
                             host, { host = it }, Modifier.weight(1f), singleLine = true, cursorBrush = SolidColor(palette.ink),
                             textStyle = TextStyle(color = palette.ink, fontSize = DesignTokens.TypeSize.body),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done), keyboardActions = KeyboardActions { add() },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done), keyboardActions = KeyboardActions { if (host.isBlank()) keyboard?.hide() else add() },
                         ) { field ->
                             if (host.isEmpty()) Text("地址和端口，如 192.168.1.10:8123", color = palette.ink3, fontSize = DesignTokens.TypeSize.body, maxLines = 1)
                             field()

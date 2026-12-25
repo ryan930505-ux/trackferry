@@ -92,7 +92,7 @@ func (s *Source) Search(ctx context.Context, q string) ([]online.Candidate, erro
 
 // Lyrics 实现 online.Lyricist，使 Subsonic 音源能够为在线播放与本地曲库补词提供同步/双语 LRC 歌词。
 func (s *Source) Lyrics(ctx context.Context, c online.Candidate) (string, error) {
-	lrc, err := s.c.Lyrics(ctx, Song{ID: c.ID, Title: c.Title, Artist: c.Artist})
+	lrc, err := s.c.PlaybackLyrics(ctx, Song{ID: c.ID, Title: c.Title, Artist: c.Artist, Suffix: c.Format})
 	if err != nil {
 		return "", err
 	}

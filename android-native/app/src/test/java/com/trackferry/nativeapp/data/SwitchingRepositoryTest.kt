@@ -54,8 +54,9 @@ class SwitchingRepositoryTest {
             assertTrue(creation.isFailure)
             assertEquals(0, switching.library.value.playlists.size)
             kotlinx.coroutines.runBlocking { network.awaitMirror() }
-            network.saveMirrorToDisk()
-            assertTrue(File(tempDir, "library_mirror.json").exists())
+            assertTrue(network.saveMirrorToDisk())
+            val stateFile = if (com.trackferry.nativeapp.core.TfCoreBridge.isNativeAvailable) "library_state.json" else "library_mirror.json"
+            assertTrue(File(tempDir, stateFile).length() > 0)
 
             // 验证冷启动可从 library_mirror.json 秒级恢复
             val restoredNetwork = NetworkRepository(

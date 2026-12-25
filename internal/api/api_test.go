@@ -16,20 +16,17 @@ import (
 
 	"trackferry/internal/config"
 	"trackferry/internal/store"
+	"trackferry/internal/store/storetest"
 	"trackferry/internal/stream"
 	"trackferry/internal/takeover"
 	"trackferry/internal/xiaomi"
 )
 
-func newServer(t *testing.T) (*Server, string) {
+func newServer(t testing.TB) (*Server, string) {
 	t.Helper()
 	ctx := context.Background()
 	data := t.TempDir()
-	st, err := store.Open(ctx, filepath.Join(data, "t.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
+	st := storetest.Open(t, data)
 	boot, err := st.RecordBoot(ctx, "test", "abc", time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -322,6 +319,20 @@ func TestTakeoverEndpoints(t *testing.T) {
 	}
 	if rec, body := b.call("GET", "/api/takeover/runs", "", false); rec.Code != http.StatusOK || body["stream_ready"] != false || len(body["runs"].([]any)) != 0 {
 		t.Fatalf("runs: %d %v", rec.Code, body)
+	}
+	// Only a page that asks for it has requests kept among the songs that follow on their own.
+	for i := range 12 {
+		song := &store.Song{Title: "歌", Auto: i > 0}
+		if err := s.Store.StartRun(context.Background(), &store.TakeoverRun{DeviceID: "d1", Kind: "push", StartedMS: 1, Song: song}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for query, kept := range map[string]bool{"": false, "&keep_requests=1": true, "&keep_requests=1&device_id=d1": false} {
+		_, body := b.call("GET", "/api/takeover/runs?limit=4"+query, "", false)
+		runs := body["runs"].([]any)
+		if len(runs) != 4 || (runs[3].(map[string]any)["song"].(map[string]any)["auto"] == nil) != kept {
+			t.Fatal(query, runs)
+		}
 	}
 	if rec, _ := b.call("POST", "/api/devices/d1/takeover-test", `{"source":"loud"}`, true); rec.Code != http.StatusBadRequest {
 		t.Fatalf("bad source: %d", rec.Code)

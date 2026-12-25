@@ -96,6 +96,12 @@ class MainActivity : ComponentActivity() {
                         app.setForeground(false)
                         app.nativeUpdates.onPause()
                     }
+                    // 锁屏和退到后台才算看不见；弹出权限框、分屏时失去焦点不停 MV
+                    Lifecycle.Event.ON_START -> {
+                        app.mv.setVisible(true)
+                        app.mv.refresh()
+                    }
+                    Lifecycle.Event.ON_STOP -> if (!isChangingConfigurations) app.mv.setVisible(false)
                     else -> Unit
                 }
             }

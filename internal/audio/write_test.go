@@ -161,3 +161,33 @@ func TestSniffExt(t *testing.T) {
 		t.Fatalf("content-type fallback got %q", got)
 	}
 }
+
+func TestWriteTagsFLACReplacesSyncedLyrics(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "synced.flac")
+	base := minimalFLAC(false)
+	// 把 STREAMINFO 的 last 标记去掉，并追加含旧 SYNCEDLYRICS 的 VORBIS_COMMENT 块
+	base[4] &^= 0x80
+	var vorbis bytes.Buffer
+	vorbis.Write(binary.LittleEndian.AppendUint32(nil, 0))
+	vorbis.Write(binary.LittleEndian.AppendUint32(nil, 1))
+	oldField := "SYNCEDLYRICS=[00:01.00]旧同步歌词"
+	vorbis.Write(binary.LittleEndian.AppendUint32(nil, uint32(len(oldField))))
+	vorbis.WriteString(oldField)
+	vBytes := vorbis.Bytes()
+	var withOld bytes.Buffer
+	withOld.Write(base[:4+4+34])
+	withOld.Write([]byte{0x84, byte(len(vBytes) >> 16), byte(len(vBytes) >> 8), byte(len(vBytes))})
+	withOld.Write(vBytes)
+	withOld.Write(base[4+4+34:])
+	if err := os.WriteFile(p, withOld.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteTags(p, ".flac", TagData{Lyrics: "新的纯文本歌词"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Lyrics(p, ".flac")
+	if err != nil || got != "新的纯文本歌词" {
+		t.Fatalf("写入 FLAC 新歌词后读到 %q (%v)，期望覆盖旧 SYNCEDLYRICS", got, err)
+	}
+}

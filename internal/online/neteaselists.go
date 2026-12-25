@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -23,6 +24,8 @@ type NeteaseList struct {
 	Owner string  `json:"owner,omitempty"`
 	Mine  bool    `json:"mine,omitempty"` // made by the account, not followed by it
 	Songs []Saved `json:"-"`
+	// Another account's 喜欢的音乐, known for certain: the signed-in account was asked.
+	OthersLiked bool `json:"-"`
 }
 
 // Errors for people.
@@ -130,11 +133,18 @@ func https(u string) string {
 	return u
 }
 
-// maxPlaylist bounds what is read of one playlist.
-const maxPlaylist = 2000
+// MaxPlaylist bounds what is read of one playlist: 我喜欢的音乐 runs to thousands.
+const MaxPlaylist = 10000
 
-// Playlist reads a playlist and all its songs (up to 2000). A private one needs the account
-// that may see it to be signed in.
+// detailSongs is how many songs are asked for along with the playlist itself. The answer also
+// lists the ID of every song, so asking for more would outgrow what post reads.
+const detailSongs = 500
+
+// likedType is the specialType of 喜欢的音乐: that of any account, not only the one signed in.
+const likedType = 5
+
+// Playlist reads a playlist and all its songs (up to MaxPlaylist). A private one needs the
+// account that may see it to be signed in.
 func (n *Netease) Playlist(ctx context.Context, id string) (NeteaseList, error) {
 	var r struct {
 		Code     int `json:"code"`
@@ -149,11 +159,12 @@ func (n *Netease) Playlist(ctx context.Context, id string) (NeteaseList, error) 
 				ID int64 `json:"id"`
 			} `json:"trackIds"`
 			Creator *struct {
+				ID   int64  `json:"userId"`
 				Name string `json:"nickname"`
 			} `json:"creator"`
 		} `json:"playlist"`
 	}
-	form := url.Values{"id": {id}, "n": {strconv.Itoa(maxPlaylist)}, "s": {"0"}}
+	form := url.Values{"id": {id}, "n": {strconv.Itoa(detailSongs)}, "s": {"0"}}
 	if _, err := n.post(ctx, "/api/v6/playlist/detail", form, n.cookie(), &r); err != nil {
 		return NeteaseList{}, err
 	}
@@ -161,16 +172,25 @@ func (n *Netease) Playlist(ctx context.Context, id string) (NeteaseList, error) 
 	if p == nil || r.Code != 200 {
 		return NeteaseList{}, ErrNoPlaylist
 	}
-	l := NeteaseList{ID: strconv.FormatInt(p.ID, 10), Name: unesc(p.Name), Count: p.Count, Liked: p.SpecialType == 5}
+	l := NeteaseList{ID: strconv.FormatInt(p.ID, 10), Name: unesc(p.Name), Count: p.Count}
 	if p.Cover != "" {
 		l.Cover = CoverID(https(p.Cover) + "?param=500y500")
 	}
 	if p.Creator != nil {
 		l.Owner = p.Creator.Name
+		if p.SpecialType == likedType {
+			// Not knowing who is signed in leaves it an ordinary playlist under its own name.
+			if uid, err := n.uid(ctx); err == nil {
+				l.Liked, l.OthersLiked = p.Creator.ID == uid, p.Creator.ID != uid
+			}
+		}
+	}
+	if len(p.TrackIDs) == 0 && p.Count > len(p.Tracks) && len(p.Tracks) >= detailSongs {
+		return NeteaseList{}, errors.New("网易云没有给出完整的歌单，稍后再试")
 	}
 	have := map[int64]bool{}
 	for _, s := range p.Tracks {
-		if len(l.Songs) >= maxPlaylist {
+		if len(l.Songs) >= MaxPlaylist {
 			break
 		}
 		have[s.ID] = true
@@ -179,7 +199,7 @@ func (n *Netease) Playlist(ctx context.Context, id string) (NeteaseList, error) 
 	// The detail holds the first so many songs in full; the rest are asked for by ID.
 	var rest []int64
 	for _, t := range p.TrackIDs {
-		if !have[t.ID] && len(l.Songs)+len(rest) < maxPlaylist {
+		if !have[t.ID] && len(l.Songs)+len(rest) < MaxPlaylist {
 			rest = append(rest, t.ID)
 		}
 	}
@@ -220,10 +240,16 @@ func (n *Netease) songs(ctx context.Context, ids []int64) ([]Saved, error) {
 	}
 	b, _ := json.Marshal(c)
 	var r struct {
+		Code  int           `json:"code"`
 		Songs []neteaseSong `json:"songs"`
 	}
 	if _, err := n.post(ctx, "/api/v3/song/detail", url.Values{"c": {string(b)}}, n.cookie(), &r); err != nil {
 		return nil, err
+	}
+	// It answers trouble with HTTP 200 as well. A song taken down is merely left out of the list,
+	// so fewer songs than asked for is no trouble.
+	if r.Code != 200 || r.Songs == nil {
+		return nil, fmt.Errorf("网易云没有给出完整的歌单（%d），稍后再试", r.Code)
 	}
 	out := make([]Saved, 0, len(r.Songs))
 	for _, s := range r.Songs {
@@ -232,12 +258,11 @@ func (n *Netease) songs(ctx context.Context, ids []int64) ([]Saved, error) {
 	return out, nil
 }
 
-// MyPlaylists are the signed-in account's playlists, 我喜欢的音乐 first, then those it made, then
-// those it follows. Their songs are not read.
-func (n *Netease) MyPlaylists(ctx context.Context) ([]NeteaseList, error) {
+// uid is the signed-in account's ID.
+func (n *Netease) uid(ctx context.Context) (int64, error) {
 	cookie := n.cookie()
 	if cookie == "" {
-		return nil, ErrNotSigned
+		return 0, ErrNotSigned
 	}
 	var me struct {
 		Profile *struct {
@@ -245,12 +270,21 @@ func (n *Netease) MyPlaylists(ctx context.Context) ([]NeteaseList, error) {
 		} `json:"profile"`
 	}
 	if _, err := n.post(ctx, "/api/nuser/account/get", url.Values{}, cookie, &me); err != nil {
-		return nil, err
+		return 0, err
 	}
 	if me.Profile == nil {
-		return nil, errors.New("网易云的登录过期了，到「在线音源」里重新扫码")
+		return 0, errors.New("网易云的登录过期了，到「在线音源」里重新扫码")
 	}
-	uid := strconv.FormatInt(me.Profile.ID, 10)
+	return me.Profile.ID, nil
+}
+
+// MyPlaylists are the signed-in account's playlists, 我喜欢的音乐 first, then those it made, then
+// those it follows. Their songs are not read.
+func (n *Netease) MyPlaylists(ctx context.Context) ([]NeteaseList, error) {
+	uid, err := n.uid(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var r struct {
 		Playlist []struct {
 			ID          int64  `json:"id"`
@@ -260,23 +294,26 @@ func (n *Netease) MyPlaylists(ctx context.Context) ([]NeteaseList, error) {
 			SpecialType int    `json:"specialType"`
 			Subscribed  bool   `json:"subscribed"`
 			Creator     *struct {
+				ID   int64  `json:"userId"`
 				Name string `json:"nickname"`
 			} `json:"creator"`
 		} `json:"playlist"`
 	}
-	if _, err := n.post(ctx, "/api/user/playlist", url.Values{"uid": {uid}, "limit": {"1000"}, "offset": {"0"}}, cookie, &r); err != nil {
+	if _, err := n.post(ctx, "/api/user/playlist", url.Values{"uid": {strconv.FormatInt(uid, 10)}, "limit": {"1000"}, "offset": {"0"}}, n.cookie(), &r); err != nil {
 		return nil, err
 	}
 	out := []NeteaseList{}
 	for _, p := range r.Playlist {
-		l := NeteaseList{ID: strconv.FormatInt(p.ID, 10), Name: unesc(p.Name), Count: p.Count, Liked: p.SpecialType == 5, Mine: !p.Subscribed}
+		l := NeteaseList{ID: strconv.FormatInt(p.ID, 10), Name: unesc(p.Name), Count: p.Count, Mine: !p.Subscribed}
 		if p.Cover != "" {
 			l.Cover = CoverID(https(p.Cover) + "?param=300y300")
 		}
 		if p.Creator != nil {
 			l.Owner = p.Creator.Name
+			l.Mine = l.Mine && (p.Creator.ID == 0 || p.Creator.ID == uid)
 		}
-		if l.Liked {
+		// Followed playlists hold other people's 喜欢的音乐 too: those keep their own names.
+		if l.Liked = p.SpecialType == likedType && l.Mine; l.Liked {
 			l.Name = "我喜欢的音乐"
 		}
 		out = append(out, l)

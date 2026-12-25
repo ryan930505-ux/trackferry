@@ -1,6 +1,6 @@
 {
   "name": "trackferry-web",
-  "version": "1.26.8",
+  "version": "1.31.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -8,7 +8,8 @@
     "typecheck": "tsc --noEmit",
     "build": "npm run typecheck && vite build",
     "preview": "vite preview --host 127.0.0.1",
-    "test": "node --experimental-strip-types --test tests/*.test.ts"
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "test:browser": "node tests/flow.browser.mjs && node tests/folders.browser.mjs && node tests/brand.browser.mjs && node tests/funding.browser.mjs && node tests/progress.browser.mjs && node tests/seek.browser.mjs && node tests/here.browser.mjs && node tests/longlist.browser.mjs && node tests/mv.browser.mjs && node tests/fnos.browser.mjs"
   },
   "dependencies": {
     "misans": "5.0.0",

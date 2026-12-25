@@ -2,6 +2,7 @@ package com.trackferry.nativeapp.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -14,6 +15,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
@@ -47,6 +49,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -55,11 +59,13 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -67,7 +73,10 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -78,6 +87,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -118,6 +128,7 @@ import com.trackferry.nativeapp.core.totalTracks
 import com.trackferry.nativeapp.core.SourceCatalog
 import com.trackferry.nativeapp.R
 import com.trackferry.nativeapp.TrackFerryApp
+import com.trackferry.nativeapp.network.AdminApiException
 import com.trackferry.nativeapp.network.AdminApiHelper
 import com.trackferry.nativeapp.network.ClientApiService
 import org.json.JSONArray
@@ -141,9 +152,11 @@ import com.trackferry.nativeapp.model.RouteStatus
 import com.trackferry.nativeapp.model.SandboxSimulationState
 import com.trackferry.nativeapp.model.ServerConfig
 import com.trackferry.nativeapp.stage.CoverArtwork
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -300,11 +313,37 @@ internal fun SpeakerBodyIcon(
 // 2. 电视和投放子页 (TVSubPage —— 1:1 复刻 TVDevices.tsx + CastDevices.tsx)
 // ═════════════════════════════════════════════════════════════════════════════
 
-private data class TvDeviceItem(
+internal data class TvDeviceItem(
     val id: String,
     val name: String,
     val online: Boolean,
 )
+
+internal fun parseTvDevicesJson(root: JSONObject, onlineIds: Set<String> = emptySet()): List<TvDeviceItem> {
+    val arr = root.optJSONArray("tvs")
+        ?: root.optJSONArray("devices")
+        ?: root.optJSONArray("items")
+        ?: return emptyList()
+    return buildList {
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val id = obj.optString("id")
+            if (id.isBlank()) continue
+            val kind = obj.optString("kind").trim()
+            if (kind.isNotEmpty() && !kind.equals("tv", ignoreCase = true)) continue
+            val online = obj.optBoolean("online", false) || id in onlineIds
+            add(TvDeviceItem(id = id, name = obj.optString("name", id), online = online))
+        }
+    }
+}
+
+internal fun isTvPasswordRequired(err: Throwable?): Boolean =
+    err is AdminApiException && err.statusCode == 403 && err.errorCode == "tv_password_required"
+
+internal fun buildTvPairPayload(code: String, password: String?): JSONObject =
+    JSONObject().put("code", code).apply {
+        if (password != null) put("password", password)
+    }
 
 private data class CastDeviceItem(
     val id: String,
@@ -342,23 +381,16 @@ fun TVSubPage(onBack: () -> Unit) {
 
     var showPairSheet by remember { mutableStateOf(false) }
     var editingTv by remember { mutableStateOf<TvDeviceItem?>(null) }
+    var removingTvId by remember { mutableStateOf<String?>(null) }
+    var tvError by remember { mutableStateOf<String?>(null) }
     var scanning by remember { mutableStateOf(false) }
     var localCastNote by remember { mutableStateOf<String?>(null) }
 
     fun applyTvDevicesJson(root: JSONObject, onlineIds: Set<String> = emptySet()) {
-        val arr = root.optJSONArray("tvs")
-            ?: root.optJSONArray("devices")
-            ?: root.optJSONArray("items")
-            ?: return
-        val parsed = buildList {
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val id = obj.optString("id")
-                if (id.isBlank()) continue
-                val online = obj.optBoolean("online", false) || id in onlineIds
-                add(TvDeviceItem(id = id, name = obj.optString("name", id), online = online))
-            }
+        if (root.optJSONArray("tvs") == null && root.optJSONArray("devices") == null && root.optJSONArray("items") == null) {
+            return
         }
+        val parsed = parseTvDevicesJson(root, onlineIds)
         tvs.clear()
         tvs.addAll(parsed)
     }
@@ -401,24 +433,26 @@ fun TVSubPage(onBack: () -> Unit) {
             }
     }
 
-    LazyColumn(
-        flingBehavior = rememberIosFlingBehavior(),
-        contentPadding = PaddingValues(
-            start = DesignTokens.Layout.gutterDp,
-            end = DesignTokens.Layout.gutterDp,
-            top = DesignTokens.Layout.trackCoverRadiusDp,
-            bottom = subPageBottomClearance + navBarBottom(),
-        ),
-        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.gutterDp),
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding(),
-    ) {
-        item {
-            GlassBackPill(label = "更多", onClick = onBack)
-        }
+    val listState = rememberLazyListState()
+    val scrolled by remember {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 48 }
+    }
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
-        // ── 电视区块 ──
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            flingBehavior = rememberIosFlingBehavior(),
+            contentPadding = PaddingValues(
+                start = DesignTokens.Layout.gutterDp,
+                end = DesignTokens.Layout.gutterDp,
+                top = statusTop + DesignTokens.Layout.updateBadgeDp + DesignTokens.Layout.spaceMdDp,
+                bottom = subPageBottomClearance + navBarBottom(),
+            ),
+            verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.gutterDp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            // ── 电视区块 ──
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -508,25 +542,46 @@ fun TVSubPage(onBack: () -> Unit) {
                                     .padding(horizontal = DesignTokens.Layout.playerCoverRadiusDp, vertical = 6.dp),
                             )
                             if (canSettings) Text(
-                                text = "解除配对",
+                                text = if (removingTvId == tv.id) "解除中…" else "解除配对",
                                 color = palette.ink3,
                                 fontSize = DesignTokens.TypeSize.caption,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(DesignTokens.Layout.trackCoverRadiusDp))
-                                    .clickable {
+                                    .clickable(enabled = removingTvId == null) {
                                         app?.haptics?.lightTick()
-                                        tvs.removeAll { it.id == tv.id }
-                                        if (AdminApiHelper.isLive(app)) {
+                                        tvError = null
+                                        if (!AdminApiHelper.isLive(app)) {
+                                            tvs.removeAll { it.id == tv.id }
+                                        } else {
+                                            val oldIdx = tvs.indexOfFirst { it.id == tv.id }
+                                            if (oldIdx < 0) return@clickable
+                                            val backup = tvs[oldIdx]
+                                            removingTvId = tv.id
                                             scope.launch {
                                                 AdminApiHelper.requestJson(app, "DELETE", "/api/tv/devices/${tv.id}")
+                                                    .onSuccess {
+                                                        tvs.removeAll { it.id == backup.id }
+                                                        tvError = null
+                                                    }
+                                                    .onFailure { err ->
+                                                        if (tvs.none { it.id == backup.id }) {
+                                                            tvs.add(oldIdx.coerceIn(0, tvs.size), backup)
+                                                        }
+                                                        tvError = err.message ?: "解除配对失败"
+                                                    }
+                                                removingTvId = null
                                             }
                                         }
                                     }
-                                    .padding(horizontal = DesignTokens.Layout.trackCoverRadiusDp, vertical = 6.dp),
+                                    .padding(horizontal = DesignTokens.Layout.trackCoverRadiusDp, vertical = DesignTokens.Layout.sheetHandleHeightDp),
                             )
                         }
                     }
                 }
+            }
+            if (!tvError.isNullOrBlank()) {
+                Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                Text(tvError.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.micro)
             }
         }
 
@@ -688,57 +743,94 @@ fun TVSubPage(onBack: () -> Unit) {
                 }
             }
         }
+        }
+
+        SubPageFloatingTopBar(
+            title = "电视和投放",
+            scrolled = scrolled,
+            onBack = onBack,
+            onScrollTop = { scope.launch { listState.animateScrollToItem(0) } },
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
     }
 
     // 6 位配对码弹窗
     if (showPairSheet) {
         var pairCode by remember { mutableStateOf("") }
+        var pairPassword by remember { mutableStateOf<String?>(null) }
+        var pairBusy by remember { mutableStateOf(false) }
         var pairError by remember { mutableStateOf<String?>(null) }
+        fun closePairSheet() {
+            if (pairBusy) return
+            pairCode = ""
+            pairPassword = null
+            pairError = null
+            showPairSheet = false
+        }
 
         SubPageGlassDialogSheet(
             title = "配对电视",
             subtitle = "打开电视上的 TrackFerry，输入屏幕上显示的 6 位配对码",
-            onDismiss = { showPairSheet = false },
+            onDismiss = { closePairSheet() },
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp)) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(DesignTokens.Layout.dockBottomMarginDp))
                         .background(palette.elevated.copy(alpha = 0.78f))
-                        .border(0.7.dp, palette.lineSoft, RoundedCornerShape(14.dp))
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                        .border(DesignTokens.Glass.borderWidth, palette.lineSoft, RoundedCornerShape(DesignTokens.Layout.dockBottomMarginDp))
+                        .padding(horizontal = DesignTokens.Layout.gutterDp, vertical = DesignTokens.Layout.playerCoverRadiusDp),
                 ) {
                     if (pairCode.isEmpty()) {
-                        Text("输入 6 位数字配对码", color = palette.ink3, fontSize = 16.sp)
+                        Text("输入 6 位数字配对码", color = palette.ink3, fontSize = DesignTokens.TypeSize.bodyLarge)
                     }
                     BasicTextField(
                         value = pairCode,
                         onValueChange = { v ->
                             pairCode = v.filter { it.isDigit() }.take(6)
+                            pairPassword = null
                             pairError = null
                         },
+                        enabled = !pairBusy,
                         singleLine = true,
                         textStyle = TextStyle(
                             color = palette.inkBright,
                             fontSize = DesignTokens.TypeSize.titleHero,
                             fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 6.sp,
+                            letterSpacing = DesignTokens.TypeSize.micro / 2,
                         ),
                         cursorBrush = SolidColor(palette.stone),
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
+                if (pairPassword != null) {
+                    Text(
+                        text = "这台电视通过反代或外网连接。请核对电视上的配对码，再输入管理员密码。",
+                        color = palette.ink2,
+                        fontSize = DesignTokens.TypeSize.caption,
+                    )
+                    SubPasswordField(
+                        label = "管理员密码",
+                        value = pairPassword.orEmpty(),
+                        enabled = !pairBusy,
+                        onValueChange = {
+                            pairPassword = it
+                            pairError = null
+                        },
+                    )
+                }
                 if (!pairError.isNullOrBlank()) {
                     Text(pairError.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.micro)
                 }
+                val canSubmitPair = !pairBusy && pairCode.length == 6 && pairPassword != ""
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(DesignTokens.Layout.chipHeightDp)
                         .clip(RoundedCornerShape(DesignTokens.Layout.chipRadiusDp))
-                        .background(if (pairCode.length == 6) palette.stone else palette.stone.copy(alpha = 0.35f))
-                        .clickable(enabled = pairCode.length == 6) {
+                        .background(if (canSubmitPair) palette.stone else palette.stone.copy(alpha = 0.35f))
+                        .clickable(enabled = canSubmitPair) {
                             if (!AdminApiHelper.isLive(app)) {
                                 tvs.add(
                                     0,
@@ -748,14 +840,21 @@ fun TVSubPage(onBack: () -> Unit) {
                                         online = true,
                                     ),
                                 )
+                                pairCode = ""
+                                pairPassword = null
+                                pairError = null
                                 showPairSheet = false
                             } else {
+                                val submitCode = pairCode
+                                val submitPassword = pairPassword
+                                pairBusy = true
+                                pairError = null
                                 scope.launch {
                                     AdminApiHelper.requestJson(
                                         app,
                                         "POST",
                                         "/api/tv/devices",
-                                        JSONObject().put("code", pairCode),
+                                        buildTvPairPayload(submitCode, submitPassword),
                                     ).onSuccess {
                                         val onlineIds = mutableSetOf<String>()
                                         AdminApiHelper.requestJson(app, "GET", "/api/tv/outputs").onSuccess { outRoot ->
@@ -769,16 +868,32 @@ fun TVSubPage(onBack: () -> Unit) {
                                         }
                                         AdminApiHelper.requestJson(app, "GET", "/api/tv/devices")
                                             .onSuccess { applyTvDevicesJson(it, onlineIds) }
+                                        pairBusy = false
+                                        pairCode = ""
+                                        pairPassword = null
+                                        pairError = null
+                                        tvError = null
                                         showPairSheet = false
                                     }.onFailure { err ->
-                                        pairError = err.message ?: "配对码无效或已过期"
+                                        pairBusy = false
+                                        if (isTvPasswordRequired(err)) {
+                                            pairPassword = ""
+                                            pairError = null
+                                        } else {
+                                            pairError = err.message ?: "配对码无效或已过期"
+                                        }
                                     }
                                 }
                             }
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("确认配对", color = palette.inkOnStone, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = if (pairBusy) "正在配对…" else "确认配对",
+                        color = palette.inkOnStone,
+                        fontSize = DesignTokens.TypeSize.body,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             }
         }
@@ -788,56 +903,83 @@ fun TVSubPage(onBack: () -> Unit) {
     val tvToEdit = editingTv
     if (tvToEdit != null) {
         var draftName by remember(tvToEdit.id) { mutableStateOf(tvToEdit.name) }
+        var renameBusy by remember(tvToEdit.id) { mutableStateOf(false) }
+        var renameError by remember(tvToEdit.id) { mutableStateOf<String?>(null) }
         SubPageGlassDialogSheet(
             title = "电视名称",
-            onDismiss = { editingTv = null },
+            onDismiss = { if (!renameBusy) editingTv = null },
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp)) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(DesignTokens.Layout.dockBottomMarginDp))
                         .background(palette.elevated.copy(alpha = 0.78f))
-                        .border(0.7.dp, palette.lineSoft, RoundedCornerShape(14.dp))
-                        .padding(horizontal = 14.dp, vertical = DesignTokens.Layout.dockBottomMarginDp),
+                        .border(DesignTokens.Glass.borderWidth, palette.lineSoft, RoundedCornerShape(DesignTokens.Layout.dockBottomMarginDp))
+                        .padding(horizontal = DesignTokens.Layout.playerCoverRadiusDp, vertical = DesignTokens.Layout.dockBottomMarginDp),
                 ) {
                     if (draftName.isEmpty()) {
                         Text("例如 客厅电视", color = palette.ink3, fontSize = DesignTokens.TypeSize.body)
                     }
                     BasicTextField(
                         value = draftName,
-                        onValueChange = { draftName = it.take(20) },
+                        onValueChange = {
+                            draftName = it.take(20)
+                            renameError = null
+                        },
+                        enabled = !renameBusy,
                         singleLine = true,
                         textStyle = TextStyle(color = palette.inkBright, fontSize = DesignTokens.TypeSize.body),
                         cursorBrush = SolidColor(palette.stone),
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
+                if (!renameError.isNullOrBlank()) {
+                    Text(renameError.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.micro)
+                }
+                val canSaveName = !renameBusy && draftName.trim().isNotEmpty()
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(DesignTokens.Layout.chipHeightDp)
                         .clip(RoundedCornerShape(DesignTokens.Layout.chipRadiusDp))
-                        .background(if (draftName.trim().isNotEmpty()) palette.stone else palette.stone.copy(alpha = 0.35f))
-                        .clickable(enabled = draftName.trim().isNotEmpty()) {
+                        .background(if (canSaveName) palette.stone else palette.stone.copy(alpha = 0.35f))
+                        .clickable(enabled = canSaveName) {
                             val nextName = draftName.trim()
-                            val idx = tvs.indexOfFirst { it.id == tvToEdit.id }
-                            if (idx >= 0) tvs[idx] = tvToEdit.copy(name = nextName)
-                            if (AdminApiHelper.isLive(app)) {
+                            if (!AdminApiHelper.isLive(app)) {
+                                val idx = tvs.indexOfFirst { it.id == tvToEdit.id }
+                                if (idx >= 0) tvs[idx] = tvToEdit.copy(name = nextName)
+                                editingTv = null
+                            } else {
+                                renameBusy = true
+                                renameError = null
                                 scope.launch {
                                     AdminApiHelper.requestJson(
                                         app,
                                         "PUT",
                                         "/api/tv/devices/${tvToEdit.id}",
                                         JSONObject().put("name", nextName),
-                                    )
+                                    ).onSuccess {
+                                        val idx = tvs.indexOfFirst { it.id == tvToEdit.id }
+                                        if (idx >= 0) tvs[idx] = tvs[idx].copy(name = nextName)
+                                        renameBusy = false
+                                        tvError = null
+                                        editingTv = null
+                                    }.onFailure { err ->
+                                        renameBusy = false
+                                        renameError = err.message ?: "重命名电视失败"
+                                    }
                                 }
                             }
-                            editingTv = null
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("保存", color = palette.inkOnStone, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = if (renameBusy) "保存中…" else "保存",
+                        color = palette.inkOnStone,
+                        fontSize = DesignTokens.TypeSize.body,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             }
         }
@@ -1119,24 +1261,26 @@ fun SaySubPage(onBack: () -> Unit) {
     val keptIndices = remember { mutableStateMapOf<String, Int>() }
     var tapHint by remember { mutableStateOf<String?>(null) }
 
-    LazyColumn(
-        flingBehavior = rememberIosFlingBehavior(),
-        contentPadding = PaddingValues(
-            start = DesignTokens.Layout.gutterDp,
-            end = DesignTokens.Layout.gutterDp,
-            top = DesignTokens.Layout.trackCoverRadiusDp,
-            bottom = subPageBottomClearance + navBarBottom(),
-        ),
-        verticalArrangement = Arrangement.spacedBy(26.dp),
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding(),
-    ) {
-        item {
-            GlassBackPill(label = "更多", onClick = onBack)
-        }
+    val listState = rememberLazyListState()
+    val scrolled by remember {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 48 }
+    }
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
-        // ── 1. 首屏舞台 (say-scene, 1:1 复刻 Say.tsx:332-349 + app.css:537-541, 708) ──
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            flingBehavior = rememberIosFlingBehavior(),
+            contentPadding = PaddingValues(
+                start = DesignTokens.Layout.gutterDp,
+                end = DesignTokens.Layout.gutterDp,
+                top = statusTop + DesignTokens.Layout.updateBadgeDp + DesignTokens.Layout.spaceMdDp,
+                bottom = subPageBottomClearance + navBarBottom(),
+            ),
+            verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space5xlDp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            // ── 1. 首屏舞台 (say-scene, 1:1 复刻 Say.tsx:332-349 + app.css:537-541, 708) ──
         item {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -1156,7 +1300,7 @@ fun SaySubPage(onBack: () -> Unit) {
                         contentAlignment = Alignment.Center,
                     ) {
                         Image(
-                            painter = painterResource(R.drawable.fish_idle),
+                            painter = com.trackferry.nativeapp.core.rememberBrandHeroPainter(),
                             contentDescription = "小鱼",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.size(DesignTokens.Layout.playerCoverDp + DesignTokens.Layout.dockHeightDp),
@@ -1737,7 +1881,7 @@ fun SaySubPage(onBack: () -> Unit) {
             val remoteItems = listOf(
                 Triple(TfIcon.Pause, "pause", listOf("暂停", "暂停播放", "先停一下")),
                 Triple(TfIcon.Play, "resume", listOf("继续", "继续播放", "接着放")),
-                Triple(TfIcon.Close, "stop", listOf("停止", "停止播放", "别放了")),
+                Triple(TfIcon.Close, "stop", listOf("停止", "停止播放", "别放了", "关机", "闭嘴", "不听了")),
                 Triple(TfIcon.Prev, "previous", listOf("上一首", "换上一首")),
                 Triple(TfIcon.Next, "next", listOf("下一首", "切歌", "换一首")),
             )
@@ -1916,6 +2060,15 @@ fun SaySubPage(onBack: () -> Unit) {
                 }
             }
         }
+        }
+
+        SubPageFloatingTopBar(
+            title = "怎么说",
+            scrolled = scrolled,
+            onBack = onBack,
+            onScrollTop = { sayScope.launch { listState.animateScrollToItem(0) } },
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
     }
 }
 
@@ -2019,7 +2172,7 @@ private fun evaluateSayVerdict(input: String): Pair<Boolean, String> {
         }
         q == "暂停" || q == "暂停播放" -> false to "播放控制：暂停，小爱自己做"
         q == "继续" || q == "继续播放" -> false to "播放控制：继续，小爱自己做"
-        q == "停止" || q == "停止播放" -> false to "播放控制：停止，小爱自己做"
+        q in listOf("停止", "停止播放", "别放了", "关机", "闭嘴", "安静", "别唱了", "不听了", "晚安") -> false to "播放控制：停止，小爱自己做"
         q == "下一首" || q == "上一首" -> false to "播放控制：$q，小爱自己做"
         q.contains("取消收藏") || q.contains("移出收藏") -> true to "放歌时说：移出收藏"
         q.contains("收藏这首") || q.contains("加收藏") -> true to "放歌时说：加入收藏"
@@ -2054,81 +2207,6 @@ private fun evaluateSayVerdict(input: String): Pair<Boolean, String> {
 // ═════════════════════════════════════════════════════════════════════════════
 // 4. 流转子页 (FlowSubPage —— 1:1 复刻 FlowPage.tsx + River.tsx + step_30_shot_1)
 // ═════════════════════════════════════════════════════════════════════════════
-
-private data class FlowLayerProbe(
-    val sourceKey: String,
-    val name: String,
-    val stateLabel: String, // "命中" | "未找到" | "跳过"
-    val ms: Int,
-    val isHit: Boolean,
-)
-
-private data class FlowTakeoverStep(
-    val atSec: String,
-    val label: String,
-    val ok: Boolean = true,
-)
-
-private data class FlowRecord(
-    val id: String,
-    val said: String,
-    val deviceId: String,
-    val device: String,
-    val timeLabel: String,
-    val songTitle: String,
-    val artist: String,
-    val artwork: ArtworkPalette,
-    val coverUrl: String? = null,
-    val hitSourceKey: String, // "library" | "subsonic-*" | "kuwo" | "kugou" | "migu" | "netease" | "xiaomi"
-    val hitSourceName: String,
-    val hitOrigin: String = "",
-    val kind: String = "command", // "command" | "push" | "try" | "test"
-    val listName: String = "",
-    val seenMs: Long = 0L,
-    val heardMs: Int,
-    val lookupMs: Int,
-    val takeoverMs: Int,
-    val soundMs: Int,
-    val basis: String,
-    val xiaoaiAnswer: String,
-    val probes: List<FlowLayerProbe>,
-    val steps: List<FlowTakeoverStep>,
-    val isTry: Boolean = false,
-) {
-    val totalMs: Int get() = (heardMs + lookupMs + takeoverMs + soundMs).coerceAtLeast(1)
-    val isNative: Boolean get() = hitSourceKey == "xiaomi"
-}
-
-/** 1:1 复刻 Web `River.tsx:43-76` `buildLanes`：根据启用音源与本次流经节点动态生成河道（支持 Subsonic 服务器）。 */
-private fun buildFlowLanes(activeOnline: List<String>, record: FlowRecord?): List<Pair<String, String>> {
-    val builtins = listOf("kuwo", "kugou", "migu", "netease")
-    val activeSet = activeOnline.toSet()
-    val visitedSet = buildSet {
-        record?.probes?.forEach { add(it.sourceKey) }
-        if (record != null && !record.isNative && record.hitSourceKey.isNotBlank()) add(record.hitSourceKey)
-    }
-    val servers = mutableListOf<String>()
-    fun pushServer(name: String) {
-        if (SourceCatalog.isServer(name) && name !in servers) servers.add(name)
-    }
-    activeOnline.forEach { pushServer(it) }
-    record?.probes?.forEach { pushServer(it.sourceKey) }
-    if (record != null && !record.isNative) pushServer(record.hitSourceKey)
-
-    val hasHub = servers.isNotEmpty()
-    val keptBuiltins = builtins.filter { b ->
-        if (!hasHub) activeOnline.isEmpty() || b in activeSet || b in visitedSet
-        else b in activeSet || b in visitedSet
-    }.ifEmpty { if (!hasHub) builtins else emptyList() }
-
-    val keys = buildList {
-        add("library")
-        addAll(servers)
-        addAll(keptBuiltins)
-        add("xiaomi")
-    }
-    return keys.map { k -> k to SourceCatalog.stopLabel(k) }
-}
 
 private data class FlowSpeakerEar(
     val id: String,
@@ -2304,29 +2382,38 @@ fun FlowSubPage(onBack: () -> Unit) {
 
     var activeOnlineSources by remember { mutableStateOf<List<String>>(emptyList()) }
     var selectedEarId by remember { mutableStateOf("") } // "" = 全部
-    var selectedRecordId by remember { mutableStateOf<String?>(records.firstOrNull()?.id) }
+    // 空的表示跟着最新的走
+    var selectedRecordId by remember { mutableStateOf<String?>(null) }
+    // 正在看点开的那条时来了新的，只提示
+    var hasNewer by remember { mutableStateOf(false) }
+    var openedChain by remember { mutableStateOf<String?>(null) }
+    // 只用来断开连播的接管记录
+    val cuts = remember { mutableStateListOf<FlowRecord>() }
+    // 点开连播时读到的，按音箱放，只给点开的那段用
+    val older = remember { mutableStateMapOf<String, List<FlowRecord>>() }
+    val liveRecords = remember { mutableStateMapOf<String, FlowRecord>() }
+    var clockSkewMs by remember { mutableStateOf(0L) }
+    val serverNow = { System.currentTimeMillis() + clockSkewMs }
     var tryText by remember { mutableStateOf("") }
+    var tryBusy by remember { mutableStateOf(false) }
+    var tryError by remember { mutableStateOf<String?>(null) }
+
+    fun formatClock(ms: Long, fallback: String = ""): String {
+        if (ms > 0L) {
+            val zdt = runCatching {
+                java.time.Instant.ofEpochMilli(ms).atZone(java.time.ZoneId.systemDefault())
+            }.getOrNull()
+            if (zdt != null) return "%02d:%02d".format(zdt.hour, zdt.minute)
+        }
+        return fallback.let { if (it.length >= 16) it.substring(11, 16) else it }.ifBlank { "--:--" }
+    }
+    val cover = { id: String ->
+        val baseUrl = app?.activeBaseUrl().orEmpty()
+        if (app == null || baseUrl.isBlank()) null else app.apiService.coverUrl(baseUrl, id).ifBlank { null }
+    }
 
     LaunchedEffect(app, flowIsLive) {
         if (!flowIsLive || app == null) return@LaunchedEffect
-        val baseUrl = app.activeBaseUrl()
-        fun formatClock(ms: Long, fallback: String = ""): String {
-            if (ms > 0L) {
-                val zdt = runCatching {
-                    java.time.Instant.ofEpochMilli(ms).atZone(java.time.ZoneId.systemDefault())
-                }.getOrNull()
-                if (zdt != null) return "%02d:%02d".format(zdt.hour, zdt.minute)
-            }
-            return fallback.let { if (it.length >= 16) it.substring(11, 16) else it }.ifBlank { "--:--" }
-        }
-        fun stepNameZh(step: String): String = when (step) {
-            "hush", "quiet", "stop", "pause" -> "压住小爱"
-            "play", "push", "url", "send" -> "推送音频"
-            "verify", "playing", "landed", "confirm" -> "确认出声"
-            "abort", "cancel" -> "已取消"
-            "error", "fail" -> "失败"
-            else -> step
-        }
 
         // 1) 先学习启用的在线音源与 Subsonic 名称/角标（对齐 FlowPage.tsx:109-114）
         AdminApiHelper.requestJson(app, "GET", "/api/sources").onSuccess { srcRoot ->
@@ -2340,267 +2427,165 @@ fun FlowSubPage(onBack: () -> Unit) {
             }
         }
 
-        // 2) 拉取接管运行记录（补全主动推送/连播记录与真实接管步骤耗时，对齐 FlowPage.tsx:108, 135-137）
-        val runsByCmdId = mutableMapOf<Long, JSONObject>()
-        val pushRecords = mutableListOf<FlowRecord>()
-        AdminApiHelper.requestJson(app, "GET", "/api/takeover/runs?limit=120").onSuccess { runsRoot ->
-            val rArr = runsRoot.optJSONArray("runs") ?: return@onSuccess
-            for (i in 0 until rArr.length()) {
-                val r = rArr.optJSONObject(i) ?: continue
-                val rKind = r.optString("kind")
-                val cmdId = r.optLong("command_id", 0L)
-                if (rKind == "command" && cmdId > 0L) {
-                    runsByCmdId[cmdId] = r
-                } else if (rKind == "push") {
-                    val rid = r.optLong("id", i.toLong())
-                    val startedMs = r.optLong("started_ms", 0L)
-                    val title = r.optString("title").ifBlank { r.optString("query").ifBlank { "推送音频" } }
-                    val artist = r.optString("artist")
-                    val devId = r.optString("device_id")
-                    val devName = r.optString("device_name").ifBlank { devId.ifBlank { "音箱" } }
-                    val src = r.optString("source").ifBlank { "library" }
-                    val origin = r.optString("origin")
-                    val listName = r.optString("list")
-                    val cov = r.optString("cover")
-                    val coverUrl = if (cov.isNotBlank() && baseUrl.isNotBlank()) app.apiService.coverUrl(baseUrl, cov) else null
-                    val stepsArr = r.optJSONArray("steps")
-                    var landedMs = 0
-                    val steps = buildList {
-                        if (stepsArr != null) {
-                            for (j in 0 until stepsArr.length()) {
-                                val st = stepsArr.optJSONObject(j) ?: continue
-                                val atMs = st.optInt("at_ms", 0)
-                                val stCode = st.optString("step")
-                                if (stCode in setOf("playing", "verify", "landed", "confirm") && landedMs == 0) landedMs = atMs
-                                add(
-                                    FlowTakeoverStep(
-                                        atSec = String.format(java.util.Locale.US, "%.1fs", atMs / 1000f),
-                                        label = st.optString("detail").ifBlank { stepNameZh(stCode) },
-                                        ok = st.optBoolean("ok", stCode != "error" && stCode != "fail"),
-                                    ),
-                                )
-                            }
-                        }
-                    }
-                    val totalDur = r.optInt("ms", landedMs).coerceAtLeast(300)
-                    pushRecords.add(
-                        FlowRecord(
-                            id = "r$rid",
-                            said = if (listName.isNotBlank()) "连播 $listName · $title" else title,
-                            deviceId = devId,
-                            device = devName,
-                            timeLabel = formatClock(startedMs),
-                            songTitle = title,
-                            artist = artist,
-                            artwork = ClientApiService.paletteForSeed("push-$rid-$title"),
-                            coverUrl = coverUrl,
-                            hitSourceKey = src,
-                            hitSourceName = SourceCatalog.sourceDisplayName(src, origin),
-                            hitOrigin = SourceCatalog.resolveOrigin(origin).orEmpty(),
-                            kind = "push",
-                            listName = listName,
-                            seenMs = startedMs,
-                            heardMs = 0,
-                            lookupMs = 0,
-                            takeoverMs = (landedMs.takeIf { it > 0 } ?: (totalDur / 2)),
-                            soundMs = (totalDur - (landedMs.takeIf { it > 0 } ?: (totalDur / 2))).coerceAtLeast(180),
-                            basis = if (listName.isNotBlank()) "主动推送歌单「$listName」到 $devName" else "主动推送《$title》到 $devName",
-                            xiaoaiAnswer = "",
-                            probes = emptyList(),
-                            steps = steps,
-                        ),
-                    )
+        // 2) 历史：语音口令配上它的接管记录，加上手动点播
+        suspend fun loadHistory() {
+            val runs = mutableListOf<JSONObject>()
+            AdminApiHelper.requestJson(app, "GET", "/api/takeover/runs?limit=120&keep_requests=1").onSuccess { root ->
+                val arr = root.optJSONArray("runs") ?: return@onSuccess
+                for (i in 0 until arr.length()) arr.optJSONObject(i)?.let(runs::add)
+            }
+            AdminApiHelper.requestJson(app, "GET", "/api/commands?limit=50").onSuccess { root ->
+                val byCommand = runs.filter { it.optString("kind") == "command" }.associateBy { it.optLong("command_id", 0L) }
+                val arr = root.optJSONArray("commands") ?: JSONArray()
+                val said = (0 until arr.length()).mapNotNull { i ->
+                    arr.optJSONObject(i)?.let { flowOfCommand(it, byCommand[it.optLong("id", -1L)], cover, ::formatClock) }
+                }
+                val sent = runs.filter { it.optString("kind") == "push" }.map { flowOfPush(it, cover, ::formatClock) }
+                // 试过的和点开的那条留着，不被重新读取换掉
+                val kept = (records + liveRecords.values).filter { it.isTry || it.id == selectedRecordId }
+                cuts.clear()
+                cuts.addAll(runs.filter { it.optString("kind") != "push" }.map { flowOfRun(it, cover, ::formatClock) })
+                records.clear()
+                records.addAll((said + sent + kept).distinctBy { it.id })
+            }
+        }
+        loadHistory()
+
+        // 3) 实时：正在走的这一条，走到哪就亮到哪
+        var newest = 0L
+        var connected = false
+        fun take(f: JSONObject, first: Boolean) {
+            if (f.optString("kind") == "try") return // 试一句由下面的输入框自己记
+            val r = flowOfLive(f, serverNow(), cover, ::formatClock)
+            // 点播刚开始时还没有接管编号，有了之后换成同一条
+            if (r.id != "f${f.optLong("id")}") {
+                liveRecords.remove("f${f.optLong("id")}")
+                if (selectedRecordId == "f${f.optLong("id")}") selectedRecordId = r.id
+                if (openedChain == "f${f.optLong("id")}") openedChain = r.id
+            }
+            liveRecords[r.id] = r
+            val id = f.optLong("id")
+            if (id > newest) {
+                newest = id
+                if (!first && selectedRecordId != null && flowShown(r, selectedEarId)) hasNewer = true
+            }
+        }
+        AdminApiHelper.streamSse(app, "/api/live") { event, data ->
+            if (event != "hello" && event != "flow") return@streamSse
+            val body = runCatching { JSONObject(data) }.getOrNull() ?: return@streamSse
+            withContext(Dispatchers.Main) {
+                if (event == "hello") {
+                    clockSkewMs = body.optLong("now_ms", System.currentTimeMillis()) - System.currentTimeMillis()
+                    // 断线期间放完的，改从历史里看；第一次连上时上面刚读过
+                    if (connected) loadHistory()
+                    connected = true
+                    liveRecords.clear()
+                    val flows = body.optJSONArray("flows") ?: JSONArray()
+                    for (i in 0 until flows.length()) flows.optJSONObject(i)?.let { take(it, first = newest == 0L) }
+                } else {
+                    take(body, first = false)
                 }
             }
         }
+    }
 
-        // 3) 拉取语音口令记录并关联真实接管步骤、封面与上游来源
-        AdminApiHelper.requestJson(app, "GET", "/api/commands?limit=50").onSuccess { root ->
-            val arr = root.optJSONArray("commands") ?: return@onSuccess
-            val remote = buildList {
-                for (i in 0 until arr.length()) {
-                    val c = arr.optJSONObject(i) ?: continue
-                    val cmdId = c.optLong("id", i.toLong())
-                    val id = "c$cmdId"
-                    val said = c.optString("query").ifBlank { c.optString("text") }
-                    val seenMs = c.optLong("seen_ms", 0L)
-                    val at = formatClock(seenMs, c.optString("created_at"))
-                    val route = c.optJSONObject("route")
-                    val title = route?.optString("title").orEmpty()
-                        .ifBlank { c.optString("intent_title") }
-                        .ifBlank { said.take(16) }
-                    val artist = route?.optString("artist").orEmpty()
-                        .ifBlank { c.optString("intent_artist") }
-                    val src = route?.optString("source").orEmpty()
-                        .ifBlank { route?.optString("layer").orEmpty() }
-                        .ifBlank { if (c.optString("stage") == "taken_over") "library" else "native" }
-                    val origin = route?.optString("origin").orEmpty()
-                    val cov = route?.optString("cover").orEmpty()
-                    val coverUrl = if (cov.isNotBlank() && baseUrl.isNotBlank()) app.apiService.coverUrl(baseUrl, cov) else null
-                    val stageLabel = when (c.optString("stage")) {
-                        "taken_over" -> "已接管播放"
-                        "observed" -> "仅观察记录"
-                        "native" -> "交回小爱原声"
-                        "skipped" -> "已跳过"
-                        else -> "已记录"
-                    }
-                    val decision = route?.optString("decision").orEmpty()
-                    val reason = route?.optString("reason").orEmpty()
-                    val basisText = buildString {
-                        val bArr = route?.optJSONArray("basis")
-                        if (bArr != null && bArr.length() > 0) {
-                            val parts = (0 until bArr.length()).mapNotNull { idx ->
-                                val f = bArr.optJSONObject(idx) ?: return@mapNotNull null
-                                val label = f.optString("name").ifBlank { f.optString("label") }
-                                val value = f.optString("text").ifBlank { f.optString("value") }.ifBlank { f.optString("detail") }
-                                listOf(label, value).filter { it.isNotBlank() }.joinToString("：").ifBlank { null }
-                            }
-                            append(parts.joinToString(" · "))
-                        }
-                    }.ifBlank { reason }.ifBlank { stageLabel }
-
-                    val parsedProbes = buildList {
-                        val layersArr = route?.optJSONArray("layers")
-                        if (layersArr != null) {
-                            for (j in 0 until layersArr.length()) {
-                                val l = layersArr.optJSONObject(j) ?: continue
-                                val lName = l.optString("name")
-                                val lState = l.optString("state")
-                                val isHit = lState == "hit" || lState == "ok" || lState == "selected"
-                                val stateLabel = when (lState) {
-                                    "hit", "ok", "selected" -> "命中"
-                                    "miss", "empty", "not_found" -> "未找到"
-                                    "skip", "skipped", "off", "disabled" -> "跳过"
-                                    else -> l.optString("detail").ifBlank { lState.ifBlank { "已探测" } }
-                                }
-                                add(
-                                    FlowLayerProbe(
-                                        sourceKey = lName.ifBlank { "library" },
-                                        name = SourceCatalog.stopLabel(lName),
-                                        stateLabel = stateLabel,
-                                        ms = l.optInt("ms", 0),
-                                        isHit = isHit,
-                                    ),
-                                )
-                            }
-                        }
-                    }
-
-                    val heardMsVal = (c.optLong("seen_ms", 0L) - c.optLong("upstream_ms", 0L)).coerceIn(0L, 60_000L).toInt()
-                    val lookupMsVal = route?.optInt("ms", 0) ?: 0
-                    val linkedRun = runsByCmdId[cmdId]
-                    var takeoverMsVal = 0
-                    var soundMsVal = 0
-                    val parsedSteps = buildList {
-                        val rSteps = linkedRun?.optJSONArray("steps")
-                        if (rSteps != null && rSteps.length() > 0) {
-                            var landedAt = 0
-                            for (j in 0 until rSteps.length()) {
-                                val st = rSteps.optJSONObject(j) ?: continue
-                                val atMs = st.optInt("at_ms", 0)
-                                val stCode = st.optString("step")
-                                if (stCode in setOf("playing", "verify", "landed", "confirm") && landedAt == 0) landedAt = atMs
-                                add(
-                                    FlowTakeoverStep(
-                                        atSec = String.format(java.util.Locale.US, "%.1fs", atMs / 1000f),
-                                        label = st.optString("detail").ifBlank { stepNameZh(stCode) },
-                                        ok = st.optBoolean("ok", stCode != "error" && stCode != "fail"),
-                                    ),
-                                )
-                            }
-                            val runTotal = linkedRun.optInt("ms", landedAt).coerceAtLeast(landedAt)
-                            takeoverMsVal = if (landedAt > 0) landedAt else runTotal
-                            soundMsVal = (runTotal - takeoverMsVal).coerceAtLeast(if (decision != "native") 300 else 0)
-                        } else {
-                            add(FlowTakeoverStep("0.0s", "收到音箱口令「${said.take(18)}」"))
-                            if (lookupMsVal > 0) {
-                                add(FlowTakeoverStep(String.format(java.util.Locale.US, "%.1fs", lookupMsVal / 1000f), "路由决策：$decision · $basisText"))
-                            }
-                            if (stageLabel.isNotBlank()) {
-                                add(FlowTakeoverStep(String.format(java.util.Locale.US, "%.1fs", (heardMsVal + lookupMsVal) / 1000f), stageLabel, ok = c.optString("stage") != "skipped"))
-                            }
-                        }
-                    }
-
-                    val normalizedHitKey = when {
-                        decision == "native" || src == "native" || src == "xiaomi" -> "xiaomi"
-                        else -> src
-                    }
-                    val resolvedOrigin = if (normalizedHitKey == "xiaomi") "" else SourceCatalog.resolveOrigin(origin).orEmpty()
-                    add(
-                        FlowRecord(
-                            id = id,
-                            said = said.ifBlank { "语音点歌" },
-                            deviceId = c.optString("device_id"),
-                            device = c.optString("device_name").ifBlank { c.optString("device_id", "音箱") },
-                            timeLabel = at,
-                            songTitle = title,
-                            artist = artist,
-                            artwork = ClientApiService.paletteForSeed("cmd-$cmdId-$title"),
-                            coverUrl = coverUrl,
-                            hitSourceKey = normalizedHitKey,
-                            hitSourceName = if (normalizedHitKey == "xiaomi") "小爱原声" else SourceCatalog.sourceDisplayName(normalizedHitKey, origin),
-                            hitOrigin = resolvedOrigin,
-                            kind = "command",
-                            seenMs = seenMs,
-                            heardMs = heardMsVal,
-                            lookupMs = lookupMsVal,
-                            takeoverMs = takeoverMsVal,
-                            soundMs = soundMsVal,
-                            basis = basisText,
-                            xiaoaiAnswer = c.optString("answer", ""),
-                            probes = parsedProbes,
-                            steps = parsedSteps,
-                        ),
-                    )
-                }
-            }
-            val merged = (remote + pushRecords).sortedByDescending { it.seenMs }.take(24)
-            records.clear()
-            records.addAll(merged)
-            if (selectedRecordId == null) selectedRecordId = merged.firstOrNull()?.id
+    val filteredRecords by remember {
+        derivedStateOf {
+            (liveRecords.values + records.filter { it.id !in liveRecords })
+                .filter { flowShown(it, selectedEarId) }
+                .sortedByDescending { it.seenMs }
         }
     }
-
-    val filteredRecords = remember(records.toList(), selectedEarId) {
-        records.filter { selectedEarId.isEmpty() || it.isTry || it.deviceId == selectedEarId }
+    val rows by remember {
+        derivedStateOf {
+            val device = filteredRecords.firstOrNull { it.id == openedChain }?.deviceId
+            flowRows((filteredRecords + cuts).sortedByDescending { it.seenMs }, openedChain, older[device].orEmpty())
+        }
     }
-    val activeRecord = filteredRecords.firstOrNull { it.id == selectedRecordId } ?: filteredRecords.firstOrNull()
+    val activeRecord = filteredRecords.firstOrNull { it.id == selectedRecordId }
+        ?: selectedRecordId?.let { id -> older.values.firstNotNullOfOrNull { list -> list.firstOrNull { it.id == id && !it.cut } } }
+        ?: filteredRecords.firstOrNull { selectedEarId.isNotEmpty() && it.open && it.phase.isNotEmpty() }
+        ?: filteredRecords.firstOrNull()
+    val latestRecord by rememberUpdatedState(activeRecord)
 
-    var progress by remember(activeRecord?.id) { mutableFloatStateOf(0f) }
+    // 走到第几毫秒。只在绘制和派生状态里读，不带动整页重组。
+    var headMs by remember(activeRecord?.id) { mutableFloatStateOf(0f) }
     var playing by remember(activeRecord?.id) { mutableStateOf(activeRecord != null) }
-
-    LaunchedEffect(activeRecord?.id, playing) {
-        if (activeRecord == null || !playing) return@LaunchedEffect
-        while (playing && progress < 1f) {
-            delay(28L)
-            progress = (progress + 0.014f).coerceAtMost(1f)
-            if (progress >= 1f) playing = false
+    var following by remember(activeRecord?.id) {
+        mutableStateOf(activeRecord?.let { it.pending || (it.open && serverNow() - it.startMs < 6_000L) } == true)
+    }
+    val flowTabActive = LocalTabActive.current
+    LaunchedEffect(activeRecord?.id, playing, following, flowTabActive) {
+        if (!playing || !flowTabActive) return@LaunchedEffect
+        var last = 0L
+        while (playing) {
+            androidx.compose.runtime.withFrameNanos { now ->
+                val r = latestRecord ?: return@withFrameNanos
+                val dt = if (last == 0L) 0f else (now - last) / 1_000_000f
+                last = now
+                if (following) {
+                    headMs = (serverNow() - r.startMs).coerceAtLeast(0L).toFloat()
+                    if (!r.pending && r.decided) headMs = headMs.coerceAtMost(r.totalMs.toFloat())
+                } else {
+                    // 太短的放慢、太长的加快，都看得清
+                    headMs += dt * r.totalMs / r.totalMs.coerceIn(1_600, 6_000)
+                }
+                if (headMs >= r.totalMs && !(following && (r.pending || !r.decided))) {
+                    headMs = r.totalMs.toFloat()
+                    playing = false
+                }
+            }
         }
+    }
+    // 停下来之后又有新进展（比如刚出声），接着走
+    LaunchedEffect(activeRecord?.id, activeRecord?.totalMs, activeRecord?.pending) {
+        if (following && !playing && activeRecord != null && headMs < activeRecord.totalMs) playing = true
     }
 
     val listeningEars = ears.filter { it.listening && (selectedEarId.isEmpty() || it.id == selectedEarId) }
-    val currentMs = if (activeRecord != null) (progress * activeRecord.totalMs).roundToInt() else 0
-    val phaseLabel = if (activeRecord == null) {
-        ""
-    } else {
-        when {
-            currentMs < activeRecord.heardMs -> "听到了"
-            currentMs < activeRecord.heardMs + activeRecord.lookupMs -> "正在查找"
-            activeRecord.isNative -> "交给小爱"
-            currentMs < activeRecord.heardMs + activeRecord.lookupMs + activeRecord.takeoverMs -> "正在接管"
-            else -> "已出声"
+    val phaseLabel by remember { derivedStateOf { latestRecord?.let { flowPhase(it, headMs) }.orEmpty() } }
+
+    fun followNewest() {
+        selectedRecordId = null
+        hasNewer = false
+    }
+
+    /** 展开一段连播，把这台音箱更早的也读进来。 */
+    fun openChain(row: FlowRow) {
+        openedChain = if (row.open) null else row.record.id
+        if (row.open) {
+            // 看的就是这一段，收起后照旧跟着最新的走
+            if (row.songs.any { it.id == selectedRecordId }) followNewest()
+            return
         }
+        selectedRecordId = row.record.id
+        if (row.record.id == filteredRecords.firstOrNull()?.id) hasNewer = false
+        val api = app ?: return
+        if (!flowIsLive) return
+        flowScope.launch {
+            AdminApiHelper.requestJson(api, "GET", "/api/takeover/runs?limit=$FLOW_OLDER&device_id=${java.net.URLEncoder.encode(row.record.deviceId, "UTF-8")}").onSuccess { root ->
+                val arr = root.optJSONArray("runs") ?: return@onSuccess
+                older[row.record.deviceId] = (0 until arr.length()).mapNotNull(arr::optJSONObject).map { flowOfRun(it, cover, ::formatClock) }
+            }
+        }
+    }
+
+    fun replay() {
+        following = false
+        headMs = 0f
+        playing = true
     }
 
     fun submitTrySentence() {
         val q = tryText.trim()
-        if (q.isEmpty()) return
+        if (q.isEmpty() || tryBusy) return
         app?.haptics?.lightTick()
-        tryText = ""
+        tryError = null
+        followNewest() // 自己试的，出来就看，之后照旧跟着最新的走
         val targetDevice = ears.firstOrNull { it.id == selectedEarId } ?: ears.firstOrNull()
             ?: FlowSpeakerEar("", "试一句", listening = false, everySec = 0f, lastMs = 0, recorded = 0, ignored = 0)
         if (AdminApiHelper.isLive(app)) {
+            tryBusy = true
             flowScope.launch {
                 AdminApiHelper.requestJson(app, "POST", "/api/route/try", JSONObject().put("text", q))
                     .onSuccess { res ->
@@ -2609,56 +2594,9 @@ fun FlowSubPage(onBack: () -> Unit) {
                         val reason = route.optString("reason")
                         val src = route.optString("source").ifBlank { if (decision == "native") "xiaomi" else "library" }
                         val hitKey = if (decision == "native" || src == "native") "xiaomi" else src
-                        val hitName = when {
-                            hitKey == "library" -> "曲库"
-                            hitKey == "kuwo" -> "酷我"
-                            hitKey == "kugou" -> "酷狗"
-                            hitKey == "migu" -> "咪咕"
-                            hitKey == "netease" -> "网易云"
-                            hitKey == "xiaomi" -> "小爱原声"
-                            hitKey.startsWith("subsonic-") -> SourceCatalog.stopLabel(hitKey)
-                            else -> hitKey
-                        }
-                        val probes = buildList {
-                            val layers = route.optJSONArray("layers")
-                            if (layers != null) {
-                                for (j in 0 until layers.length()) {
-                                    val l = layers.optJSONObject(j) ?: continue
-                                    val lName = l.optString("name")
-                                    val lState = l.optString("state")
-                                    val isHit = lState == "hit" || lState == "ok" || lState == "selected"
-                                    val stLbl = when (lState) {
-                                        "hit", "ok", "selected" -> "命中"
-                                        "miss", "empty", "not_found" -> "未找到"
-                                        "skip", "skipped", "off" -> "跳过"
-                                        else -> l.optString("detail").ifBlank { lState.ifBlank { "已探测" } }
-                                    }
-                                    val nm = when {
-                                        lName == "library" -> "曲库"
-                                        lName == "kuwo" -> "酷我"
-                                        lName == "kugou" -> "酷狗"
-                                        lName == "migu" -> "咪咕"
-                                        lName == "netease" -> "网易云"
-                                        lName == "xiaomi" -> "小爱"
-                                        lName.startsWith("subsonic-") -> SourceCatalog.stopLabel(lName)
-                                        else -> lName
-                                    }
-                                    add(FlowLayerProbe(lName.ifBlank { "library" }, nm, stLbl, l.optInt("ms", 0), isHit))
-                                }
-                            }
-                        }
-                        val basisStr = buildString {
-                            val bArr = route.optJSONArray("basis")
-                            if (bArr != null && bArr.length() > 0) {
-                                val parts = (0 until bArr.length()).mapNotNull { idx ->
-                                    val f = bArr.optJSONObject(idx) ?: return@mapNotNull null
-                                    val label = f.optString("name").ifBlank { f.optString("label") }
-                                    val value = f.optString("text").ifBlank { f.optString("value") }.ifBlank { f.optString("detail") }
-                                    listOf(label, value).filter { it.isNotBlank() }.joinToString("：").ifBlank { null }
-                                }
-                                append(parts.joinToString(" · "))
-                            }
-                        }.ifBlank { reason }.ifBlank { "路由决策：$decision" }
+                        val hitName = if (hitKey == "xiaomi") "小爱原声" else SourceCatalog.sourceDisplayName(hitKey, route.optString("origin"))
+                        val probes = flowProbes(route.optJSONArray("layers"))
+                        val basisStr = flowBasis(route).ifBlank { reason }.ifBlank { "路由决策：$decision" }
                         val ms = route.optInt("ms", 0)
                         val rec = FlowRecord(
                             id = "try_${System.currentTimeMillis()}",
@@ -2680,15 +2618,21 @@ fun FlowSubPage(onBack: () -> Unit) {
                             probes = probes,
                             steps = listOf(FlowTakeoverStep(String.format(java.util.Locale.US, "%.1fs", ms / 1000f), "预览完成 · $basisStr")),
                             isTry = true,
+                            kind = "try",
+                            seenMs = serverNow(),
                         )
                         records.add(0, rec)
-                        selectedRecordId = rec.id
-                        progress = 0f
-                        playing = true
+                        tryText = ""
+                        tryError = null
                     }
+                    .onFailure { err ->
+                        tryError = err.message ?: "试一句请求失败"
+                    }
+                tryBusy = false
             }
             return
         }
+        tryText = ""
         val verdict = evaluateSayVerdict(q)
         val isNative = !verdict.first
         val clean = q.replace(Regex("^(小爱同学[，, ]*)?(播放|放一首|我想听|来一首|帮我放|唱一首)"), "").trim()
@@ -2745,31 +2689,32 @@ fun FlowSubPage(onBack: () -> Unit) {
                 )
             },
             isTry = true,
+            kind = "try",
+            seenMs = serverNow(),
         )
         records.add(0, newRec)
-        selectedRecordId = newRec.id
-        progress = 0f
-        playing = true
     }
 
-    LazyColumn(
-        flingBehavior = rememberIosFlingBehavior(),
-        contentPadding = PaddingValues(
-            start = DesignTokens.Layout.gutterDp,
-            end = DesignTokens.Layout.gutterDp,
-            top = DesignTokens.Layout.trackCoverRadiusDp,
-            bottom = subPageBottomClearance + navBarBottom(),
-        ),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding(),
-    ) {
-        item {
-            GlassBackPill(label = "更多", onClick = onBack)
-        }
+    val listState = rememberLazyListState()
+    val scrolled by remember {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 48 }
+    }
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
-        // 横向音箱筛选胶囊条（1:1 对齐 step_30_shot_1.png）
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            flingBehavior = rememberIosFlingBehavior(),
+            contentPadding = PaddingValues(
+                start = DesignTokens.Layout.gutterDp,
+                end = DesignTokens.Layout.gutterDp,
+                top = statusTop + DesignTokens.Layout.updateBadgeDp + DesignTokens.Layout.spaceMdDp,
+                bottom = subPageBottomClearance + navBarBottom(),
+            ),
+            verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space3xlDp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            // 横向音箱筛选胶囊条（1:1 对齐 step_30_shot_1.png）
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp)) {
                 item {
@@ -2781,7 +2726,7 @@ fun FlowSubPage(onBack: () -> Unit) {
                         onClick = {
                             app?.haptics?.lightTick()
                             selectedEarId = ""
-                            selectedRecordId = records.firstOrNull()?.id
+                            followNewest()
                         },
                     )
                 }
@@ -2794,7 +2739,7 @@ fun FlowSubPage(onBack: () -> Unit) {
                         onClick = {
                             app?.haptics?.lightTick()
                             selectedEarId = ear.id
-                            selectedRecordId = records.firstOrNull { it.deviceId == ear.id || it.isTry }?.id
+                            followNewest()
                         },
                     )
                 }
@@ -2805,7 +2750,7 @@ fun FlowSubPage(onBack: () -> Unit) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = activeRecord?.let { "“${it.said}”" } ?: "等一句话",
+                    text = activeRecord?.let { if (it.isPush) it.said else "“${it.said}”" } ?: "等一句话",
                     color = palette.inkBright,
                     fontSize = 30.sp,
                     lineHeight = 36.sp,
@@ -2818,10 +2763,11 @@ fun FlowSubPage(onBack: () -> Unit) {
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                     ) {
                         Text(phaseLabel, color = palette.inkBright, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                        if (!activeRecord.isNative) {
-                            Text("${activeRecord.songTitle}　${activeRecord.artist}", color = palette.ink2, fontSize = 14.sp)
+                        val songLine = listOf(activeRecord.songTitle.takeIf { !activeRecord.isPush || it != activeRecord.said }.orEmpty(), activeRecord.artist).filter { it.isNotBlank() }.joinToString("　")
+                        if (!activeRecord.isNative && songLine.isNotBlank()) {
+                            Text(songLine, color = palette.ink2, fontSize = 14.sp)
                         }
-                        // .flow-from 胶囊（对齐 FlowPage.tsx:198-202：含 Subsonic 上游双层角标与「经 Subsonic」标）
+                        if (activeRecord.decided) // .flow-from 胶囊（对齐 FlowPage.tsx:198-202：含 Subsonic 上游双层角标与「经 Subsonic」标）
                         Row(
                             modifier = Modifier
                                 .clip(CircleShape)
@@ -2861,12 +2807,13 @@ fun FlowSubPage(onBack: () -> Unit) {
         item {
             FlowVerticalRiverStage(
                 record = activeRecord,
-                progress = progress,
+                timeMs = { headMs },
+                serverNowMs = serverNow,
                 listeningNames = listeningEars.map { it.name },
                 activeOnlineSources = activeOnlineSources,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(DesignTokens.Layout.playerCoverDp * 6),
+                    .height(DesignTokens.Layout.flowStageDp),
             )
         }
 
@@ -2875,19 +2822,19 @@ fun FlowSubPage(onBack: () -> Unit) {
             item {
                 FlowTimelineScrub(
                     record = activeRecord,
-                    progress = progress,
+                    timeMs = { headMs },
                     playing = playing,
+                    live = following && activeRecord.open,
                     onTogglePlay = {
-                        if (progress >= 0.99f) {
-                            progress = 0f
-                            playing = true
-                        } else {
+                        if (headMs >= activeRecord.totalMs * 0.99f) replay() else {
+                            following = false
                             playing = !playing
                         }
                     },
                     onSeek = { p ->
+                        following = false
                         playing = false
-                        progress = p.coerceIn(0f, 1f)
+                        headMs = p.coerceIn(0f, 1f) * activeRecord.totalMs
                     },
                 )
             }
@@ -2897,8 +2844,15 @@ fun FlowSubPage(onBack: () -> Unit) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp)) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp)) {
-                    keyedItems(filteredRecords, key = { it.id }) { rec ->
-                        val selected = rec.id == activeRecord?.id
+                    keyedItems(rows, key = { it.key }) { row ->
+                        val rec = row.record
+                        if (row.more) {
+                            Box(Modifier.height(DesignTokens.Layout.nowBarHeightDp), contentAlignment = Alignment.Center) {
+                                Text("只显示最近 $FLOW_OLDER 条", color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
+                            }
+                            return@keyedItems
+                        }
+                        val selected = !row.open && row.songs.any { it.id == activeRecord?.id }
                         LiquidGlassSurface(
                             shape = RoundedCornerShape(DesignTokens.Layout.nowBarRadiusDp),
                             elevation = if (selected) DesignTokens.Layout.dockCapsulePaddingDp else 1.dp,
@@ -2911,9 +2865,13 @@ fun FlowSubPage(onBack: () -> Unit) {
                                 .height(DesignTokens.Layout.nowBarHeightDp)
                                 .clickable {
                                     app?.haptics?.lightTick()
-                                    selectedRecordId = rec.id
-                                    progress = 0f
-                                    playing = true
+                                    if (row.chain != null) {
+                                        openChain(row)
+                                    } else {
+                                        if (rec.id == activeRecord?.id) replay()
+                                        selectedRecordId = rec.id
+                                        if (rec.id == filteredRecords.firstOrNull()?.id) hasNewer = false
+                                    }
                                 },
                         ) {
                             Row(
@@ -2943,7 +2901,7 @@ fun FlowSubPage(onBack: () -> Unit) {
                                 }
                                 Column {
                                     Text(
-                                        text = rec.said,
+                                        text = row.chain ?: rec.said,
                                         color = if (selected) palette.inkBright else palette.ink,
                                         fontSize = DesignTokens.TypeSize.body,
                                         fontWeight = FontWeight.SemiBold,
@@ -2954,7 +2912,7 @@ fun FlowSubPage(onBack: () -> Unit) {
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockCapsulePaddingDp),
                                     ) {
-                                        SourceBadgeIcon(
+                                        if (row.chain == null) SourceBadgeIcon(
                                             source = rec.hitSourceKey,
                                             origin = rec.hitOrigin.ifBlank { null },
                                             size = DesignTokens.Layout.dockBottomMarginDp + DesignTokens.Layout.dockCapsulePaddingDp / 2,
@@ -2962,6 +2920,8 @@ fun FlowSubPage(onBack: () -> Unit) {
                                         Text(
                                             text = when {
                                                 rec.isTry -> "试一句  ${rec.timeLabel}"
+                                                row.chain != null -> "${rec.device}  ${rec.timeLabel}  ${if (row.open) "收起" else "展开"}"
+                                                row.inChain -> "${rec.device}  ${rec.timeLabel}"
                                                 rec.kind == "push" -> "${if (rec.listName.isNotBlank()) "连播${rec.listName} " else "推送到"}${rec.device}  ${rec.timeLabel}"
                                                 else -> "${rec.device}  ${rec.timeLabel}"
                                             },
@@ -2975,6 +2935,18 @@ fun FlowSubPage(onBack: () -> Unit) {
                             }
                         }
                     }
+                }
+
+                if (hasNewer && selectedRecordId != null) {
+                    Text(
+                        "有新的，回到最新",
+                        color = palette.ink,
+                        fontSize = DesignTokens.TypeSize.body,
+                        modifier = Modifier.clickable {
+                            app?.haptics?.lightTick()
+                            followNewest()
+                        },
+                    )
                 }
 
                 // 「试一句，看它怎么走」52dp 全圆角胶囊 + 右侧极简箭头
@@ -2994,7 +2966,11 @@ fun FlowSubPage(onBack: () -> Unit) {
                         }
                         BasicTextField(
                             value = tryText,
-                            onValueChange = { tryText = it.take(100) },
+                            onValueChange = {
+                                tryText = it.take(100)
+                                tryError = null
+                            },
+                            enabled = !tryBusy,
                             singleLine = true,
                             textStyle = TextStyle(color = palette.inkBright, fontSize = DesignTokens.TypeSize.body),
                             cursorBrush = SolidColor(palette.stone),
@@ -3006,16 +2982,23 @@ fun FlowSubPage(onBack: () -> Unit) {
                         modifier = Modifier
                             .size(DesignTokens.Layout.nowBarCoverSizeDp)
                             .clip(CircleShape)
-                            .clickable(enabled = tryText.isNotBlank()) { submitTrySentence() },
+                            .clickable(enabled = !tryBusy && tryText.isNotBlank()) { submitTrySentence() },
                         contentAlignment = Alignment.Center,
                     ) {
                         SvgPathIcon(
                             pathData = "M3 12h16M13 6l6 6-6 6",
-                            tint = if (tryText.isNotBlank()) palette.inkBright else palette.ink3,
+                            tint = if (!tryBusy && tryText.isNotBlank()) palette.inkBright else palette.ink3,
                             size = DesignTokens.Layout.gutterDp,
-                            strokeWidthDp = 1.8.dp,
+                            strokeWidthDp = DesignTokens.Glass.borderWidth * 2,
                         )
                     }
+                }
+                if (!tryError.isNullOrBlank()) {
+                    Text(
+                        text = tryError.orEmpty(),
+                        color = palette.bad,
+                        fontSize = DesignTokens.TypeSize.micro,
+                    )
                 }
             }
         }
@@ -3027,8 +3010,8 @@ fun FlowSubPage(onBack: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.controlSecondaryIconDp),
                 ) {
-                    // 为什么这样（标题 + 细线 + 两列表格）
-                    Column(modifier = Modifier.fillMaxWidth()) {
+                    // 为什么这样（标题 + 细线 + 两列表格）；手动点播没有这一步
+                    if (!activeRecord.isPush) Column(modifier = Modifier.fillMaxWidth()) {
                         Text(
                             text = "为什么这样",
                             color = palette.inkBright,
@@ -3076,7 +3059,7 @@ fun FlowSubPage(onBack: () -> Unit) {
                     }
 
                     // 问过谁
-                    if (!activeRecord.isNative) {
+                    if (!activeRecord.isNative && activeRecord.probes.isNotEmpty()) {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
@@ -3097,13 +3080,21 @@ fun FlowSubPage(onBack: () -> Unit) {
                                 ) {
                                     SourceBadgeIcon(probe.sourceKey, size = DesignTokens.Layout.chipRadiusDp, cornerRadius = DesignTokens.Layout.dockCapsulePaddingDp)
                                     Spacer(Modifier.width(DesignTokens.Layout.trackCoverRadiusDp))
-                                    Text(
-                                        text = probe.name,
-                                        color = if (probe.isHit) palette.inkBright else palette.ink2,
-                                        fontSize = DesignTokens.TypeSize.body,
-                                        fontWeight = if (probe.isHit) FontWeight.SemiBold else FontWeight.Normal,
-                                        modifier = Modifier.weight(1f),
-                                    )
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            text = probe.name,
+                                            color = if (probe.isHit) palette.inkBright else palette.ink2,
+                                            fontSize = DesignTokens.TypeSize.body,
+                                            fontWeight = if (probe.isHit) FontWeight.SemiBold else FontWeight.Normal,
+                                        )
+                                        if (probe.song.isNotBlank()) Text(
+                                            text = probe.song,
+                                            color = palette.ink3,
+                                            fontSize = DesignTokens.TypeSize.caption,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                     Text(
                                         text = probe.stateLabel,
                                         color = if (probe.isHit) palette.ok else palette.ink3,
@@ -3140,14 +3131,14 @@ fun FlowSubPage(onBack: () -> Unit) {
                                 ) {
                                     Text(st.atSec, color = palette.ink3, fontSize = DesignTokens.TypeSize.micro, modifier = Modifier.width(DesignTokens.Layout.nowBarCoverSizeDp))
                                     Box(Modifier.size(DesignTokens.Layout.trackCoverRadiusDp).clip(CircleShape).background(if (st.ok) palette.ok else palette.bad))
-                                    Text(st.label, color = palette.ink, fontSize = DesignTokens.TypeSize.body)
+                                    Text(listOf(st.label, st.detail).filter { it.isNotBlank() }.joinToString(" · "), color = palette.ink, fontSize = DesignTokens.TypeSize.body)
                                 }
                             }
                         }
                     }
 
                     // 小爱回答（直接裸放）
-                    Column(
+                    if (!activeRecord.isPush) Column(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
                     ) {
@@ -3157,7 +3148,7 @@ fun FlowSubPage(onBack: () -> Unit) {
                             fontSize = DesignTokens.TypeSize.sheetTitle,
                             fontWeight = FontWeight.SemiBold,
                         )
-                        Text(activeRecord.xiaoaiAnswer, color = palette.ink2, fontSize = DesignTokens.TypeSize.body)
+                        Text(activeRecord.xiaoaiAnswer.ifBlank { "没有语音回答" }, color = palette.ink2, fontSize = DesignTokens.TypeSize.body)
                     }
                 }
             }
@@ -3226,6 +3217,15 @@ fun FlowSubPage(onBack: () -> Unit) {
                 }
             }
         }
+        }
+
+        SubPageFloatingTopBar(
+            title = "流转",
+            scrolled = scrolled,
+            onBack = onBack,
+            onScrollTop = { flowScope.launch { listState.animateScrollToItem(0) } },
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
     }
 }
 
@@ -3287,380 +3287,18 @@ private fun EarFilterPill(
     }
 }
 
-/**
- * 竖屏河流 Canvas 舞台（1:1 复刻 River.tsx 竖屏拓扑与 step_30_shot_1.png）：
- * 顶部 25 根声波点阵 -> 中上部 TrackFerry + 双层涟漪 + 正版小鱼 ->
- * 中部 6 枚正版音源图标（曲库/酷我/酷狗/咪咕/网易云/小爱）-> 接管胶囊 -> 底部圆形音箱节点
- */
-@Composable
-private fun FlowVerticalRiverStage(
-    record: FlowRecord?,
-    progress: Float,
-    listeningNames: List<String>,
-    activeOnlineSources: List<String> = emptyList(),
-    modifier: Modifier = Modifier,
-) {
-    val palette = LocalPalette.current
-    val infinite = rememberInfiniteTransition(label = "VerticalRiver")
-    val animPhase by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(2600, easing = LinearEasing), RepeatMode.Restart),
-        label = "RiverCycle",
-    )
-
-    val lanes = remember(activeOnlineSources, record?.id, record?.hitSourceKey) {
-        buildFlowLanes(activeOnlineSources, record)
-    }
-    val hitIndex = remember(record?.hitSourceKey, lanes) {
-        if (record == null) -1 else lanes.indexOfFirst { it.first == record.hitSourceKey }
-    }
-    val heardFrac = if (record == null) 0f else (progress / 0.24f).coerceIn(0f, 1f)
-    val lookupFrac = if (record == null) 0f else ((progress - 0.20f) / 0.30f).coerceIn(0f, 1f)
-    val takeoverFrac = if (record == null) 0f else ((progress - 0.48f) / 0.30f).coerceIn(0f, 1f)
-    val soundFrac = if (record == null) 0f else ((progress - 0.74f) / 0.26f).coerceIn(0f, 1f)
-
-    Box(modifier = modifier) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-
-            val earPt = Offset(w * 0.50f, h * 0.055f)
-            val mindPt = Offset(w * 0.50f, h * 0.245f)
-            val gatePt = Offset(w * 0.47f, h * 0.725f)
-            val spkPt = Offset(w * 0.50f, h * 0.905f)
-
-            val laneMargin = when {
-                lanes.size <= 3 -> 0.18f
-                lanes.size == 4 -> 0.12f
-                lanes.size == 5 -> 0.085f
-                else -> 0.06f
-            }
-            val laneSpan = 1f - laneMargin * 2f
-            val lanePts = List(lanes.size) { i ->
-                val x = if (lanes.size <= 1) w * 0.5f else w * (laneMargin + laneSpan * i / (lanes.size - 1))
-                Offset(x, h * 0.48f)
-            }
-
-            val bedColor = palette.teal.copy(alpha = if (palette.isDark) 0.18f else 0.24f)
-            val dustColor = palette.teal.copy(alpha = if (palette.isDark) 0.36f else 0.44f)
-            val goldColor = palette.stone
-            val paleColor = palette.teal
-
-            fun cubicPath(a: Offset, b: Offset): Path = Path().apply {
-                val midY = (a.y + b.y) * 0.5f
-                moveTo(a.x, a.y)
-                cubicTo(a.x, midY, b.x, midY, b.x, b.y)
-            }
-
-            fun evalCubic(a: Offset, b: Offset, t: Float): Offset {
-                val u = 1f - t
-                val midY = (a.y + b.y) * 0.5f
-                val x = u * u * u * a.x + 3 * u * u * t * a.x + 3 * u * t * t * b.x + t * t * t * b.x
-                val y = u * u * u * a.y + 3 * u * u * t * midY + 3 * u * t * t * midY + t * t * t * b.y
-                return Offset(x, y)
-            }
-
-            // 1. 静态河床曲线：ear -> mind
-            val earStart = Offset(earPt.x, earPt.y + 14.dp.toPx())
-            drawLine(bedColor, earStart, mindPt, strokeWidth = 1.4.dp.toPx(), cap = StrokeCap.Round)
-
-            // mind -> 6 个音源
-            lanePts.forEachIndexed { idx, pt ->
-                val targetTop = Offset(pt.x, pt.y - DesignTokens.Layout.controlSecondaryIconDp.toPx())
-                drawPath(cubicPath(mindPt, targetTop), bedColor, style = Stroke(1.2.dp.toPx(), cap = StrokeCap.Round))
-
-                val outStart = Offset(pt.x, pt.y + 34.dp.toPx())
-                if (idx == lanes.lastIndex) {
-                    // 小爱直连底部音箱
-                    drawPath(cubicPath(outStart, spkPt), bedColor, style = Stroke(1.2.dp.toPx(), cap = StrokeCap.Round))
-                } else {
-                    drawPath(cubicPath(outStart, gatePt), bedColor, style = Stroke(1.2.dp.toPx(), cap = StrokeCap.Round))
-                }
-            }
-            // gate -> spk
-            drawPath(cubicPath(gatePt, spkPt), bedColor, style = Stroke(1.5.dp.toPx(), cap = StrokeCap.Round))
-
-            // 静谧水尘粒子（在每条线上缓慢漂移）
-            for (k in 0..2) {
-                val t = (animPhase + k * 0.33f) % 1f
-                val pHear = Offset(earStart.x, earStart.y + (mindPt.y - earStart.y) * t)
-                drawCircle(dustColor, radius = 1.6.dp.toPx(), center = pHear)
-                lanePts.forEachIndexed { idx, pt ->
-                    val pIn = evalCubic(mindPt, Offset(pt.x, pt.y - DesignTokens.Layout.controlSecondaryIconDp.toPx()), (t + idx * 0.11f) % 1f)
-                    drawCircle(dustColor, radius = 1.4.dp.toPx(), center = pIn)
-                    val outStart = Offset(pt.x, pt.y + 34.dp.toPx())
-                    val dest = if (idx == lanes.lastIndex) spkPt else gatePt
-                    val pOut = evalCubic(outStart, dest, (t + idx * 0.17f) % 1f)
-                    drawCircle(dustColor, radius = 1.3.dp.toPx(), center = pOut)
-                }
-            }
-
-            // 2. 高亮流转线路与流动光点
-            if (record != null) {
-                if (heardFrac > 0f) {
-                    val hearEnd = Offset(earStart.x, earStart.y + (mindPt.y - earStart.y) * heardFrac)
-                    drawLine(goldColor.copy(alpha = 0.25f), earStart, hearEnd, strokeWidth = 6.dp.toPx(), cap = StrokeCap.Round)
-                    drawLine(goldColor, earStart, hearEnd, strokeWidth = 2.2.dp.toPx(), cap = StrokeCap.Round)
-                }
-                if (lookupFrac > 0f && hitIndex in lanePts.indices) {
-                    val hitPt = lanePts[hitIndex]
-                    val hitTop = Offset(hitPt.x, hitPt.y - DesignTokens.Layout.controlSecondaryIconDp.toPx())
-                    val activeColor = if (record.isNative) paleColor else goldColor
-                    drawPath(cubicPath(mindPt, hitTop), activeColor.copy(alpha = 0.22f), style = Stroke(7.dp.toPx(), cap = StrokeCap.Round))
-                    drawPath(cubicPath(mindPt, hitTop), activeColor, style = Stroke(2.2.dp.toPx(), cap = StrokeCap.Round))
-                    val dotIn = evalCubic(mindPt, hitTop, (animPhase * 1.4f) % 1f)
-                    drawCircle(activeColor, radius = 3.5.dp.toPx(), center = dotIn)
-                }
-                if (takeoverFrac > 0f && hitIndex in lanePts.indices) {
-                    val hitPt = lanePts[hitIndex]
-                    val outStart = Offset(hitPt.x, hitPt.y + 34.dp.toPx())
-                    val dest = if (record.isNative) spkPt else gatePt
-                    val activeColor = if (record.isNative) paleColor else goldColor
-                    drawPath(cubicPath(outStart, dest), activeColor.copy(alpha = 0.22f), style = Stroke(7.dp.toPx(), cap = StrokeCap.Round))
-                    drawPath(cubicPath(outStart, dest), activeColor, style = Stroke(2.2.dp.toPx(), cap = StrokeCap.Round))
-                    val dotOut = evalCubic(outStart, dest, (animPhase * 1.3f) % 1f)
-                    drawCircle(activeColor, radius = 3.5.dp.toPx(), center = dotOut)
-                }
-                if (!record.isNative && soundFrac > 0f) {
-                    drawPath(cubicPath(gatePt, spkPt), goldColor.copy(alpha = 0.24f), style = Stroke(DesignTokens.Layout.trackCoverRadiusDp.toPx(), cap = StrokeCap.Round))
-                    drawPath(cubicPath(gatePt, spkPt), goldColor, style = Stroke(2.6.dp.toPx(), cap = StrokeCap.Round))
-                    val dotSpk = evalCubic(gatePt, spkPt, (animPhase * 1.5f) % 1f)
-                    drawCircle(goldColor, radius = DesignTokens.Layout.dockCapsulePaddingDp.toPx(), center = dotSpk)
-                }
-            }
-
-            // 3. TrackFerry 中部双层椭圆涟漪
-            for (ring in 0..1) {
-                val f = (animPhase + ring * 0.5f) % 1f
-                val rx = (14f + f * 44f).dp.toPx()
-                val ry = rx * 0.36f
-                drawOval(
-                    color = paleColor.copy(alpha = 0.34f * (1f - f)),
-                    topLeft = Offset(mindPt.x - rx, mindPt.y + DesignTokens.Layout.dockBottomMarginDp.toPx() - ry),
-                    size = Size(rx * 2f, ry * 2f),
-                    style = Stroke(width = 1.2.dp.toPx()),
-                )
-            }
-
-            // 4. 顶部 25 根声波点阵
-            val hearing = record != null && heardFrac in 0.01f..0.99f
-            val earColor = when {
-                hearing -> goldColor
-                listeningNames.isNotEmpty() -> palette.ink.copy(alpha = 0.72f)
-                else -> palette.ink3.copy(alpha = 0.45f)
-            }
-            for (i in 0 until 25) {
-                val z = (i - 12) / 12f
-                val round = exp(-z * z * 2.2f)
-                val v = 0.5f + 0.5f * sin(animPhase * 2f * PI.toFloat() * (if (hearing) 3f else 1f) + i * 1.2f)
-                val barH = when {
-                    hearing -> (4f + 22f * v) * round + 1.5f
-                    listeningNames.isNotEmpty() -> (2.5f + 7f * v) * round + 1.5f
-                    else -> 2.8f * round + 1.2f
-                }.dp.toPx()
-                val x = earPt.x + (i - 12) * 3.8.dp.toPx()
-                drawLine(
-                    color = earColor,
-                    start = Offset(x, earPt.y - barH * 0.5f),
-                    end = Offset(x, earPt.y + barH * 0.5f),
-                    strokeWidth = 1.8.dp.toPx(),
-                    cap = StrokeCap.Round,
-                )
-            }
-        }
-
-        // 顶部右侧「正在听 / 没有在听」标签
-        Column(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = DesignTokens.Layout.dockBottomMarginDp, end = 6.dp),
-            horizontalAlignment = Alignment.End,
-        ) {
-            Text(
-                text = if (record != null) record.device else if (listeningNames.isNotEmpty()) "正在听" else "没有在听",
-                color = palette.inkBright,
-                fontSize = DesignTokens.TypeSize.caption,
-                fontWeight = FontWeight.SemiBold,
-            )
-            if (record != null) {
-                Text(
-                    text = String.format("%.1f 秒听到", record.heardMs / 1000f),
-                    color = palette.ink3,
-                    fontSize = DesignTokens.TypeSize.dockLabel,
-                )
-            } else if (listeningNames.isNotEmpty()) {
-                Text(
-                    text = listeningNames.take(2).joinToString("、"),
-                    color = palette.ink3,
-                    fontSize = DesignTokens.TypeSize.dockLabel,
-                )
-            }
-        }
-
-        // 中上部：正版小鱼缓缓游动 + 右侧 TrackFerry 标签
-        val fishBobX = sin(animPhase * 2f * PI.toFloat()) * 6f
-        val fishBobY = cos(animPhase * 2f * PI.toFloat()) * 4f
-        Image(
-            painter = painterResource(R.drawable.fish_idle),
-            contentDescription = "TrackFerry 小鱼",
-            contentScale = ContentScale.Fit,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 80.dp, end = 88.dp)
-                .offset { IntOffset(fishBobX.roundToInt(), fishBobY.roundToInt()) }
-                .size(68.dp),
-        )
-        Text(
-            text = if (record != null && lookupFrac >= 1f) "${record.lookupMs} ms 想好" else "TrackFerry",
-            color = palette.inkBright,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = 104.dp, end = DesignTokens.Layout.dockBottomMarginDp),
-        )
-
-        // 中部动态河道正版音源图标（含 Subsonic 服务器与命中曲目真封面 + 上游角标，对齐新版 River.tsx）
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.TopCenter)
-                .padding(top = DesignTokens.Layout.playerCoverDp * 2 + DesignTokens.Layout.chipHeightDp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-        ) {
-            lanes.forEach { (key, label) ->
-                val isHit = record != null && record.hitSourceKey == key && lookupFrac > 0.35f
-                val showHitCover = isHit && !record!!.isNative && !record.coverUrl.isNullOrBlank()
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .weight(1f)
-                        .alpha(if (record == null || isHit || lookupFrac < 0.5f) 1f else 0.42f),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .then(
-                                if (isHit) {
-                                    Modifier
-                                        .clip(RoundedCornerShape(DesignTokens.Layout.dockBottomMarginDp))
-                                        .border(DesignTokens.Glass.borderWidth * 2.2f, palette.stone, RoundedCornerShape(DesignTokens.Layout.dockBottomMarginDp))
-                                        .padding(DesignTokens.Layout.dockCapsulePaddingDp / 2)
-                                } else {
-                                    Modifier
-                                },
-                            ),
-                    ) {
-                        if (showHitCover) {
-                            CoverArtwork(
-                                artwork = record!!.artwork,
-                                size = DesignTokens.Layout.nowBarCoverSizeDp,
-                                cornerRadius = DesignTokens.Layout.trackCoverRadiusDp,
-                                coverUrl = record.coverUrl,
-                            )
-                        } else {
-                            SourceBadgeIcon(
-                                source = key,
-                                origin = if (isHit) record?.hitOrigin?.ifBlank { null } else null,
-                                size = DesignTokens.Layout.nowBarCoverSizeDp,
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp - DesignTokens.Layout.dockCapsulePaddingDp / 2))
-                    Text(
-                        text = label,
-                        color = if (isHit) palette.inkBright else palette.ink2,
-                        fontSize = DesignTokens.TypeSize.micro,
-                        fontWeight = if (isHit) FontWeight.SemiBold else FontWeight.Normal,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-
-        // 「接管」节点胶囊
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 318.dp, end = DesignTokens.Layout.gutterDp)
-                .clip(RoundedCornerShape(DesignTokens.Layout.dockBottomMarginDp))
-                .background(if (palette.isDark) palette.elevated2.copy(alpha = 0.9f) else Color.White.copy(alpha = 0.88f))
-                .border(0.6.dp, palette.lineSoft, RoundedCornerShape(DesignTokens.Layout.dockBottomMarginDp))
-                .padding(horizontal = 16.dp, vertical = 7.dp),
-        ) {
-            Text(
-                text = if (record != null && !record.isNative && takeoverFrac > 0.2f) "接管 · 推送音频" else "接管",
-                color = palette.inkBright,
-                fontSize = DesignTokens.TypeSize.caption,
-                fontWeight = FontWeight.SemiBold,
-            )
-        }
-
-        // 底部圆形「音箱」节点（命中出声时显示歌曲封面 + 进度）
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(46.dp)
-                    .clip(CircleShape)
-                    .background(palette.elevated2)
-                    .border(
-                        width = if (soundFrac > 0.6f) 2.dp else 1.dp,
-                        color = if (soundFrac > 0.6f) palette.stone else palette.line,
-                        shape = CircleShape,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (record != null && !record.isNative && soundFrac > 0.3f) {
-                    CoverArtwork(
-                        artwork = record.artwork,
-                        size = DesignTokens.Layout.nowBarCoverSizeDp,
-                        cornerRadius = DesignTokens.Layout.chipRadiusDp,
-                        coverUrl = record.coverUrl,
-                    )
-                } else {
-                    SvgPathIcon(
-                        pathData = "M7 3h10a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zm5 12.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z",
-                        tint = palette.ink2,
-                        size = 20.dp,
-                    )
-                }
-            }
-            Column {
-                Text(
-                    text = record?.device ?: "音箱",
-                    color = palette.inkBright,
-                    fontSize = DesignTokens.TypeSize.caption,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                if (record != null && soundFrac > 0.4f) {
-                    Text(
-                        text = if (record.isNative) "由小爱回答" else String.format("%.1f 秒出声", record.totalMs / 1000f),
-                        color = palette.ink2,
-                        fontSize = DesignTokens.TypeSize.dockLabel,
-                    )
-                }
-            }
-        }
-    }
-}
-
 @Composable
 private fun FlowTimelineScrub(
     record: FlowRecord,
-    progress: Float,
+    timeMs: () -> Float,
     playing: Boolean,
+    live: Boolean,
     onTogglePlay: () -> Unit,
     onSeek: (Float) -> Unit,
 ) {
     val palette = LocalPalette.current
     val total = record.totalMs.coerceAtLeast(1).toFloat()
+    val progress = (timeMs() / total).coerceIn(0f, 1f)
     val segs = listOf(
         Triple("听到", record.heardMs / total, palette.teal),
         Triple("查找", record.lookupMs / total, palette.stone),
@@ -3716,10 +3354,10 @@ private fun FlowTimelineScrub(
             }
             Spacer(Modifier.width(DesignTokens.Layout.trackCoverRadiusDp))
             Text(
-                text = if (playing && progress < 0.99f) "实时" else String.format("%.1f 秒", (progress * record.totalMs) / 1000f),
-                color = if (playing && progress < 0.99f) palette.stone else palette.ink2,
+                text = if (live) "实时" else String.format("%.1f 秒", (progress * record.totalMs) / 1000f),
+                color = if (live) palette.stone else palette.ink2,
                 fontSize = DesignTokens.TypeSize.dockLabel,
-                fontWeight = if (playing && progress < 0.99f) FontWeight.SemiBold else FontWeight.Normal,
+                fontWeight = if (live) FontWeight.SemiBold else FontWeight.Normal,
             )
         }
         Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
@@ -3748,7 +3386,7 @@ private fun FlowTimelineScrub(
 
 internal enum class SettingLight { Ok, Warn, Bad, Off }
 
-private data class OnlineSourceItem(
+internal data class OnlineSourceItem(
     val key: String,
     val name: String,
     val enabled: Boolean,
@@ -3757,6 +3395,15 @@ private data class OnlineSourceItem(
     val brand: String = "",
     val lastError: String = "",
 )
+
+internal fun MutableList<OnlineSourceItem>.setSourceEnabled(key: String, enabled: Boolean) {
+    val i = indexOfFirst { it.key == key }
+    if (i >= 0) this[i] = this[i].copy(enabled = enabled)
+}
+
+internal inline fun <T> rollbackIfCurrent(current: T, submitted: T, rollback: () -> Unit) {
+    if (current == submitted) rollback()
+}
 
 private data class SubsonicServerItem(
     val id: String,
@@ -3770,7 +3417,28 @@ private data class SubsonicServerItem(
     val castMp3: Boolean = false,
 )
 
-private data class HookTargetItem(
+private class SettingsExtraUiState {
+    var folderForgetMsg by mutableStateOf<String?>(null)
+    var folderNoticeIsError by mutableStateOf(false)
+    var folderCanForgetEmpty by mutableStateOf(false)
+    var folderOwnTracks by mutableIntStateOf(0)
+    var folderConfirmForget by mutableStateOf(false)
+    var folderForgetBusy by mutableStateOf(false)
+    var folderScanning by mutableStateOf(false)
+    var folderScanError by mutableStateOf<String?>(null)
+    var folderInfoExpanded by mutableStateOf(false)
+    var libraryOrderError by mutableStateOf<String?>(null)
+    var cacheClearSure by mutableStateOf<String?>(null)
+    var clearingCacheKind by mutableStateOf<String?>(null)
+    var cacheNotice by mutableStateOf<String?>(null)
+    var cacheNoticeIsError by mutableStateOf(false)
+    var onlineCacheError by mutableStateOf<String?>(null)
+    var hookDraftClearSigning by mutableStateOf(false)
+    var hookDraftOn by mutableStateOf(true)
+    var savingHookId by mutableStateOf<String?>(null)
+}
+
+internal data class HookTargetItem(
     val id: String,
     val provider: String,
     val name: String,
@@ -3780,10 +3448,105 @@ private data class HookTargetItem(
     val keyword: String = "",
     val chatId: String = "",
     val threadId: Int = 0,
+    val hasSigningSecret: Boolean = false,
     val templates: Map<String, String> = emptyMap(),
     val statusText: String = "待测试",
     val statusOk: Boolean? = null,
 )
+
+internal fun MutableList<HookTargetItem>.updateHook(id: String, change: (HookTargetItem) -> HookTargetItem) {
+    val i = indexOfFirst { it.id == id }
+    if (i >= 0) this[i] = change(this[i])
+}
+
+internal data class FolderScanProgress(val running: Boolean, val error: String? = null)
+
+internal fun folderScanProgress(lib: JSONObject?): FolderScanProgress {
+    val running = lib?.opt("running") as? Boolean ?: return FolderScanProgress(true, "暂时读不到扫描进度，正在重试")
+    if (running) return FolderScanProgress(true)
+    val last = lib.optJSONObject("last")?.takeIf {
+        it.optString("source") in listOf("", "files", "many")
+    }
+    val error = last?.optString("error")?.takeIf { it.isNotBlank() }
+    return FolderScanProgress(false, error)
+}
+
+internal fun forgetEmptyStarted(response: JSONObject): Boolean = response.optBoolean("started", false)
+
+internal data class CacheUsage(val bytes: Long, val count: Int) {
+    val mb get() = if (bytes == 0L) 0 else (bytes / (1024L * 1024L)).toInt().coerceAtLeast(1)
+}
+
+internal fun cacheUsage(response: JSONObject, kind: String): CacheUsage? {
+    val part = if (kind == "songs") response else {
+        val parts = response.optJSONArray("parts") ?: return null
+        (0 until parts.length()).firstNotNullOfOrNull { i ->
+            parts.optJSONObject(i)?.takeIf { it.optString("kind") == kind }
+        } ?: return null
+    }
+    val bytes = part.optLong("bytes", -1L)
+    val count = part.optInt(if (kind == "songs") "songs" else "files", -1)
+    if (bytes < 0L || count < 0) return null
+    return CacheUsage(bytes, count)
+}
+
+internal fun buildHookSavePayload(
+    provider: String,
+    name: String,
+    url: String,
+    botToken: String,
+    chatId: String,
+    threadId: Int,
+    signingSecret: String,
+    clearSigningSecret: Boolean,
+    keyword: String,
+    on: Boolean,
+    events: List<String>,
+): JSONObject {
+    val isSignedProvider = provider == "dingtalk" || provider == "feishu"
+    val trimmedSecret = if (isSignedProvider) signingSecret.trim() else ""
+    val shouldClear = isSignedProvider && clearSigningSecret && trimmedSecret.isEmpty()
+    return JSONObject()
+        .put("provider", provider)
+        .put("name", name)
+        .put("url", url)
+        .put("bot_token", botToken)
+        .put("chat_id", chatId)
+        .put("thread_id", threadId)
+        .put("signing_secret", if (shouldClear) "" else trimmedSecret)
+        .put("clear_signing_secret", shouldClear)
+        .put("keyword", if (isSignedProvider) keyword else "")
+        .put("on", on)
+        .put("events", JSONArray(events))
+}
+
+internal fun resolveFolderOwnTracks(libObj: JSONObject?, orderSize: Int): Int {
+    if (libObj == null) return 0
+    return if (orderSize > 1) {
+        sourceTracks(libObj.optJSONObject("last"), "files") ?: 0
+    } else {
+        libObj.optInt("tracks", 0)
+    }
+}
+
+internal fun shouldShowForgetEmpty(
+    serving: Boolean,
+    folderWhy: String,
+    folderObj: JSONObject?,
+    libObj: JSONObject?,
+    orderSize: Int,
+): Boolean {
+    if (!serving || libObj == null) return false
+    val unconfigured = folderWhy == "unconfigured" || folderWhy == "packaged"
+    if (unconfigured) return false
+    val missing = folderObj == null || folderObj.optString("error") == "missing" || folderWhy == "missing"
+    if (missing) return false
+    val empty = folderObj.optBoolean("readable", false) && folderObj.optInt("top_level_entries", -1) == 0
+    if (!empty) return false
+    val own = resolveFolderOwnTracks(libObj, orderSize)
+    val emptySince = libObj.optString("empty_since").trim()
+    return own > 0 && emptySince.isNotBlank()
+}
 
 private data class LogRowItem(
     val seq: Int,
@@ -3808,20 +3571,31 @@ internal fun ListeningAbout(back: () -> Unit) {
     var partners by remember { mutableStateOf(false) }
     LaunchedEffect(app) { if (app != null) funding = FundingCache.prefetch(app) }
     BackHandler(enabled = LocalTabActive.current && partners) { partners = false }
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().statusBarsPadding(),
-        contentPadding = PaddingValues(start = layout.gutterDp, end = layout.gutterDp, top = layout.gutterDp,
-            bottom = layout.dockHeightDp + layout.nowBarHeightDp + layout.sheetHandleWidthDp + navBarBottom()),
-        verticalArrangement = Arrangement.spacedBy(layout.gutterDp),
-    ) {
-        item { GlassBackPill(label = "更多", onClick = back) }
-        item { Text("关于", fontSize = DesignTokens.TypeSize.displayLarge, fontWeight = FontWeight.SemiBold, color = palette.inkBright) }
+    val listState = rememberLazyListState()
+    val aboutScope = rememberCoroutineScope()
+    val scrolled by remember {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 48 }
+    }
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = layout.gutterDp,
+                end = layout.gutterDp,
+                top = statusTop + layout.updateBadgeDp + layout.spaceMdDp,
+                bottom = layout.dockHeightDp + layout.nowBarHeightDp + layout.sheetHandleWidthDp + navBarBottom(),
+            ),
+            verticalArrangement = Arrangement.spacedBy(layout.gutterDp),
+        ) {
+            item { Text("关于", fontSize = DesignTokens.TypeSize.displayLarge, fontWeight = FontWeight.SemiBold, color = palette.inkBright) }
         item {
             LiquidGlassSurface(shape = RoundedCornerShape(layout.nowBarRadiusDp), elevation = layout.hairlineDp * 0,
                 modifier = Modifier.fillMaxWidth().spec("listen.about", layout.nowBarRadiusDp)) {
                 Column(Modifier.padding(layout.gutterDp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(layout.gutterDp)) {
-                        Image(painterResource(R.drawable.fish_mark), "TrackFerry", Modifier.size(layout.listenOptionHeightDp))
+                        Image(com.trackferry.nativeapp.core.rememberBrandMarkPainter(), "TrackFerry", Modifier.size(layout.listenOptionHeightDp))
                         Column(Modifier.weight(1f)) {
                             Image(painterResource(R.drawable.brand_wordmark), "TrackFerry",
                                 Modifier.height(layout.controlSecondaryIconDp), colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(palette.inkBright))
@@ -3835,6 +3609,14 @@ internal fun ListeningAbout(back: () -> Unit) {
                 }
             }
         }
+        }
+        SubPageFloatingTopBar(
+            title = "关于",
+            scrolled = scrolled,
+            onBack = back,
+            onScrollTop = { aboutScope.launch { listState.animateScrollToItem(0) } },
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
     }
     if (partners) Box(Modifier.fillMaxSize().background(palette.bg)) {
         PartnersFullScreen(funding, onBack = { partners = false }, backLabel = "关于")
@@ -3986,6 +3768,13 @@ fun SettingsSubPage(
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     var neteaseLinked by remember { mutableStateOf(false) }
+    var neteaseVip by remember { mutableStateOf(false) } // 会员，且登录没有失效
+    var neteasePreferVip by remember { mutableStateOf(true) }
+    var neteasePreferSaving by remember { mutableStateOf(false) }
+    fun readNeteaseVip(account: JSONObject?) {
+        neteaseVip = account?.optBoolean("vip") == true && !account.optBoolean("expired")
+        neteasePreferVip = account?.optBoolean("prefer_vip", true) ?: true
+    }
     var neteaseUser by remember { mutableStateOf("") }
     var updateProxySaved by remember { mutableStateOf("") }
     var updatePackaged by remember { mutableStateOf(false) }
@@ -4054,7 +3843,7 @@ fun SettingsSubPage(
     var feiniuDiscovering by remember { mutableStateOf(false) }
     var feiniuTracks by remember(libraryScope, liveMode) { mutableIntStateOf(cached?.feiniuTracks ?: defaultTrackCount) }
     var folderWhy by remember(libraryScope, liveMode) { mutableStateOf(cached?.folderWhy.orEmpty()) }
-    var folderForgetMsg by remember { mutableStateOf<String?>(null) }
+    val extraUi = remember { SettingsExtraUiState() }
     var xiaomiLinkedAt by remember(libraryScope, liveMode) { mutableStateOf(cached?.xiaomiLinkedAt.orEmpty()) }
     var xiaomiTokenNote by remember(libraryScope, liveMode) { mutableStateOf(cached?.xiaomiTokenNote.orEmpty()) }
     var xiaomiLastPoll by remember(libraryScope, liveMode) { mutableStateOf(cached?.xiaomiLastPoll.orEmpty()) }
@@ -4119,8 +3908,6 @@ fun SettingsSubPage(
     // 音乐文件夹
     var folderServing by remember(libraryScope, liveMode) { mutableStateOf(cached?.folderServing ?: (previousLibraries?.contains("files") == true)) }
     var folderScanInterval by remember(libraryScope, liveMode) { mutableStateOf(cached?.folderScanInterval ?: "每 6 小时") }
-    var folderScanning by remember { mutableStateOf(false) }
-    var folderInfoExpanded by remember { mutableStateOf(false) }
 
     // 更多曲库折叠 & 来源顺序
     var showMoreLibraries by remember { mutableStateOf(false) }
@@ -4305,8 +4092,6 @@ fun SettingsSubPage(
     var transcodeMb by remember { mutableIntStateOf(24) }
     var coversMb by remember { mutableIntStateOf(18) }
     var thumbsMb by remember { mutableIntStateOf(9) }
-    var cacheClearSure by remember { mutableStateOf<String?>(null) }
-    var cacheNotice by remember { mutableStateOf<String?>(null) }
 
     val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
     val appThemeModeState = app?.themeMode?.collectAsState()
@@ -4749,18 +4534,33 @@ fun SettingsSubPage(
         }
     }
 
-    fun pushLibraryEvery(minutes: Int) {
-        if (!AdminApiHelper.isLive(app)) return
-        scope.launch {
-            AdminApiHelper.requestJson(app, "PUT", "/api/library/every", JSONObject().put("minutes", minutes))
+    fun setSourceEnabled(key: String, enabled: Boolean) {
+        onlineSources.setSourceEnabled(key, enabled)
+        if (key.startsWith("subsonic-")) {
+            val id = key.removePrefix("subsonic-")
+            val i = subsonicServers.indexOfFirst { it.id == id }
+            if (i >= 0) subsonicServers[i] = subsonicServers[i].copy(enabled = enabled)
         }
     }
 
-    fun pushLibraryOrder(order: List<String>) {
+    fun pushLibraryEvery(minutes: Int, onFail: (String) -> Unit) {
+        if (!AdminApiHelper.isLive(app)) return
+        scope.launch {
+            AdminApiHelper.requestJson(app, "PUT", "/api/library/every", JSONObject().put("minutes", minutes))
+                .onFailure { err -> onFail(err.message ?: "保存扫描间隔失败") }
+        }
+    }
+
+    fun pushLibraryOrder(order: List<String>, onFail: (String) -> Unit) {
         if (!AdminApiHelper.isLive(app)) return
         // 后端 SourceFiles 键名就是 "files"，且强校验 order 仅含当前已启用的来源
+        val submitted = customLibOrder.toList()
         scope.launch {
             AdminApiHelper.requestJson(app, "PUT", "/api/library/sources", JSONObject().put("order", JSONArray(order)))
+                .onSuccess { extraUi.libraryOrderError = null }
+                .onFailure { err ->
+                    rollbackIfCurrent(customLibOrder.toList(), submitted) { onFail(err.message ?: "保存来源顺序失败") }
+                }
         }
     }
 
@@ -4887,18 +4687,48 @@ fun SettingsSubPage(
         }
     }
 
-    fun pushCacheSetting(limitMb: Int? = null, on: Boolean? = null) {
-        if (!AdminApiHelper.isLive(app)) return
+    fun applyCacheClear(response: JSONObject, kind: String, cleared: String) {
+        if (kind == "songs") {
+            cacheUsage(response, kind)?.let {
+                cachedSongsCount = it.count
+                cachedSongsMb = it.mb
+            }
+        } else {
+            cacheUsage(response, "mp3")?.let { transcodeMb = it.mb }
+            cacheUsage(response, "covers")?.let { coversMb = it.mb }
+            cacheUsage(response, "thumbs")?.let { thumbsMb = it.mb }
+        }
+        extraUi.cacheNoticeIsError = false
+        extraUi.cacheNotice = cleared
+    }
+
+    fun pushCacheSetting(
+        limitMb: Int? = null,
+        on: Boolean? = null,
+        onSuccess: () -> Unit = {},
+        onFail: (String) -> Unit = {},
+    ) {
+        if (!AdminApiHelper.isLive(app)) {
+            onSuccess()
+            return
+        }
         scope.launch {
             val body = JSONObject().apply {
                 if (limitMb != null) put("limit_mb", limitMb)
                 if (on != null) put("on", on)
             }
             AdminApiHelper.requestJson(app, "PUT", "/api/cache", body)
+                .onSuccess { onSuccess() }
+                .onFailure { err -> onFail(err.message ?: "保存缓存设置失败") }
         }
     }
 
-    fun pushLibrarySourcesSwitch(field: String, on: Boolean, serverKind: String? = null) {
+    fun pushLibrarySourcesSwitch(
+        field: String,
+        on: Boolean,
+        serverKind: String? = null,
+        onFail: (String) -> Unit = {},
+    ) {
         if (!AdminApiHelper.isLive(app)) return
         scope.launch {
             val body = if (serverKind != null) {
@@ -4907,6 +4737,198 @@ fun SettingsSubPage(
                 JSONObject().put(field, on)
             }
             AdminApiHelper.requestJson(app, "PUT", "/api/library/sources", body)
+                .onFailure { err -> onFail(err.message ?: "保存来源开关失败") }
+        }
+    }
+
+    fun applyFolderScan(obj: JSONObject) {
+        val useObj = obj.optJSONObject("use")
+        val orderCount = useObj?.optJSONArray("order")?.length() ?: 0
+        folderWhy = useObj?.optString("folder_why").orEmpty().ifBlank { obj.optString("folder_why", "") }
+        val libObj = obj.optJSONObject("library")
+        if (libObj != null) folderTracks = sourceTracks(libObj.optJSONObject("last"), "files")
+        val canForget = shouldShowForgetEmpty(
+            serving = folderServing,
+            folderWhy = folderWhy,
+            folderObj = obj.optJSONObject("folder"),
+            libObj = libObj,
+            orderSize = orderCount,
+        )
+        extraUi.folderCanForgetEmpty = canForget
+        extraUi.folderOwnTracks = resolveFolderOwnTracks(libObj, orderCount)
+        if (!canForget) extraUi.folderConfirmForget = false
+    }
+
+    fun applyLibraryJson(obj: JSONObject) {
+        obj.optString("quality").takeIf { it.isNotBlank() }?.let { onlineQuality = it }
+        if (obj.has("cast_mp3")) castMp3 = obj.optBoolean("cast_mp3", castMp3)
+        obj.optJSONObject("fill")?.let { fillMetaOn = it.optBoolean("on", fillMetaOn) }
+        val useObj = obj.optJSONObject("use")
+        val everyMin = obj.optInt("every_minutes", -1)
+        if (everyMin >= 0) {
+            val lbl = formatEveryMinutes(everyMin)
+            feiniuSyncInterval = lbl
+            folderScanInterval = lbl
+        }
+        useObj?.let { use ->
+            feiniuServing = use.optBoolean("feiniu", feiniuServing)
+            folderServing = use.optBoolean("folder", folderServing)
+            val srvsArr = use.optJSONArray("servers")
+            if (srvsArr != null) {
+                for (i in 0 until srvsArr.length()) {
+                    val s = srvsArr.optJSONObject(i) ?: continue
+                    val on = s.optBoolean("on", false)
+                    val hasLinked = s.has("linked")
+                    val linked = s.optBoolean("linked", false)
+                    when (s.optString("kind")) {
+                        "navidrome" -> {
+                            navidromeServing = on
+                            if (hasLinked) navidromeLinked = linked
+                        }
+                        "jellyfin" -> {
+                            jellyfinServing = on
+                            if (hasLinked) jellyfinLinked = linked
+                        }
+                        "emby" -> {
+                            embyServing = on
+                            if (hasLinked) embyLinked = linked
+                        }
+                    }
+                }
+            }
+            val orderArr = use.optJSONArray("order")
+            libraryReported = true
+            if (orderArr != null && orderArr.length() > 0) {
+                val parsedOrder = buildList {
+                    for (i in 0 until orderArr.length()) {
+                        orderArr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
+                    }
+                }
+                if (parsedOrder.isNotEmpty()) {
+                    val remaining = customLibOrder.filterNot { it in parsedOrder }
+                    customLibOrder.clear()
+                    customLibOrder.addAll(parsedOrder + remaining)
+                }
+            }
+        }
+        // 后端把曲目数、歌手数和上次扫描报告放在嵌套的 library 对象里（/api/feiniu 不含 tracks）
+        val libObj = obj.optJSONObject("library")
+        libObj?.let { lib ->
+            val totalTracks = lib.optInt("tracks", -1)
+            val totalArtists = lib.optInt("artists", -1)
+            if (totalArtists >= 0) serverArtistCount = totalArtists
+            val last = lib.optJSONObject("last")
+            val feiniuReport: JSONObject? = when {
+                last == null -> null
+                last.optString("source") == "feiniu" -> last
+                else -> {
+                    val parts = last.optJSONArray("parts")
+                    var hit: JSONObject? = null
+                    if (parts != null) {
+                        for (i in 0 until parts.length()) {
+                            val p = parts.optJSONObject(i) ?: continue
+                            if (p.optString("source") == "feiniu") {
+                                hit = p
+                                break
+                            }
+                        }
+                    }
+                    hit
+                }
+            }
+            val fnFinishedMs = feiniuReport?.optLong("finished_ms", 0L)?.takeIf { it > 0L }
+                ?: last?.optLong("finished_ms", 0L)?.takeIf { it > 0L }
+                ?: 0L
+            if (fnFinishedMs > 0L) {
+                feiniuLastScan = runCatching {
+                    val zdt = java.time.Instant.ofEpochMilli(fnFinishedMs).atZone(java.time.ZoneId.systemDefault())
+                    "%02d-%02d %02d:%02d".format(zdt.monthValue, zdt.dayOfMonth, zdt.hour, zdt.minute)
+                }.getOrDefault("")
+            }
+            (sourceTracks(last, "feiniu") ?: totalTracks.takeIf { it >= 0 && feiniuServing })?.let { feiniuTracks = it }
+        }
+        applyFolderScan(obj)
+        val arr = obj.optJSONArray("sources")
+        if (arr != null) {
+            SourceCatalog.learnFromSourcesJson(arr, whole = true)
+            val parsed = buildList {
+                for (i in 0 until arr.length()) {
+                    val s = arr.optJSONObject(i) ?: continue
+                    val key = s.optString("source").ifBlank { s.optString("name") }.trim()
+                    if (key.isBlank()) continue
+                    val label = when (key) {
+                        "kuwo" -> "酷我"
+                        "kugou" -> "酷狗"
+                        "migu" -> "咪咕"
+                        "netease" -> "网易云"
+                        else -> s.optString("label").ifBlank { SourceCatalog.stopLabel(key) }
+                    }
+                    val lastAtMs = s.optLong("last_at_ms", 0L)
+                    val lastAtStr = if (lastAtMs > 0L) {
+                        runCatching {
+                            val zdt = java.time.Instant.ofEpochMilli(lastAtMs).atZone(java.time.ZoneId.systemDefault())
+                            "%02d:%02d".format(zdt.hour, zdt.minute)
+                        }.getOrNull()
+                    } else null
+                    add(
+                        OnlineSourceItem(
+                            key = key,
+                            name = label,
+                            enabled = s.optBoolean("enabled", true),
+                            lastAt = lastAtStr,
+                            lastMs = s.optInt("last_ms", 0),
+                            brand = s.optString("brand").trim(),
+                            lastError = s.optString("last_error").trim(),
+                        ),
+                    )
+                }
+            }
+            if (parsed.isNotEmpty()) {
+                onlineSources.clear()
+                onlineSources.addAll(parsed)
+            }
+        }
+        SettingsSnapshotCache.update(libraryScope) { old ->
+            old.copy(
+                libraryLoaded = true,
+                feiniuServing = feiniuServing,
+                navidromeServing = navidromeServing,
+                jellyfinServing = jellyfinServing,
+                embyServing = embyServing,
+                folderServing = folderServing,
+                folderTracks = folderTracks,
+                folderWhy = folderWhy,
+                folderScanInterval = folderScanInterval,
+                feiniuSyncInterval = feiniuSyncInterval,
+                feiniuLastScan = feiniuLastScan,
+                feiniuTracks = feiniuTracks,
+                serverArtistCount = serverArtistCount,
+                customLibOrder = customLibOrder.toList(),
+                castMp3 = castMp3,
+                onlineQuality = onlineQuality,
+            )
+        }
+    }
+
+    suspend fun refreshLibraryCardState(scanOnly: Boolean = false) {
+        if (!AdminApiHelper.isLive(app)) return
+        val res = AdminApiHelper.requestJson(app, "GET", "/api/library")
+        res.onSuccess { if (scanOnly) applyFolderScan(it) else applyLibraryJson(it) }
+        val lib = res.getOrNull()?.optJSONObject("library")
+        if (extraUi.folderScanning || lib?.opt("running") is Boolean) {
+            val progress = folderScanProgress(lib)
+            if (extraUi.folderScanning && progress.error != null) extraUi.folderForgetMsg = null
+            extraUi.folderScanning = progress.running
+            extraUi.folderScanError = progress.error
+        }
+    }
+
+    val tabActive = LocalTabActive.current
+    LaunchedEffect(extraUi.folderScanning, liveMode, app, tabActive) {
+        if (!liveMode || !tabActive) return@LaunchedEffect
+        while (extraUi.folderScanning) {
+            delay(1_500L)
+            refreshLibraryCardState(scanOnly = true)
         }
     }
 
@@ -4916,157 +4938,7 @@ fun SettingsSubPage(
         coroutineScope {
             // ── 第一批：首屏立即可见的 5 个接口（占满同主机并发槽，1 个 RTT 内到位）──
             launch {
-                val res = AdminApiHelper.requestJson(app, "GET", "/api/library")
-                res.onSuccess { obj ->
-                    obj.optString("quality").takeIf { it.isNotBlank() }?.let { onlineQuality = it }
-                    if (obj.has("cast_mp3")) castMp3 = obj.optBoolean("cast_mp3", castMp3)
-                    obj.optJSONObject("fill")?.let { fillMetaOn = it.optBoolean("on", fillMetaOn) }
-                    val useObj = obj.optJSONObject("use")
-                    folderWhy = useObj?.optString("folder_why").orEmpty().ifBlank { obj.optString("folder_why", "") }
-                    val everyMin = obj.optInt("every_minutes", -1)
-                    if (everyMin >= 0) {
-                        val lbl = formatEveryMinutes(everyMin)
-                        feiniuSyncInterval = lbl
-                        folderScanInterval = lbl
-                    }
-                    useObj?.let { use ->
-                        feiniuServing = use.optBoolean("feiniu", feiniuServing)
-                        folderServing = use.optBoolean("folder", folderServing)
-                        val srvsArr = use.optJSONArray("servers")
-                        if (srvsArr != null) {
-                            for (i in 0 until srvsArr.length()) {
-                                val s = srvsArr.optJSONObject(i) ?: continue
-                                val on = s.optBoolean("on", false)
-                                val hasLinked = s.has("linked")
-                                val linked = s.optBoolean("linked", false)
-                                when (s.optString("kind")) {
-                                    "navidrome" -> {
-                                        navidromeServing = on
-                                        if (hasLinked) navidromeLinked = linked
-                                    }
-                                    "jellyfin" -> {
-                                        jellyfinServing = on
-                                        if (hasLinked) jellyfinLinked = linked
-                                    }
-                                    "emby" -> {
-                                        embyServing = on
-                                        if (hasLinked) embyLinked = linked
-                                    }
-                                }
-                            }
-                        }
-                        val orderArr = use.optJSONArray("order")
-                        libraryReported = true
-                        if (orderArr != null && orderArr.length() > 0) {
-                            val parsedOrder = buildList {
-                                for (i in 0 until orderArr.length()) {
-                                    orderArr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
-                                }
-                            }
-                            if (parsedOrder.isNotEmpty()) {
-                                val remaining = customLibOrder.filterNot { it in parsedOrder }
-                                customLibOrder.clear()
-                                customLibOrder.addAll(parsedOrder + remaining)
-                            }
-                        }
-                    }
-                    // 后端把曲目数、歌手数和上次扫描报告放在嵌套的 library 对象里（/api/feiniu 不含 tracks）
-                    obj.optJSONObject("library")?.let { lib ->
-                        val totalTracks = lib.optInt("tracks", -1)
-                        val totalArtists = lib.optInt("artists", -1)
-                        if (totalArtists >= 0) serverArtistCount = totalArtists
-                        val last = lib.optJSONObject("last")
-                        val feiniuReport: JSONObject? = when {
-                            last == null -> null
-                            last.optString("source") == "feiniu" -> last
-                            else -> {
-                                val parts = last.optJSONArray("parts")
-                                var hit: JSONObject? = null
-                                if (parts != null) {
-                                    for (i in 0 until parts.length()) {
-                                        val p = parts.optJSONObject(i) ?: continue
-                                        if (p.optString("source") == "feiniu") {
-                                            hit = p
-                                            break
-                                        }
-                                    }
-                                }
-                                hit
-                            }
-                        }
-                        val fnFinishedMs = feiniuReport?.optLong("finished_ms", 0L)?.takeIf { it > 0L }
-                            ?: last?.optLong("finished_ms", 0L)?.takeIf { it > 0L }
-                            ?: 0L
-                        if (fnFinishedMs > 0L) {
-                            feiniuLastScan = runCatching {
-                                val zdt = java.time.Instant.ofEpochMilli(fnFinishedMs).atZone(java.time.ZoneId.systemDefault())
-                                "%02d-%02d %02d:%02d".format(zdt.monthValue, zdt.dayOfMonth, zdt.hour, zdt.minute)
-                            }.getOrDefault("")
-                        }
-                        folderTracks = sourceTracks(last, "files")
-                        (sourceTracks(last, "feiniu") ?: totalTracks.takeIf { it >= 0 && feiniuServing })?.let { feiniuTracks = it }
-                    }
-                    val arr = obj.optJSONArray("sources")
-                    if (arr != null) {
-                        SourceCatalog.learnFromSourcesJson(arr, whole = true)
-                        val parsed = buildList {
-                            for (i in 0 until arr.length()) {
-                                val s = arr.optJSONObject(i) ?: continue
-                                val key = s.optString("source").ifBlank { s.optString("name") }.trim()
-                                if (key.isBlank()) continue
-                                val label = when (key) {
-                                    "kuwo" -> "酷我"
-                                    "kugou" -> "酷狗"
-                                    "migu" -> "咪咕"
-                                    "netease" -> "网易云"
-                                    else -> s.optString("label").ifBlank { SourceCatalog.stopLabel(key) }
-                                }
-                                val lastAtMs = s.optLong("last_at_ms", 0L)
-                                val lastAtStr = if (lastAtMs > 0L) {
-                                    runCatching {
-                                        val zdt = java.time.Instant.ofEpochMilli(lastAtMs).atZone(java.time.ZoneId.systemDefault())
-                                        "%02d:%02d".format(zdt.hour, zdt.minute)
-                                    }.getOrNull()
-                                } else null
-                                add(
-                                    OnlineSourceItem(
-                                        key = key,
-                                        name = label,
-                                        enabled = s.optBoolean("enabled", true),
-                                        lastAt = lastAtStr,
-                                        lastMs = s.optInt("last_ms", 0),
-                                        brand = s.optString("brand").trim(),
-                                        lastError = s.optString("last_error").trim(),
-                                    ),
-                                )
-                            }
-                        }
-                        if (parsed.isNotEmpty()) {
-                            onlineSources.clear()
-                            onlineSources.addAll(parsed)
-                        }
-                    }
-                    SettingsSnapshotCache.update(libraryScope) { old ->
-                        old.copy(
-                            libraryLoaded = true,
-                            feiniuServing = feiniuServing,
-                            navidromeServing = navidromeServing,
-                            jellyfinServing = jellyfinServing,
-                            embyServing = embyServing,
-                            folderServing = folderServing,
-                            folderTracks = folderTracks,
-                            folderWhy = folderWhy,
-                            folderScanInterval = folderScanInterval,
-                            feiniuSyncInterval = feiniuSyncInterval,
-                            feiniuLastScan = feiniuLastScan,
-                            feiniuTracks = feiniuTracks,
-                            serverArtistCount = serverArtistCount,
-                            customLibOrder = customLibOrder.toList(),
-                            castMp3 = castMp3,
-                            onlineQuality = onlineQuality,
-                        )
-                    }
-                }
+                refreshLibraryCardState()
                 libraryLoadFinished = true
             }
             launch {
@@ -5193,7 +5065,7 @@ fun SettingsSubPage(
             }
             launch {
                 AdminApiHelper.requestJson(app, "GET", "/api/public-url").onSuccess { obj ->
-                    val u = obj.optString("url")
+                    val u = resolveJsonUrlParts(obj, "url", "url_parts")
                     streamUrlFrom = obj.optString("from")
                     if (u.isNotBlank()) {
                         savedStreamUrl = u
@@ -5255,6 +5127,7 @@ fun SettingsSubPage(
                 AdminApiHelper.requestJson(app, "GET", "/api/sources/netease/account").onSuccess { obj ->
                     neteaseLinked = obj.optBoolean("linked", false)
                     neteaseUser = obj.optString("name").ifBlank { obj.optString("nickname") }.ifBlank { obj.optString("user") }
+                    readNeteaseVip(obj)
                 }
             }
             launch {
@@ -5365,6 +5238,7 @@ fun SettingsSubPage(
                                 keyword = h.optString("keyword", ""),
                                 chatId = h.optString("chat_id", ""),
                                 threadId = h.optInt("thread_id", 0),
+                                hasSigningSecret = h.optBoolean("has_signing_secret", false),
                                 templates = tplMap,
                             ),
                         )
@@ -5412,45 +5286,98 @@ fun SettingsSubPage(
     }
     val visibleTopLibKeys = listOf("feiniu", "navidrome", "jellyfin", "emby", "files").filter { it !in foldedLibKeys }
 
+    val listState = rememberLazyListState()
+    val topBarScrolled by remember {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 48 }
+    }
+    val showBackToTop by remember {
+        derivedStateOf { listState.firstVisibleItemIndex > 1 || listState.firstVisibleItemScrollOffset > 280 }
+    }
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val density = LocalDensity.current
+    val stickyGroupTopPx = with(density) { (statusTop + DesignTokens.Layout.folderToolbarHeightDp + DesignTokens.Layout.space2xlDp).roundToPx() }
+    val defaultGroupTopPx = with(density) { (statusTop + DesignTokens.Layout.updateBadgeDp + DesignTokens.Layout.spaceMdDp + DesignTokens.Layout.updateBadgeDp).roundToPx() }
+    val groupBarOffsetY by remember(stickyGroupTopPx, defaultGroupTopPx) {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val slot = info.visibleItemsInfo.firstOrNull { it.key == "settings_group_slot" }
+            when {
+                slot != null -> maxOf(stickyGroupTopPx, info.beforeContentPadding + slot.offset)
+                listState.firstVisibleItemIndex >= 1 -> stickyGroupTopPx
+                else -> defaultGroupTopPx
+            }
+        }
+    }
+    // 将分组筛选与各合并主卡的当前页签统一收拢进单个 Map，避免 LazyColumn 捕获过多局部状态突破 JVM 255 参数上限。
+    val deckTabsState = remember { mutableStateMapOf<String, String>() }
+    val selectedGroup = deckTabsState["group"] ?: "all"
+    fun deckTabOf(key: String, fallback: String) = deckTabsState[key] ?: fallback
+    fun setDeckTab(key: String, value: String) { deckTabsState[key] = value }
+    fun showGroup(key: String) = selectedGroup == "all" || selectedGroup == key
+
+    val groupTabs = buildList {
+        add(SettingGroupTabSpec("all", "全部"))
+        if (canSettings) add(SettingGroupTabSpec("library", "曲库"))
+        add(SettingGroupTabSpec("play", "播放"))
+        if (canSettings) {
+            val speakerAlert = when {
+                xiaomiReported && !xiaomiLinked -> SettingLight.Warn
+                savedStreamUrl.isBlank() -> SettingLight.Warn
+                else -> null
+            }
+            add(SettingGroupTabSpec("speaker", "小爱音箱", speakerAlert))
+            add(SettingGroupTabSpec("find", "找歌"))
+        }
+        add(SettingGroupTabSpec("device", "设备与安全"))
+        add(SettingGroupTabSpec("about", "关于"))
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
     LazyColumn(
+        state = listState,
         flingBehavior = rememberIosFlingBehavior(),
         contentPadding = PaddingValues(
             start = DesignTokens.Layout.gutterDp,
             end = DesignTokens.Layout.gutterDp,
-            top = DesignTokens.Layout.trackCoverRadiusDp,
+            top = statusTop + DesignTokens.Layout.updateBadgeDp + DesignTokens.Layout.spaceMdDp,
             bottom = subPageBottomClearance + navBarBottom(),
         ),
         verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp),
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding(),
+        modifier = Modifier.fillMaxSize(),
     ) {
-        item { GlassBackPill(label = "更多", onClick = onBack) }
-
-        item {
+        item(key = "settings_title") {
             Text(
                 text = "设置",
                 color = palette.inkBright,
                 fontSize = DesignTokens.TypeSize.displayLarge,
-                lineHeight = 40.sp,
+                lineHeight = DesignTokens.TypeSize.displayLargeLineHeight,
                 fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(top = DesignTokens.Layout.dockCapsulePaddingDp, bottom = 6.dp),
+                modifier = Modifier.padding(top = DesignTokens.Layout.dockCapsulePaddingDp, bottom = DesignTokens.Layout.dockCapsulePaddingDp),
             )
         }
 
-        // ═════════════════════════════════════════════════════════════════════
-        // 分组 1：曲库（100% 照 Account.tsx，首屏直接展示曲库，不被客户端工具顶偏）
-        // ═════════════════════════════════════════════════════════════════════
-        if (canSettings) {
-        item { SettingGroupHeader("曲库") }
+        // 吸顶分组坞滚动占位槽（真实悬浮胶囊叠在 Box 上层，1:1 复刻 PWA position: sticky; top: 52px）
+        item(key = "settings_group_slot") {
+            Spacer(modifier = Modifier.height(DesignTokens.Layout.folderTouchDp + DesignTokens.Layout.spaceMdDp))
+        }
 
-        // 已启用的曲库卡片（默认：飞牛音乐）
-        visibleTopLibKeys.forEach { libKey ->
-            item(key = "lib_top_$libKey") {
-                when (libKey) {
-                    "feiniu" -> {
-                        val wantsForm = feiniuEditing || (!feiniuLinked && isExpanded("feiniu"))
+        // ═════════════════════════════════════════════════════════════════════
+        // 分组 1：曲库（1:1 对齐 Web Account.tsx：合并「曲库来源」主卡 + 收藏和歌单）
+        // ═════════════════════════════════════════════════════════════════════
+        if (canSettings && showGroup("library")) {
+            item { SettingGroupHeader("曲库") }
+
+            item(key = "deck_library_sources") {
+                val activeNames = visibleLibraries.map(::libNameOf)
+                val deckState = when {
+                    activeNames.isEmpty() -> "未启用"
+                    activeNames.size <= 2 -> activeNames.joinToString(" · ")
+                    else -> "${activeNames.first()} 等 ${activeNames.size} 个"
+                }
+                val deckLight = if (activeNames.isNotEmpty()) SettingLight.Ok else SettingLight.Off
+                val libTabs = buildList {
+                    add(SettingDeckTabSpec("feiniu", "飞牛音乐", if (feiniuServing) SettingLight.Ok else null) {
+val wantsForm = feiniuEditing || (!feiniuLinked && isExpanded("feiniu"))
                         val stateText = when {
                             wantsForm && !feiniuLinked -> "连上后打开"
                             !feiniuLinked -> "未连接"
@@ -5475,12 +5402,18 @@ fun SettingsSubPage(
                                     feiniuEditing = true
                                     expandedMap["feiniu"] = true
                                 } else {
+                                    val prevServing = feiniuServing
+                                    val prevExpanded = isExpanded("feiniu")
                                     feiniuServing = next
                                     if (!next) {
                                         feiniuEditing = false
                                         expandedMap["feiniu"] = false
                                     }
-                                    pushLibrarySourcesSwitch("feiniu", next)
+                                    pushLibrarySourcesSwitch("feiniu", next) { err ->
+                                        feiniuServing = prevServing
+                                        expandedMap["feiniu"] = prevExpanded
+                                        feiniuNotice = err
+                                    }
                                 }
                             },
                             expanded = (feiniuServing || wantsForm || feiniuLinked) && isExpanded("feiniu"),
@@ -5555,8 +5488,17 @@ fun SettingsSubPage(
                                         options = listOf("每 5 分钟", "每 15 分钟", "每 30 分钟", "每 1 小时", "每 3 小时", "每 6 小时", "每 12 小时", "每 24 小时", "关"),
                                         selected = feiniuSyncInterval,
                                         onSelect = {
+                                            val prevFeiniu = feiniuSyncInterval
+                                            val prevFolder = folderScanInterval
                                             feiniuSyncInterval = it
-                                            pushLibraryEvery(parseEveryMinutes(it))
+                                            folderScanInterval = it
+                                            pushLibraryEvery(parseEveryMinutes(it)) { err ->
+                                                rollbackIfCurrent(feiniuSyncInterval, it) {
+                                                    feiniuSyncInterval = prevFeiniu
+                                                    folderScanInterval = prevFolder
+                                                    feiniuNotice = err
+                                                }
+                                            }
                                         },
                                     )
                                 }
@@ -5704,9 +5646,9 @@ fun SettingsSubPage(
                                 Text(feiniuNotice.orEmpty(), color = palette.teal, fontSize = DesignTokens.TypeSize.micro)
                             }
                         }
-                    }
-
-                    "navidrome" -> LibraryServerSettingCard(
+                    })
+                    add(SettingDeckTabSpec("navidrome", "Navidrome", if (navidromeServing) SettingLight.Ok else null) {
+LibraryServerSettingCard(
                         name = "Navidrome",
                         defaultPort = 4533,
                         supportsApiKey = false,
@@ -5733,12 +5675,18 @@ fun SettingsSubPage(
                                 navidromeFormOpen = true
                                 expandedMap["navidrome"] = true
                             } else {
+                                val prevServing = navidromeServing
+                                val prevExpanded = isExpanded("navidrome")
                                 navidromeServing = next
                                 if (!next) {
                                     navidromeFormOpen = false
                                     expandedMap["navidrome"] = false
                                 }
-                                pushLibrarySourcesSwitch("", next, serverKind = "navidrome")
+                                pushLibrarySourcesSwitch("", next, serverKind = "navidrome") { err ->
+                                    navidromeServing = prevServing
+                                    expandedMap["navidrome"] = prevExpanded
+                                    navidromeNotice = err
+                                }
                             }
                         },
                         onConnect = {
@@ -5775,8 +5723,9 @@ fun SettingsSubPage(
                             }
                         },
                     )
-
-                    "jellyfin" -> LibraryServerSettingCard(
+                    })
+                    add(SettingDeckTabSpec("jellyfin", "Jellyfin", if (jellyfinServing) SettingLight.Ok else null) {
+LibraryServerSettingCard(
                         name = "Jellyfin",
                         defaultPort = 8096,
                         supportsApiKey = true,
@@ -5803,12 +5752,18 @@ fun SettingsSubPage(
                                 jellyfinFormOpen = true
                                 expandedMap["jellyfin"] = true
                             } else {
+                                val prevServing = jellyfinServing
+                                val prevExpanded = isExpanded("jellyfin")
                                 jellyfinServing = next
                                 if (!next) {
                                     jellyfinFormOpen = false
                                     expandedMap["jellyfin"] = false
                                 }
-                                pushLibrarySourcesSwitch("", next, serverKind = "jellyfin")
+                                pushLibrarySourcesSwitch("", next, serverKind = "jellyfin") { err ->
+                                    jellyfinServing = prevServing
+                                    expandedMap["jellyfin"] = prevExpanded
+                                    jellyfinNotice = err
+                                }
                             }
                         },
                         onConnect = {
@@ -5845,8 +5800,9 @@ fun SettingsSubPage(
                             }
                         },
                     )
-
-                    "emby" -> LibraryServerSettingCard(
+                    })
+                    add(SettingDeckTabSpec("emby", "Emby", if (embyServing) SettingLight.Ok else null) {
+LibraryServerSettingCard(
                         name = "Emby",
                         defaultPort = 8096,
                         supportsApiKey = true,
@@ -5873,12 +5829,18 @@ fun SettingsSubPage(
                                 embyFormOpen = true
                                 expandedMap["emby"] = true
                             } else {
+                                val prevServing = embyServing
+                                val prevExpanded = isExpanded("emby")
                                 embyServing = next
                                 if (!next) {
                                     embyFormOpen = false
                                     expandedMap["emby"] = false
                                 }
-                                pushLibrarySourcesSwitch("", next, serverKind = "emby")
+                                pushLibrarySourcesSwitch("", next, serverKind = "emby") { err ->
+                                    embyServing = prevServing
+                                    expandedMap["emby"] = prevExpanded
+                                    embyNotice = err
+                                }
                             }
                         },
                         onConnect = {
@@ -5915,60 +5877,227 @@ fun SettingsSubPage(
                             }
                         },
                     )
-
-                    "files" -> FolderSettingCard(
+                    })
+                    add(SettingDeckTabSpec("files", "音乐文件夹", if (folderServing) SettingLight.Ok else null) {
+FolderSettingCard(
                         serving = folderServing,
-                        scanning = folderScanning,
+                        scanning = extraUi.folderScanning,
                         trackCount = folderTracks ?: defaultTrackCount,
                         artistCount = defaultArtistCount,
                         scanInterval = folderScanInterval,
-                        infoExpanded = folderInfoExpanded,
-                        expanded = folderServing && isExpanded("folder"),
+                        infoExpanded = extraUi.folderInfoExpanded,
+                        expanded = isExpanded("folder"),
                         onToggleServing = { next ->
+                            val prevServing = folderServing
+                            val prevExpanded = isExpanded("folder")
                             folderServing = next
                             if (!next) expandedMap["folder"] = false
-                            pushLibrarySourcesSwitch("folder", next)
+                            pushLibrarySourcesSwitch("folder", next) { err ->
+                                folderServing = prevServing
+                                expandedMap["folder"] = prevExpanded
+                                extraUi.folderNoticeIsError = true
+                                extraUi.folderForgetMsg = err
+                            }
                         },
-                        onToggleExpand = { if (folderServing) toggleCard("folder") },
+                        onToggleExpand = { toggleCard("folder") },
                         onSelectInterval = {
+                            val prevFeiniu = feiniuSyncInterval
+                            val prevFolder = folderScanInterval
                             folderScanInterval = it
-                            pushLibraryEvery(parseEveryMinutes(it))
-                        },
-                        onScan = {
-                            if (!folderScanning) {
-                                folderScanning = true
-                                scope.launch {
-                                    if (AdminApiHelper.isLive(app)) {
-                                        AdminApiHelper.requestJson(app, "POST", "/api/library/scan")
-                                    } else {
-                                        delay(500L)
-                                    }
-                                    folderScanning = false
+                            feiniuSyncInterval = it
+                            extraUi.folderNoticeIsError = false
+                            pushLibraryEvery(parseEveryMinutes(it)) { err ->
+                                rollbackIfCurrent(folderScanInterval, it) {
+                                    folderScanInterval = prevFolder
+                                    feiniuSyncInterval = prevFeiniu
+                                    extraUi.folderNoticeIsError = true
+                                    extraUi.folderForgetMsg = err
                                 }
                             }
                         },
-                        onToggleInfo = { folderInfoExpanded = !folderInfoExpanded },
+                        onScan = {
+                            if (!extraUi.folderScanning && !extraUi.folderForgetBusy) {
+                                extraUi.folderForgetMsg = null
+                                extraUi.folderNoticeIsError = false
+                                extraUi.folderScanError = null
+                                extraUi.folderScanning = true
+                                scope.launch {
+                                    if (AdminApiHelper.isLive(app)) {
+                                        AdminApiHelper.requestJson(app, "POST", "/api/library/scan")
+                                            .onSuccess {
+                                                refreshLibraryCardState()
+                                            }
+                                            .onFailure { err ->
+                                                extraUi.folderScanning = false
+                                                extraUi.folderNoticeIsError = true
+                                                extraUi.folderForgetMsg = err.message ?: "启动扫描失败"
+                                            }
+                                    } else {
+                                        delay(500L)
+                                        extraUi.folderScanning = false
+                                    }
+                                }
+                            }
+                        },
+                        onToggleInfo = { extraUi.folderInfoExpanded = !extraUi.folderInfoExpanded },
+                        folders = {
+                            if (AdminApiHelper.isLive(app)) MusicFolders(
+                                request = { method, path, body -> AdminApiHelper.requestJson(app, method, path, body).getOrThrow() },
+                                onChanged = { added ->
+                                    // 加了文件夹就是要用它：音乐文件夹还关着时顺手打开
+                                    if (added) {
+                                        folderWhy = ""
+                                        if (!folderServing) {
+                                            folderServing = true
+                                            pushLibrarySourcesSwitch("folder", true) { err ->
+                                                folderServing = false
+                                                extraUi.folderNoticeIsError = true
+                                                extraUi.folderForgetMsg = err
+                                            }
+                                        }
+                                    }
+                                    scope.launch { refreshLibraryCardState() }
+                                },
+                            )
+                        },
                         folderWhy = folderWhy,
-                        forgetMessage = folderForgetMsg,
-                        onForgetEmpty = {
+                        forgetMessage = extraUi.folderForgetMsg ?: extraUi.folderScanError,
+                        forgetMessageIsError = extraUi.folderForgetMsg == null || extraUi.folderNoticeIsError,
+                        canForgetEmpty = extraUi.folderCanForgetEmpty,
+                        ownTracks = extraUi.folderOwnTracks,
+                        confirmingForget = extraUi.folderConfirmForget,
+                        forgetBusy = extraUi.folderForgetBusy,
+                        onAskForgetEmpty = {
+                            if (!extraUi.folderScanning && !extraUi.folderForgetBusy) {
+                                extraUi.folderConfirmForget = true
+                            }
+                        },
+                        onCancelForgetEmpty = { extraUi.folderConfirmForget = false },
+                        onConfirmForgetEmpty = {
+                            if (extraUi.folderScanning || extraUi.folderForgetBusy) return@FolderSettingCard
+                            extraUi.folderConfirmForget = false
+                            extraUi.folderForgetMsg = null
+                            extraUi.folderNoticeIsError = false
                             if (!AdminApiHelper.isLive(app)) {
-                                folderForgetMsg = "已清理空目录记录（演示）"
+                                extraUi.folderForgetMsg = "已清理空目录记录（演示）"
                             } else {
+                                extraUi.folderForgetBusy = true
                                 scope.launch {
                                     AdminApiHelper.requestJson(app, "POST", "/api/library/forget-empty")
-                                        .onSuccess { folderForgetMsg = "已通知服务端清理空目录记录并重新扫描" }
-                                        .onFailure { err -> folderForgetMsg = err.message ?: "清理失败" }
+                                        .onSuccess { response ->
+                                            val started = forgetEmptyStarted(response)
+                                            extraUi.folderNoticeIsError = !started
+                                            extraUi.folderForgetMsg = if (started) null else "未开始清理，请稍后重试"
+                                            if (started) extraUi.folderScanning = true
+                                            refreshLibraryCardState()
+                                        }
+                                        .onFailure { err ->
+                                            extraUi.folderNoticeIsError = true
+                                            extraUi.folderForgetMsg = err.message ?: "清理失败"
+                                        }
+                                    extraUi.folderForgetBusy = false
                                 }
                             }
                         },
                         loading = liveMode && !libraryLoadFinished && previousLibraries == null,
                         trackCountReady = libraryReported || (folderTracks ?: defaultTrackCount) > 0,
                     )
+                    })
+                    if (effectiveOrder.size > 1) {
+                        add(SettingDeckTabSpec("order", "来源顺序", SettingLight.Ok) {
+                SettingAccordionCard(
+                    title = "来源顺序",
+                    says = "同一首歌几处都有时只显示一份，放排在前面的；它连不上就换下一份",
+                    icon = { SourceBadgeIcon("library", size = DesignTokens.Layout.chipRadiusDp, cornerRadius = 6.dp) },
+                    light = SettingLight.Ok,
+                    stateLabel = "${effectiveOrder.size} 个来源",
+                    expanded = isExpanded("order"),
+                    onToggle = { toggleCard("order") },
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        effectiveOrder.forEachIndexed { idx, key ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(DesignTokens.Layout.dockBottomMarginDp))
+                                    .background(palette.elevated.copy(alpha = 0.52f))
+                                    .padding(horizontal = DesignTokens.Layout.dockBottomMarginDp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("${idx + 1}", color = palette.ink3, fontSize = DesignTokens.TypeSize.caption, fontWeight = FontWeight.Medium)
+                                Spacer(Modifier.width(DesignTokens.Layout.playerCoverRadiusDp))
+                                Text(libNameOf(key), color = palette.inkBright, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                                SubMiniOrderButton("↑", enabled = idx > 0) {
+                                    val fromPos = customLibOrder.indexOf(key)
+                                    val prevKey = effectiveOrder[idx - 1]
+                                    val toPos = customLibOrder.indexOf(prevKey)
+                                    if (fromPos >= 0 && toPos >= 0) {
+                                        val prevOrder = customLibOrder.toList()
+                                        extraUi.libraryOrderError = null
+                                        customLibOrder[fromPos] = prevKey
+                                        customLibOrder[toPos] = key
+                                        val enabledSet = effectiveOrder.toSet()
+                                        pushLibraryOrder(customLibOrder.filter { it in enabledSet }) { err ->
+                                            customLibOrder.clear()
+                                            customLibOrder.addAll(prevOrder)
+                                            extraUi.libraryOrderError = err
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.width(DesignTokens.Layout.sheetHandleHeightDp))
+                                SubMiniOrderButton("↓", enabled = idx < effectiveOrder.lastIndex) {
+                                    val fromPos = customLibOrder.indexOf(key)
+                                    val nextKey = effectiveOrder[idx + 1]
+                                    val toPos = customLibOrder.indexOf(nextKey)
+                                    if (fromPos >= 0 && toPos >= 0) {
+                                        val prevOrder = customLibOrder.toList()
+                                        extraUi.libraryOrderError = null
+                                        customLibOrder[fromPos] = nextKey
+                                        customLibOrder[toPos] = key
+                                        val enabledSet = effectiveOrder.toSet()
+                                        pushLibraryOrder(customLibOrder.filter { it in enabledSet }) { err ->
+                                            customLibOrder.clear()
+                                            customLibOrder.addAll(prevOrder)
+                                            extraUi.libraryOrderError = err
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (!extraUi.libraryOrderError.isNullOrBlank()) {
+                        Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                        Text(extraUi.libraryOrderError.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.micro)
+                    }
+                    SettingThinDivider()
+                    SettingKeyValueRow("判断重复", "歌名、歌手相同，时长相差 3 秒以内；同一个来源里的两份不算重复")
+                    SettingKeyValueRow("收藏", "点收藏，每个有这首歌的服务器都会记上；文件夹里的歌记在这台 NAS 上")
+                    SettingKeyValueRow("歌单", "收藏和歌单存在服务器上时，各服务器的歌单都列出来；往歌单里加歌，加的是那个服务器上的那份")
                 }
-            }
-        }
 
-        // 收藏和歌单（对齐 ListsSettings.tsx）
+                        })
+                    }
+                }
+                SettingDeckCard(
+                    title = "曲库来源",
+                    says = "连接飞牛、Navidrome、Jellyfin、Emby 或音乐文件夹，并可排序",
+                    icon = {
+                        SvgPathIcon(
+                            pathData = "M4 18.5h16M6 14.5h12M8 5.5h8l2 5H6l2-5zM6 10.5v4M18 10.5v4",
+                            tint = palette.ink2,
+                            size = DesignTokens.Layout.chipRadiusDp,
+                        )
+                    },
+                    expanded = isExpanded("deck_library_sources"),
+                    onToggle = { toggleCard("deck_library_sources") },
+                    light = deckLight,
+                    stateLabel = deckState,
+                    tabs = libTabs,
+                    selectedTabId = deckTabOf("lib", visibleLibraries.firstOrNull() ?: "feiniu"),
+                    onSelectTab = { setDeckTab("lib", it) },
+                )
+            }
+
         item {
             val homeLabel = if (listsHome == "local") "TrackFerry" else "曲库服务器"
             SettingAccordionCard(
@@ -6048,338 +6177,12 @@ fun SettingsSubPage(
             }
         }
 
-        // 「更多曲库 · N 个未启用」折叠按钮（对齐 Account.tsx:157-160）
-        if (foldedLibKeys.isNotEmpty()) {
-            item {
-                val arrowDeg by animateFloatAsState(if (showMoreLibraries) 180f else 0f, label = "MoreLibsChevron")
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(DesignTokens.Layout.gutterDp))
-                        .background(palette.elevated.copy(alpha = 0.42f))
-                        .border(0.6.dp, palette.lineSoft, RoundedCornerShape(DesignTokens.Layout.gutterDp))
-                        .clickable {
-                            app?.haptics?.lightTick()
-                            showMoreLibraries = !showMoreLibraries
-                        }
-                        .padding(horizontal = 16.dp, vertical = DesignTokens.Layout.dockBottomMarginDp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    TfVectorIcon(
-                        icon = TfIcon.ChevronDown,
-                        tint = palette.ink2,
-                        size = 13.dp,
-                        modifier = Modifier.rotate(arrowDeg),
-                    )
-                    Spacer(Modifier.width(DesignTokens.Layout.trackCoverRadiusDp))
-                    Text("更多曲库", color = palette.ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.width(6.dp))
-                    Text("· ${foldedLibKeys.size} 个未启用", color = palette.ink3, fontSize = 12.5.sp)
-                }
-            }
-
-            if (showMoreLibraries) {
-                foldedLibKeys.forEach { libKey ->
-                    item(key = "lib_folded_$libKey") {
-                        when (libKey) {
-                            "feiniu" -> SettingSwitchedCard(
-                                title = "飞牛音乐",
-                                says = if (feiniuLinked) "$feiniuServerName · $feiniuUser。关着时曲库不从这里读，再打开不用重新登录" else "打开后它的歌、封面、歌词、收藏和歌单都进曲库；可以和别的曲库一起开",
-                                icon = { PlatformDrawableIcon(platformKeyOrName = "feiniu", size = DesignTokens.Layout.chipRadiusDp) },
-                                light = SettingLight.Off,
-                                stateLabel = if (feiniuLinked) "已关，账号还连着" else "未连接",
-                                checked = false,
-                                onCheckedChange = { next ->
-                                    if (next) {
-                                        if (feiniuLinked) {
-                                            feiniuServing = true
-                                            pushLibrarySourcesSwitch("feiniu", true)
-                                        } else {
-                                            feiniuEditing = true
-                                            expandedMap["feiniu"] = true
-                                        }
-                                    }
-                                },
-                                expanded = feiniuLinked && isExpanded("feiniu"),
-                                canExpand = feiniuLinked,
-                                onToggleExpand = { if (feiniuLinked) toggleCard("feiniu") },
-                            ) {
-                                if (feiniuLinked) {
-                                    @OptIn(ExperimentalLayoutApi::class)
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
-                                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
-                                    ) {
-                                        SubActionPill("换个用户") {
-                                            feiniuConfirmUnlink = false
-                                            feiniuDraftUrl = feiniuUrl
-                                            feiniuDraftUser = feiniuUser
-                                            feiniuDraftPw = ""
-                                            feiniuEditing = true
-                                            expandedMap["feiniu"] = true
-                                        }
-                                        SubActionPill(
-                                            label = if (unlinkingLibKind == "feiniu") "正在断开…" else "断开",
-                                            enabled = unlinkingLibKind != "feiniu",
-                                        ) { feiniuConfirmUnlink = !feiniuConfirmUnlink }
-                                    }
-                                    if (feiniuConfirmUnlink) {
-                                        Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
-                                        SettingConfirmBox(
-                                            text = "会删掉保存的登录，曲库里只来自飞牛的歌下次同步时清掉。飞牛里的内容不受影响。",
-                                            confirmLabel = if (unlinkingLibKind == "feiniu") "正在断开…" else "确认断开",
-                                            onConfirm = { pushMediaServerUnlink("feiniu") },
-                                            onCancel = { feiniuConfirmUnlink = false },
-                                        )
-                                    }
-                                    if (feiniuUrl.isNotBlank()) {
-                                        SettingThinDivider()
-                                        SettingKeyValueRow("地址", feiniuUrl)
-                                    }
-                                    if (!feiniuNotice.isNullOrBlank()) {
-                                        Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                                        Text(feiniuNotice.orEmpty(), color = palette.teal, fontSize = DesignTokens.TypeSize.micro)
-                                    }
-                                }
-                            }
-
-                            "navidrome" -> LibraryServerSettingCard(
-                                name = "Navidrome",
-                                defaultPort = 4533,
-                                supportsApiKey = false,
-                                tokenHint = "密码只用来算出一个令牌，不保存；改了密码，令牌就跟着失效。",
-                                keyHint = null,
-                                linked = navidromeLinked,
-                                serving = navidromeServing,
-                                formOpen = navidromeFormOpen,
-                                url = navidromeUrl,
-                                user = navidromeUser,
-                                secret = navidromePw,
-                                byKey = false,
-                                confirmUnlink = navidromeConfirmUnlink,
-                                unlinking = unlinkingLibKind == "navidrome",
-                                notice = navidromeNotice,
-                                expanded = navidromeLinked && isExpanded("navidrome"),
-                                onToggleExpand = { if (navidromeLinked) toggleCard("navidrome") },
-                                onUrlChange = { navidromeUrl = it },
-                                onUserChange = { navidromeUser = it },
-                                onSecretChange = { navidromePw = it },
-                                onByKeyChange = {},
-                                onToggleServing = { next ->
-                                    if (next) {
-                                        if (navidromeLinked) {
-                                            navidromeServing = true
-                                            pushLibrarySourcesSwitch("", true, serverKind = "navidrome")
-                                        } else {
-                                            navidromeFormOpen = true
-                                            expandedMap["navidrome"] = true
-                                        }
-                                    }
-                                },
-                                onConnect = {
-                                    if (navidromeUrl.isNotBlank() && navidromeUser.isNotBlank()) {
-                                        pushMediaServerConnect("navidrome", navidromeUrl, navidromeUser, navidromePw, false) { ok, msg ->
-                                            if (ok) { navidromeLinked = true; navidromeServing = true; navidromeFormOpen = false; navidromePw = "" }
-                                            navidromeNotice = msg
-                                        }
-                                    }
-                                },
-                                onCancelForm = { navidromeFormOpen = false },
-                                onEditUser = { navidromeConfirmUnlink = false; navidromeFormOpen = true; expandedMap["navidrome"] = true },
-                                onAskUnlink = { navidromeConfirmUnlink = !navidromeConfirmUnlink },
-                                onConfirmUnlink = { pushMediaServerUnlink("navidrome") },
-                                onCancelUnlink = { navidromeConfirmUnlink = false },
-                                onSync = { if (AdminApiHelper.isLive(app)) scope.launch { AdminApiHelper.requestJson(app, "POST", "/api/library/scan") } },
-                            )
-
-                            "jellyfin" -> LibraryServerSettingCard(
-                                name = "Jellyfin",
-                                defaultPort = 8096,
-                                supportsApiKey = true,
-                                tokenHint = "密码只用来换 Jellyfin 发的访问令牌，不保存；在 Jellyfin 控制台的「设备」里能看到并随时撤销。",
-                                keyHint = "在 Jellyfin 控制台 → 高级 → API 密钥里新建一把，名字写 TrackFerry 好认。密钥只存在这台机器上，不用了就在那里撤销；断开连接不会撤销它。",
-                                linked = jellyfinLinked,
-                                serving = jellyfinServing,
-                                formOpen = jellyfinFormOpen,
-                                url = jellyfinUrl,
-                                user = jellyfinUser,
-                                secret = jellyfinSecret,
-                                byKey = jellyfinByKey,
-                                confirmUnlink = jellyfinConfirmUnlink,
-                                unlinking = unlinkingLibKind == "jellyfin",
-                                notice = jellyfinNotice,
-                                expanded = jellyfinLinked && isExpanded("jellyfin"),
-                                onToggleExpand = { if (jellyfinLinked) toggleCard("jellyfin") },
-                                onUrlChange = { jellyfinUrl = it },
-                                onUserChange = { jellyfinUser = it },
-                                onSecretChange = { jellyfinSecret = it },
-                                onByKeyChange = { jellyfinByKey = it },
-                                onToggleServing = { next ->
-                                    if (next) {
-                                        if (jellyfinLinked) {
-                                            jellyfinServing = true
-                                            pushLibrarySourcesSwitch("", true, serverKind = "jellyfin")
-                                        } else {
-                                            jellyfinFormOpen = true
-                                            expandedMap["jellyfin"] = true
-                                        }
-                                    }
-                                },
-                                onConnect = {
-                                    if (jellyfinUrl.isNotBlank() && (jellyfinByKey || jellyfinUser.isNotBlank())) {
-                                        pushMediaServerConnect("jellyfin", jellyfinUrl, jellyfinUser, jellyfinSecret, jellyfinByKey) { ok, msg ->
-                                            if (ok) { jellyfinLinked = true; jellyfinServing = true; jellyfinFormOpen = false; jellyfinSecret = "" }
-                                            jellyfinNotice = msg
-                                        }
-                                    }
-                                },
-                                onCancelForm = { jellyfinFormOpen = false },
-                                onEditUser = { jellyfinConfirmUnlink = false; jellyfinFormOpen = true; expandedMap["jellyfin"] = true },
-                                onAskUnlink = { jellyfinConfirmUnlink = !jellyfinConfirmUnlink },
-                                onConfirmUnlink = { pushMediaServerUnlink("jellyfin") },
-                                onCancelUnlink = { jellyfinConfirmUnlink = false },
-                                onSync = { if (AdminApiHelper.isLive(app)) scope.launch { AdminApiHelper.requestJson(app, "POST", "/api/library/scan") } },
-                            )
-
-                            "emby" -> LibraryServerSettingCard(
-                                name = "Emby",
-                                defaultPort = 8096,
-                                supportsApiKey = true,
-                                tokenHint = "密码只用来换 Emby 发的访问令牌，不保存；在 Emby 控制台的「设备」里能看到并随时撤销。",
-                                keyHint = "在 Emby 控制台 → 高级 → API 密钥里新建一把，名字写 TrackFerry 好认。密钥只存在这台机器上，不用了就在那里撤销；断开连接不会撤销它。",
-                                linked = embyLinked,
-                                serving = embyServing,
-                                formOpen = embyFormOpen,
-                                url = embyUrl,
-                                user = embyUser,
-                                secret = embySecret,
-                                byKey = embyByKey,
-                                confirmUnlink = embyConfirmUnlink,
-                                unlinking = unlinkingLibKind == "emby",
-                                notice = embyNotice,
-                                expanded = embyLinked && isExpanded("emby"),
-                                onToggleExpand = { if (embyLinked) toggleCard("emby") },
-                                onUrlChange = { embyUrl = it },
-                                onUserChange = { embyUser = it },
-                                onSecretChange = { embySecret = it },
-                                onByKeyChange = { embyByKey = it },
-                                onToggleServing = { next ->
-                                    if (next) {
-                                        if (embyLinked) {
-                                            embyServing = true
-                                            pushLibrarySourcesSwitch("", true, serverKind = "emby")
-                                        } else {
-                                            embyFormOpen = true
-                                            expandedMap["emby"] = true
-                                        }
-                                    }
-                                },
-                                onConnect = {
-                                    if (embyUrl.isNotBlank() && (embyByKey || embyUser.isNotBlank())) {
-                                        pushMediaServerConnect("emby", embyUrl, embyUser, embySecret, embyByKey) { ok, msg ->
-                                            if (ok) { embyLinked = true; embyServing = true; embyFormOpen = false; embySecret = "" }
-                                            embyNotice = msg
-                                        }
-                                    }
-                                },
-                                onCancelForm = { embyFormOpen = false },
-                                onEditUser = { embyConfirmUnlink = false; embyFormOpen = true; expandedMap["emby"] = true },
-                                onAskUnlink = { embyConfirmUnlink = !embyConfirmUnlink },
-                                onConfirmUnlink = { pushMediaServerUnlink("emby") },
-                                onCancelUnlink = { embyConfirmUnlink = false },
-                                onSync = { if (AdminApiHelper.isLive(app)) scope.launch { AdminApiHelper.requestJson(app, "POST", "/api/library/scan") } },
-                            )
-
-                            "files" -> FolderSettingCard(
-                                serving = false,
-                                scanning = false,
-                                trackCount = folderTracks ?: defaultTrackCount,
-                                artistCount = defaultArtistCount,
-                                scanInterval = folderScanInterval,
-                                infoExpanded = false,
-                                expanded = false,
-                                onToggleServing = { next ->
-                                    if (next) {
-                                        folderServing = true
-                                        pushLibrarySourcesSwitch("folder", true)
-                                    }
-                                },
-                                onToggleExpand = {},
-                                onSelectInterval = {
-                                    folderScanInterval = it
-                                    pushLibraryEvery(parseEveryMinutes(it))
-                                },
-                                onScan = { if (AdminApiHelper.isLive(app)) scope.launch { AdminApiHelper.requestJson(app, "POST", "/api/library/scan") } },
-                                onToggleInfo = { folderInfoExpanded = !folderInfoExpanded },
-                            )
-                        }
-                    }
-                }
-            }
         }
 
-        // 来源顺序（仅在开启 > 1 个曲库时显示，对齐 Account.tsx:109 + LibraryOrder.tsx）
-        if (effectiveOrder.size > 1) {
-            item {
-                SettingAccordionCard(
-                    title = "来源顺序",
-                    says = "同一首歌几处都有时只显示一份，放排在前面的；它连不上就换下一份",
-                    icon = { SourceBadgeIcon("library", size = DesignTokens.Layout.chipRadiusDp, cornerRadius = 6.dp) },
-                    light = SettingLight.Ok,
-                    stateLabel = "${effectiveOrder.size} 个来源",
-                    expanded = isExpanded("order"),
-                    onToggle = { toggleCard("order") },
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        effectiveOrder.forEachIndexed { idx, key ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(DesignTokens.Layout.dockBottomMarginDp))
-                                    .background(palette.elevated.copy(alpha = 0.52f))
-                                    .padding(horizontal = DesignTokens.Layout.dockBottomMarginDp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text("${idx + 1}", color = palette.ink3, fontSize = DesignTokens.TypeSize.caption, fontWeight = FontWeight.Medium)
-                                Spacer(Modifier.width(DesignTokens.Layout.playerCoverRadiusDp))
-                                Text(libNameOf(key), color = palette.inkBright, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                                SubMiniOrderButton("↑", enabled = idx > 0) {
-                                    val fromPos = customLibOrder.indexOf(key)
-                                    val prevKey = effectiveOrder[idx - 1]
-                                    val toPos = customLibOrder.indexOf(prevKey)
-                                    if (fromPos >= 0 && toPos >= 0) {
-                                        customLibOrder[fromPos] = prevKey
-                                        customLibOrder[toPos] = key
-                                        val enabledSet = effectiveOrder.toSet()
-                                        pushLibraryOrder(customLibOrder.filter { it in enabledSet })
-                                    }
-                                }
-                                Spacer(Modifier.width(6.dp))
-                                SubMiniOrderButton("↓", enabled = idx < effectiveOrder.lastIndex) {
-                                    val fromPos = customLibOrder.indexOf(key)
-                                    val nextKey = effectiveOrder[idx + 1]
-                                    val toPos = customLibOrder.indexOf(nextKey)
-                                    if (fromPos >= 0 && toPos >= 0) {
-                                        customLibOrder[fromPos] = nextKey
-                                        customLibOrder[toPos] = key
-                                        val enabledSet = effectiveOrder.toSet()
-                                        pushLibraryOrder(customLibOrder.filter { it in enabledSet })
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    SettingThinDivider()
-                    SettingKeyValueRow("判断重复", "歌名、歌手相同，时长相差 3 秒以内；同一个来源里的两份不算重复")
-                    SettingKeyValueRow("收藏", "点收藏，每个有这首歌的服务器都会记上；文件夹里的歌记在这台 NAS 上")
-                    SettingKeyValueRow("歌单", "收藏和歌单存在服务器上时，各服务器的歌单都列出来；往歌单里加歌，加的是那个服务器上的那份")
-                }
-            }
-        }
-        } // end if (canSettings) 曲库
-
         // ═════════════════════════════════════════════════════════════════════
+        // 分组 2：播放（使用模式 + 音质 + 连接，1:1 对齐 Web Account.tsx）
         // ═════════════════════════════════════════════════════════════════════
+        if (showGroup("play")) {
         item { SettingGroupHeader("播放") }
         if (currentMe.canChangeMode && app != null) item {
             LiquidGlassSurface(shape = RoundedCornerShape(DesignTokens.Layout.nowBarRadiusDp),
@@ -6623,14 +6426,172 @@ fun SettingsSubPage(
             }
         }
 
-        // ═════════════════════════════════════════════════════════════════════
-        // 分组 3：小爱音箱（100% 照 Account.tsx + AddressCard.tsx + Listening.tsx + Playing.tsx）
-        // ═════════════════════════════════════════════════════════════════════
-        if (canSettings) {
-        item { SettingGroupHeader("小爱音箱") }
-
-        // 小米账号（Account.tsx:170-195）
         item {
+            val tierLabels = listOf(PerformanceTier.High to "高", PerformanceTier.Balanced to "中", PerformanceTier.Low to "低")
+            val currentTierShort = tierLabels.firstOrNull { it.first == performanceTier }?.second ?: "高"
+            val currentRouteLabel = when (routeStatus.kind) {
+                com.trackferry.nativeapp.model.RouteKind.Lan -> "在家"
+                com.trackferry.nativeapp.model.RouteKind.Wan -> "在外"
+                com.trackferry.nativeapp.model.RouteKind.Offline -> "离线"
+                com.trackferry.nativeapp.model.RouteKind.Sandbox -> "演示模式"
+            }
+            SettingAccordionCard(
+                title = "连接",
+                says = when {
+                    serverConfig.isSandboxMode -> "当前为演示模式，可配置地址连接这台 TrackFerry"
+                    routeStatus.kind == com.trackferry.nativeapp.model.RouteKind.Offline -> "连不上服务端，恢复后会自动重连"
+                    else -> "这台设备现在走：$currentRouteLabel · ${routeStatus.latencyMs}ms"
+                },
+                icon = {
+                    SvgPathIcon(
+                        pathData = "M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71",
+                        tint = palette.ink2,
+                        size = DesignTokens.Layout.chipRadiusDp,
+                    )
+                },
+                light = if (serverConfig.isSandboxMode || routeStatus.kind == com.trackferry.nativeapp.model.RouteKind.Offline) SettingLight.Off else SettingLight.Ok,
+                stateLabel = currentRouteLabel,
+                expanded = isExpanded("client_conn"),
+                onToggle = { toggleCard("client_conn") },
+            ) {
+                val serverKey = serverConfig.serverId.ifBlank { serverConfig.lanUrl.ifBlank { "default" } }
+                val keepVerifyFlow = ConnectionSetupDraftStore.hasActiveFlow(serverKey)
+                val canAdminConn = currentMe.isAdmin && AdminApiHelper.isLive(app) &&
+                    (routeStatus.kind != com.trackferry.nativeapp.model.RouteKind.Offline || keepVerifyFlow)
+                if (canAdminConn && app != null) {
+                    ConnectionSetup(app, lanDraft, { lanDraft = it }, onStartDiscovery)
+                } else if (serverConfig.isSandboxMode) {
+                    SubAddressField(label = "在家", value = lanDraft, onValueChange = { lanDraft = it })
+                    Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                    SubAddressField(label = "在外", value = wanDraft, onValueChange = { wanDraft = it })
+                    Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
+                    ) {
+                        SubActionPill(label = "保存", accent = true) {
+                            val lan = normalizeAddress(lanDraft)
+                            val wan = normalizeAddress(wanDraft)
+                            when {
+                                lan == null || wan == null -> authNotice = "地址格式不对"
+                                lan.isBlank() && wan.isBlank() -> authNotice = "至少保留一个地址"
+                                else -> {
+                                    authNotice = if (wan.startsWith("http://")) PUBLIC_HTTP_WARNING else null
+                                    onUpdateServerConfig(serverConfig.copy(lanUrl = lan, wanUrl = wan))
+                                    onRunRouteProbe()
+                                }
+                            }
+                        }
+                        SubActionPill(label = "查找家里服务器") { onStartDiscovery() }
+                    }
+                } else {
+                    Text(
+                        text = "这台设备现在走：$currentRouteLabel",
+                        color = palette.ink,
+                        fontSize = DesignTokens.TypeSize.body,
+                    )
+                    if (routeStatus.kind == com.trackferry.nativeapp.model.RouteKind.Offline) {
+                        Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                        Text("在外面？填一次在外网址即可连上，不用重新登录。", color = palette.ink2, fontSize = DesignTokens.TypeSize.micro)
+                        Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                        SubAddressField(label = "在外网址", value = wanDraft, onValueChange = { wanDraft = it })
+                        Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                        SubActionPill(label = "用这个网址连接", accent = true) {
+                            val wan = normalizeAddress(wanDraft)
+                            if (wan.isNullOrBlank()) {
+                                authNotice = "请填写正确的网址"
+                            } else {
+                                authNotice = if (wan.startsWith("http://")) PUBLIC_HTTP_WARNING else null
+                                onUpdateServerConfig(serverConfig.copy(wanUrl = wan))
+                                onRunRouteProbe()
+                            }
+                        }
+                    }
+                }
+                if (!authNotice.isNullOrBlank()) {
+                    Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                    Text(authNotice.orEmpty(), color = palette.teal, fontSize = DesignTokens.TypeSize.micro)
+                }
+                if (discoveredServers.isNotEmpty()) {
+                    Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                    discoveredServers.forEach { srv ->
+                        Text(
+                            text = "发现实例：${srv.name} (${srv.baseUrl})",
+                            color = palette.teal,
+                            fontSize = DesignTokens.TypeSize.micro,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(DesignTokens.Layout.trackCoverRadiusDp))
+                                .clickable {
+                                    if (serverConfig.serverId.isNotBlank() && srv.serverId != serverConfig.serverId) {
+                                        authNotice = "这是另一台服务端，要换过去请先退出登录"
+                                    } else {
+                                        lanDraft = srv.baseUrl
+                                    }
+                                }
+                                .padding(vertical = DesignTokens.Layout.dockCapsulePaddingDp),
+                        )
+                    }
+                }
+                if (com.trackferry.nativeapp.BuildConfig.DEBUG) {
+                    SettingThinDivider()
+                    SubToggleRow(
+                        title = "演示模式",
+                        subtitle = "仅调试版：用虚构曲库看界面",
+                        checked = serverConfig.isSandboxMode,
+                        onCheckedChange = { enabled ->
+                            onUpdateServerConfig(serverConfig.copy(isSandboxMode = enabled))
+                        },
+                    )
+                }
+                SettingThinDivider()
+                SettingSegmentedRow(
+                    title = "水面与动画档位",
+                    subtitle = "熄屏或退后台自动停止渲染",
+                    options = tierLabels.map { it.second },
+                    selected = currentTierShort,
+                    onSelect = { short ->
+                        val picked = tierLabels.firstOrNull { it.second == short }?.first ?: PerformanceTier.High
+                        onSelectPerformanceTier(picked)
+                    },
+                )
+            }
+        }
+
+        }
+
+        // ═════════════════════════════════════════════════════════════════════
+        // 分组 3：小爱音箱（合并「音箱连接」+「语音与点歌」）
+        // ═════════════════════════════════════════════════════════════════════
+        if (canSettings && showGroup("speaker")) {
+            item { SettingGroupHeader("小爱音箱") }
+
+            item(key = "deck_speaker_link") {
+                val linkLight = when {
+                    xiaomiReported && !xiaomiLinked -> SettingLight.Warn
+                    savedStreamUrl.isBlank() -> SettingLight.Warn
+                    xiaomiLinked -> SettingLight.Ok
+                    else -> null
+                }
+                val linkState = listOfNotNull(
+                    if (!xiaomiReported) null else if (xiaomiLinked) "已关联" else "未关联",
+                    if (savedStreamUrl.isBlank()) "地址未设" else "地址就绪",
+                ).joinToString(" · ")
+                SettingDeckCard(
+                    title = "音箱连接",
+                    says = "关联小米账号并配置音箱取歌地址，让小爱能听懂且放出声",
+                    icon = {
+                        SvgPathIcon(
+                            pathData = "M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1.2 1.2M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1.2-1.2",
+                            tint = palette.ink2,
+                            size = DesignTokens.Layout.chipRadiusDp,
+                        )
+                    },
+                    expanded = isExpanded("deck_speaker_link"),
+                    onToggle = { toggleCard("deck_speaker_link") },
+                    light = linkLight,
+                    stateLabel = linkState,
+                    tabs = listOf(
+                        SettingDeckTabSpec("xiaomi", "小米账号", if (!xiaomiReported) null else if (xiaomiLinked) SettingLight.Ok else SettingLight.Warn) {
             SettingAccordionCard(
                 title = "小米账号",
                 says = "用来读取音箱听到的话和控制播放",
@@ -6921,11 +6882,12 @@ fun SettingsSubPage(
                     Text(xiaomiNotice.orEmpty(), color = palette.teal, fontSize = DesignTokens.TypeSize.micro)
                 }
             }
-        }
 
-        // 音箱取歌地址（AddressCard.tsx:88-158）
-        item {
+                        },
+                        SettingDeckTabSpec("address", "取歌地址", if (savedStreamUrl.isBlank()) SettingLight.Warn else SettingLight.Ok) {
             val isLocalDraft = draftStreamUrl.contains("127.0.0.1") || draftStreamUrl.contains("localhost", ignoreCase = true)
+            val draftRelayLabel = relayAddressLabel(draftStreamUrl)
+            val savedRelayLabel = relayAddressLabel(savedStreamUrl)
             SettingAccordionCard(
                 title = "音箱取歌地址",
                 says = savedStreamUrl.ifBlank { "音箱靠这个地址拿音频。没设好时，音箱会答应了却一直不出声" },
@@ -6936,8 +6898,12 @@ fun SettingsSubPage(
                         size = DesignTokens.Layout.chipRadiusDp,
                     )
                 },
-                light = if (savedStreamUrl.isBlank()) SettingLight.Warn else SettingLight.Ok,
-                stateLabel = if (savedStreamUrl.isBlank()) "还没设置" else "已设置",
+                light = if (savedStreamUrl.isBlank() || savedRelayLabel != null) SettingLight.Warn else SettingLight.Ok,
+                stateLabel = when {
+                    savedStreamUrl.isBlank() -> "还没设置"
+                    savedRelayLabel != null -> "需修改"
+                    else -> "已设置"
+                },
                 expanded = isExpanded("address"),
                 onToggle = { toggleCard("address") },
             ) {
@@ -6964,6 +6930,11 @@ fun SettingsSubPage(
                         }
                         if (lower.contains("127.0.0.1") || lower.contains("localhost") || lower.contains("::1")) {
                             streamUrlResult = false to "127.0.0.1、localhost 或 ::1 指的是音箱自己，要填这台 NAS 在局域网里的地址。"
+                            return@SubActionPill
+                        }
+                        val relayKind = relayAddressLabel(trimmed)
+                        if (relayKind != null) {
+                            streamUrlResult = false to "${relayKind}地址会变动，音箱无法直接取歌，请填 NAS 的局域网地址或固定反向代理网址。"
                             return@SubActionPill
                         }
                         streamUrlTesting = true
@@ -7009,7 +6980,7 @@ fun SettingsSubPage(
                             scope.launch {
                                 AdminApiHelper.requestJson(app, "PUT", "/api/public-url", JSONObject().put("empty", true))
                                     .onSuccess { res ->
-                                        val u = res.optString("url")
+                                        val u = resolveJsonUrlParts(res, "url", "url_parts")
                                         savedStreamUrl = u
                                         draftStreamUrl = u
                                         streamUrlFrom = res.optString("from")
@@ -7024,6 +6995,13 @@ fun SettingsSubPage(
                     Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
                     Text(
                         text = "127.0.0.1 和 localhost 指的是音箱自己，要填这台 NAS 在局域网里的地址。",
+                        color = palette.bad,
+                        fontSize = DesignTokens.TypeSize.micro,
+                    )
+                } else if (draftRelayLabel != null && streamUrlResult == null) {
+                    Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                    Text(
+                        text = "${draftRelayLabel}地址会变动，音箱无法直接取歌，请填 NAS 的局域网地址或固定反向代理网址。",
                         color = palette.bad,
                         fontSize = DesignTokens.TypeSize.micro,
                     )
@@ -7049,10 +7027,25 @@ fun SettingsSubPage(
                     lineHeight = DesignTokens.TypeSize.bodyLarge,
                 )
             }
-        }
 
-        // 听歌识别（Listening.tsx:75-119）
-        item {
+                        },
+                    ),
+                    selectedTabId = deckTabOf("speaker_link", "xiaomi"),
+                    onSelectTab = { setDeckTab("speaker_link", it) },
+                )
+            }
+
+            item(key = "deck_speaker_voice") {
+                SettingDeckCard(
+                    title = "语音与点歌",
+                    says = "听歌识别频率、连续播放规则与非音乐放行关键词",
+                    icon = { SettingNotesIcon(tint = palette.ink2) },
+                    expanded = isExpanded("deck_speaker_voice"),
+                    onToggle = { toggleCard("deck_speaker_voice") },
+                    light = if (listenOn) SettingLight.Ok else SettingLight.Warn,
+                    stateLabel = if (listenOn) "识别开" else "识别关",
+                    tabs = listOf(
+                        SettingDeckTabSpec("listen", "听歌识别", if (listenOn) SettingLight.Ok else SettingLight.Warn) {
             SettingAccordionCard(
                 title = "听歌识别",
                 says = "多久问一次小米音箱听到了什么。说“小爱同学，放晴天”靠的就是它",
@@ -7211,10 +7204,9 @@ fun SettingsSubPage(
                     }
                 }
             }
-        }
 
-        // 连续播放（Playing.tsx:25-44，完整 9 档时长，默认 3 小时）
-        item {
+                        },
+                        SettingDeckTabSpec("playing", "连续播放") {
             SettingAccordionCard(
                 title = "连续播放",
                 says = "放完接着放什么，音箱、本机、电视和投放都一样",
@@ -7267,15 +7259,46 @@ fun SettingsSubPage(
                     },
                 )
             }
+
+                        },
+                        SettingDeckTabSpec("non_music", "非音乐放行") {
+                            NonMusicWordsSettingsTab(app = app)
+                        },
+                    ),
+                    selectedTabId = deckTabOf("speaker_voice", "listen"),
+                    onSelectTab = { setDeckTab("speaker_voice", it) },
+                )
+            }
         }
 
         // ═════════════════════════════════════════════════════════════════════
-        // 分组 4：找歌（100% 照 Sources.tsx + Servers.tsx + AcquireCard.tsx + Comments.tsx）
+        // 分组 4：找歌（合并「外部找歌」+「转存与热评」）
         // ═════════════════════════════════════════════════════════════════════
-        item { SettingGroupHeader("找歌") }
+        if (canSettings && showGroup("find")) {
+            item { SettingGroupHeader("找歌") }
 
-        // 在线音源（Sources.tsx:34-80 + Netease.tsx:15-112）
-        item {
+            item(key = "deck_find_sources") {
+                val enabledOnline = onlineSources.count { it.enabled }
+                val findState = listOfNotNull(
+                    if (enabledOnline > 0) "$enabledOnline 个在线源" else null,
+                    if (subsonicServers.isNotEmpty()) "${subsonicServers.size} 台服务器" else null,
+                ).ifEmpty { listOf("未启用") }.joinToString(" · ")
+                SettingDeckCard(
+                    title = "外部找歌",
+                    says = "曲库里没有的歌，按顺位从在线音源与 Subsonic 服务器补齐",
+                    icon = {
+                        SvgPathIcon(
+                            pathData = "M3 8.5c3-2.4 6-2.4 9 0s6 2.4 9 0M3 15.5c3-2.4 6-2.4 9 0s6 2.4 9 0",
+                            tint = palette.ink2,
+                            size = DesignTokens.Layout.chipRadiusDp,
+                        )
+                    },
+                    expanded = isExpanded("deck_find_sources"),
+                    onToggle = { toggleCard("deck_find_sources") },
+                    light = if (enabledOnline > 0 || subsonicServers.isNotEmpty()) SettingLight.Ok else SettingLight.Off,
+                    stateLabel = findState,
+                    tabs = listOf(
+                        SettingDeckTabSpec("sources", "在线音源", if (enabledOnline > 0) SettingLight.Ok else null) {
             val enabledSrcCount = onlineSources.count { it.enabled }
             var neteaseConfirmLogout by remember { mutableStateOf(false) }
             var neteaseLoginOpen by remember { mutableStateOf(false) }
@@ -7327,7 +7350,7 @@ fun SettingsSubPage(
                                         horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
                                     ) {
                                         Text(
-                                            text = if (neteaseLinked) (neteaseUser.ifBlank { "已登录" }) else "没登录，只放免费的",
+                                            text = if (neteaseLinked) neteaseUser.ifBlank { "已登录" } + if (neteaseVip) "，会员" else "" else "没登录，只放免费的",
                                             color = palette.ink3,
                                             fontSize = DesignTokens.TypeSize.micro,
                                         )
@@ -7341,6 +7364,7 @@ fun SettingsSubPage(
                                                     modifier = Modifier.clickable {
                                                         neteaseLinked = false
                                                         neteaseUser = ""
+                                                        neteaseVip = false
                                                         neteaseConfirmLogout = false
                                                         if (AdminApiHelper.isLive(app)) {
                                                             scope.launch { AdminApiHelper.requestJson(app, "DELETE", "/api/sources/netease/account") }
@@ -7388,6 +7412,37 @@ fun SettingsSubPage(
                                             )
                                         }
                                     }
+                                    if (neteaseLinked && neteaseVip) Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
+                                    ) {
+                                        Text(
+                                            text = "会员优先，网易云最多多等 1 秒",
+                                            color = palette.ink3,
+                                            fontSize = DesignTokens.TypeSize.micro,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        TfSwitch(
+                                            checked = neteasePreferVip,
+                                            onCheckedChange = { on ->
+                                                if (neteasePreferSaving) return@TfSwitch
+                                                neteasePreferVip = on
+                                                if (AdminApiHelper.isLive(app)) {
+                                                    neteasePreferSaving = true
+                                                    scope.launch {
+                                                        try {
+                                                            AdminApiHelper.requestJson(app, "PUT", "/api/sources/netease/prefer", JSONObject().put("prefer_vip", on))
+                                                                .onSuccess(::readNeteaseVip)
+                                                                .onFailure {
+                                                                    neteasePreferVip = !on
+                                                                    android.widget.Toast.makeText(ctx, "「会员优先」没有保存，请重试", android.widget.Toast.LENGTH_LONG).show()
+                                                                }
+                                                        } finally { neteasePreferSaving = false }
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    }
                                 } else {
                                     val statusLine = buildString {
                                         when {
@@ -7411,12 +7466,7 @@ fun SettingsSubPage(
                             TfSwitch(
                                 checked = src.enabled,
                                 onCheckedChange = { on ->
-                                    onlineSources[idx] = src.copy(enabled = on)
-                                    if (src.key.startsWith("subsonic-")) {
-                                        val srvId = src.key.removePrefix("subsonic-")
-                                        val sIdx = subsonicServers.indexOfFirst { it.id == srvId }
-                                        if (sIdx >= 0) subsonicServers[sIdx] = subsonicServers[sIdx].copy(enabled = on)
-                                    }
+                                    setSourceEnabled(src.key, on)
                                     if (AdminApiHelper.isLive(app)) {
                                         scope.launch {
                                             AdminApiHelper.requestJson(
@@ -7427,13 +7477,9 @@ fun SettingsSubPage(
                                             ).onSuccess { res ->
                                                 SourceCatalog.learnFromSourcesJson(res.optJSONArray("sources"), whole = true)
                                                 SourceCatalog.notifySourcesChanged(src.key, on)
-                                            }.onFailure {
-                                                onlineSources[idx] = src
-                                                if (src.key.startsWith("subsonic-")) {
-                                                    val srvId = src.key.removePrefix("subsonic-")
-                                                    val sIdx = subsonicServers.indexOfFirst { it.id == srvId }
-                                                    if (sIdx >= 0) subsonicServers[sIdx] = subsonicServers[sIdx].copy(enabled = src.enabled)
-                                                }
+                                            }.onFailure { err ->
+                                                setSourceEnabled(src.key, src.enabled)
+                                                android.widget.Toast.makeText(ctx, err.message ?: "来源开关没有保存", android.widget.Toast.LENGTH_LONG).show()
                                             }
                                         }
                                     } else {
@@ -7457,6 +7503,7 @@ fun SettingsSubPage(
                                     neteaseUser = acc?.optString("name").orEmpty()
                                         .ifBlank { acc?.optString("nickname").orEmpty() }
                                         .ifBlank { "已登录" }
+                                    readNeteaseVip(acc)
                                     neteaseLoginOpen = false
                                 } else if (st == "expired") {
                                     neteaseQrState = "二维码已过期，请关闭后重试或粘贴 Cookie"
@@ -7503,6 +7550,7 @@ fun SettingsSubPage(
                                                 .onSuccess { acc ->
                                                     neteaseLinked = acc.optBoolean("linked", true)
                                                     neteaseUser = acc.optString("name").ifBlank { acc.optString("nickname") }.ifBlank { "已登录" }
+                                                    readNeteaseVip(acc)
                                                     neteaseCookieDraft = ""
                                                     neteaseLoginErr = null
                                                     neteaseLoginOpen = false
@@ -7597,16 +7645,29 @@ fun SettingsSubPage(
                     TfSwitch(
                         checked = cacheSongsOn,
                         onCheckedChange = { on ->
+                            val prev = cacheSongsOn
                             cacheSongsOn = on
-                            pushCacheSetting(on = on)
+                            extraUi.onlineCacheError = null
+                            pushCacheSetting(
+                                on = on,
+                                onFail = { err ->
+                                    rollbackIfCurrent(cacheSongsOn, on) {
+                                        cacheSongsOn = prev
+                                        extraUi.onlineCacheError = err
+                                    }
+                                },
+                            )
                         },
                     )
                 }
+                if (!extraUi.onlineCacheError.isNullOrBlank()) {
+                    Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
+                    Text(extraUi.onlineCacheError.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.micro)
+                }
             }
-        }
 
-        // Subsonic 服务器（Servers.tsx:142-246）
-        item {
+                        },
+                        SettingDeckTabSpec("servers", "Subsonic", if (subsonicServers.isNotEmpty()) SettingLight.Ok else null) {
             val enabledSubCount = subsonicServers.count { it.enabled }
             SettingAccordionCard(
                 title = "Subsonic 服务器",
@@ -7698,10 +7759,8 @@ fun SettingsSubPage(
                                     TfSwitch(
                                         checked = srv.enabled,
                                         onCheckedChange = { on ->
-                                            subsonicServers[idx] = srv.copy(enabled = on)
                                             val srcKey = "subsonic-${srv.id}"
-                                            val oIdx = onlineSources.indexOfFirst { it.key == srcKey }
-                                            if (oIdx >= 0) onlineSources[oIdx] = onlineSources[oIdx].copy(enabled = on)
+                                            setSourceEnabled(srcKey, on)
                                             if (AdminApiHelper.isLive(app)) {
                                                 scope.launch {
                                                     AdminApiHelper.requestJson(app, "PATCH", "/api/sources/$srcKey", JSONObject().put("enabled", on))
@@ -7709,9 +7768,9 @@ fun SettingsSubPage(
                                                             SourceCatalog.learnFromSourcesJson(res.optJSONArray("sources"), whole = true)
                                                             SourceCatalog.notifySourcesChanged(srcKey, on)
                                                         }
-                                                        .onFailure {
-                                                            subsonicServers[idx] = srv
-                                                            if (oIdx >= 0) onlineSources[oIdx] = onlineSources[oIdx].copy(enabled = srv.enabled)
+                                                        .onFailure { err ->
+                                                            setSourceEnabled(srcKey, srv.enabled)
+                                                            android.widget.Toast.makeText(ctx, err.message ?: "来源开关没有保存", android.widget.Toast.LENGTH_LONG).show()
                                                         }
                                                 }
                                             } else {
@@ -7937,10 +7996,31 @@ fun SettingsSubPage(
                     )
                 }
             }
-        }
 
-        // 转存（AcquireCard.tsx:121-224）
-        item {
+                        },
+                    ),
+                    selectedTabId = deckTabOf("find_sources", "sources"),
+                    onSelectTab = { setDeckTab("find_sources", it) },
+                )
+            }
+
+            item(key = "deck_find_extra") {
+                SettingDeckCard(
+                    title = "转存与热评",
+                    says = "把喜欢的在线歌曲转存进曲库，以及播放页展示歌曲热评",
+                    icon = {
+                        SvgPathIcon(
+                            pathData = "M12 3.5 14.2 9.8 20.5 12l-6.3 2.2L12 20.5l-2.2-6.3L3.5 12l6.3-2.2z",
+                            tint = palette.ink2,
+                            size = DesignTokens.Layout.chipRadiusDp,
+                        )
+                    },
+                    expanded = isExpanded("deck_find_extra"),
+                    onToggle = { toggleCard("deck_find_extra") },
+                    light = if (commentsOn) SettingLight.Ok else null,
+                    stateLabel = if (commentsOn) "热评开" else "2 项",
+                    tabs = listOf(
+                        SettingDeckTabSpec("acquire", "下载转存") {
             val activeLayout = acquireLayouts.firstOrNull { it.id == acquireLayoutId } ?: acquireLayouts[3]
             val samplePath = listOf(
                 acquireSubdir.trim(),
@@ -8182,10 +8262,9 @@ fun SettingsSubPage(
                     )
                 }
             }
-        }
 
-        // 歌曲热评（Comments.tsx:264-273 —— 开关卡片）
-        item {
+                        },
+                        SettingDeckTabSpec("comments", "歌曲热评", if (commentsOn) SettingLight.Ok else null) {
             SettingSwitchedCard(
                 title = "歌曲热评",
                 says = "播放页在歌词旁边轮播网易云的热评",
@@ -8236,17 +8315,1002 @@ fun SettingsSubPage(
                     lineHeight = 16.sp,
                 )
             }
+
+                        },
+                    ),
+                    selectedTabId = deckTabOf("find_extra", "acquire"),
+                    onSelectTab = { setDeckTab("find_extra", it) },
+                )
+            }
         }
-        } // end if (canSettings) 小爱音箱 + 找歌
 
         // ═════════════════════════════════════════════════════════════════════
-        // 分组 5：设备与安全（100% 照 Storage.tsx + ThisDevice.tsx + HomeAssistant.tsx + Hooks.tsx + OpsCards.tsx + PasswordCard）
+        // 分组 5：设备与安全（这台设备 + 账号与成员 + 联动与推送 + 空间与维护）
         // ═════════════════════════════════════════════════════════════════════
-        item { SettingGroupHeader("设备与安全") }
+        if (showGroup("device")) {
+            item { SettingGroupHeader("设备与安全") }
 
-        // 缓存与空间（1:1 对齐 Storage.tsx:113-228：正式模式展示服务端共享缓存上限与占用，沙盒模式展示本机演示）
-        if (canSettings) {
         item {
+            val activePresetLabel = when {
+                themeMode == "light" || (themeMode == "system" && !palette.isDark) ->
+                    if (lightPreset == "mist") "晨雾青" else "暖宣纸"
+                else ->
+                    if (darkPreset == "night") "夜渡深青" else "玄墨纯黑"
+            }
+            val modeHint = if (themeMode == "system") "当前随系统为「$activePresetLabel」" else "当前固定为「$activePresetLabel」"
+            val tierLabels = listOf(PerformanceTier.High to "高", PerformanceTier.Balanced to "中", PerformanceTier.Low to "低")
+            val currentTierShort = tierLabels.firstOrNull { it.first == performanceTier }?.second ?: "高"
+
+            SettingAccordionCard(
+                title = "这台设备",
+                says = "每台设备各有名字与外观。往音箱送歌时会写上是哪台设备点的",
+                icon = {
+                    SvgPathIcon(
+                        pathData = "M7 3h10a2.2 2.2 0 0 1 2.2 2.2v13.6A2.2 2.2 0 0 1 17 21H7a2.2 2.2 0 0 1-2.2-2.2V5.2A2.2 2.2 0 0 1 7 3zm4 14.5h2",
+                        tint = palette.ink2,
+                        size = DesignTokens.Layout.chipRadiusDp,
+                    )
+                },
+                light = SettingLight.Ok,
+                stateLabel = deviceName,
+                expanded = isExpanded("me"),
+                onToggle = { toggleCard("me") },
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        SubAddressField(
+                            label = "名字（最多 20 个字）",
+                            value = deviceNameDraft,
+                            onValueChange = { deviceNameDraft = it.take(20); deviceNameMsg = null },
+                        )
+                    }
+                    SubActionPill("保存", accent = deviceNameDraft.trim().isNotEmpty() && deviceNameDraft.trim() != deviceName) {
+                        val trimmed = deviceNameDraft.trim()
+                        if (trimmed.isNotEmpty()) {
+                            if (!AdminApiHelper.isLive(app)) {
+                                deviceName = trimmed
+                                deviceNameMsg = "已改名"
+                            } else {
+                                scope.launch {
+                                    AdminApiHelper.requestJson(app, "PUT", "/api/me", JSONObject().put("name", trimmed))
+                                        .onSuccess { obj ->
+                                            val saved = obj.optString("name").ifBlank { trimmed }
+                                            deviceName = saved
+                                            deviceNameDraft = saved
+                                            deviceNameMsg = "已改名"
+                                        }
+                                        .onFailure { err -> deviceNameMsg = err.message ?: "改名失败" }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (!deviceNameMsg.isNullOrBlank()) {
+                    Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
+                    Text(deviceNameMsg.orEmpty(), color = palette.ok, fontSize = DesignTokens.TypeSize.micro)
+                }
+                SettingThinDivider()
+                SettingSegmentedRow(
+                    title = "外观",
+                    subtitle = modeHint,
+                    options = listOf("跟随系统", "浅色", "深色"),
+                    selected = when (themeMode) {
+                        "light" -> "浅色"
+                        "dark" -> "深色"
+                        else -> "跟随系统"
+                    },
+                    onSelect = { sel ->
+                        val nextMode = when (sel) {
+                            "浅色" -> "light"
+                            "dark", "深色" -> "dark"
+                            else -> "system"
+                        }
+                        app?.setThemeMode(nextMode, systemDark = systemDark)
+                    },
+                )
+                SettingThinDivider()
+                Text("日间主题", color = palette.ink, fontSize = DesignTokens.TypeSize.folderBody, fontWeight = FontWeight.Medium)
+                Text("浅色模式或白天跟随系统时使用", color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
+                Spacer(Modifier.height(DesignTokens.Layout.spaceSmDp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceMdDp),
+                ) {
+                    LIGHT_THEME_CARDS.forEach { meta ->
+                        ThemePresetCard(
+                            meta = meta,
+                            selected = lightPreset == meta.preset.key,
+                            isLive = palette.preset == meta.preset,
+                            modifier = Modifier.weight(1f),
+                            onClick = { app?.setTonePreset(meta.preset, systemDark = systemDark) },
+                        )
+                    }
+                }
+                SettingThinDivider()
+                Text("夜间主题", color = palette.ink, fontSize = DesignTokens.TypeSize.folderBody, fontWeight = FontWeight.Medium)
+                Text("深色模式或夜晚跟随系统时使用", color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
+                Spacer(Modifier.height(DesignTokens.Layout.spaceSmDp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceMdDp),
+                ) {
+                    DARK_THEME_CARDS.forEach { meta ->
+                        ThemePresetCard(
+                            meta = meta,
+                            selected = darkPreset == meta.preset.key,
+                            isLive = palette.preset == meta.preset,
+                            modifier = Modifier.weight(1f),
+                            onClick = { app?.setTonePreset(meta.preset, systemDark = systemDark) },
+                        )
+                    }
+                }
+                SettingThinDivider()
+                Text("各台设备自己记着的", color = palette.ink, fontSize = DesignTokens.TypeSize.folderBody, fontWeight = FontWeight.Medium)
+                Text(
+                    text = "外观主题、播放位置、本机列表、音效和歌词字号只在这台设备上；设置、收藏和歌单全家共用",
+                    color = palette.ink3,
+                    fontSize = DesignTokens.TypeSize.micro,
+                    lineHeight = DesignTokens.TypeSize.bodyLarge,
+                )
+            }
+        }
+
+
+            if (canSettings) {
+                item(key = "brand_setting") {
+                    val brandState by com.trackferry.nativeapp.core.BrandCatalog.state.collectAsState()
+                    SettingAccordionCard(
+                        title = "界面形象",
+                        says = "替换左上角图标、无封面舞台与进度条形象，全家各端同步生效",
+                        icon = {
+                            Image(
+                                painter = com.trackferry.nativeapp.core.rememberBrandMarkPainter(),
+                                contentDescription = null,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.size(DesignTokens.Layout.chipRadiusDp),
+                            )
+                        },
+                        light = SettingLight.Ok,
+                        stateLabel = brandState.label,
+                        expanded = isExpanded("brand"),
+                        onToggle = { toggleCard("brand") },
+                    ) {
+                        BrandSettingContent(app = app)
+                    }
+                }
+            }
+
+            if (canSettings && currentMe.isAdmin && app != null && !serverConfig.isSandboxMode) {
+                item(key = "deck_account_family") {
+                    SettingDeckCard(
+                        title = "账号与成员",
+                        says = "管理当前账号密码、已登录设备与家庭成员权限",
+                        icon = {
+                            SvgPathIcon(
+                                pathData = "M16 19v-1.5a3.5 3.5 0 0 0-3.5-3.5h-5A3.5 3.5 0 0 0 4 17.5V19M10 8.5a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4zM20 19v-1.5a3.5 3.5 0 0 0-2.5-3.35",
+                                tint = palette.ink2,
+                                size = DesignTokens.Layout.chipRadiusDp,
+                            )
+                        },
+                        expanded = isExpanded("deck_account_family"),
+                        onToggle = { toggleCard("deck_account_family") },
+                        stateLabel = currentMe.displayName,
+                        tabs = listOf(
+                            SettingDeckTabSpec("password", "我的账号") {
+            SettingActionCard(
+                title = "我的账号 · ${currentMe.displayName}",
+                says = if (currentMe.role == "unknown") "等待服务端确认账号权限" else "${if (currentMe.isAdmin) "管理员" else "家庭成员"}（${currentMe.username}）· 修改密码后你的其他设备会退出登录",
+                icon = {
+                    SvgPathIcon(
+                        pathData = "M5 10.5h14a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-5.5a2 2 0 0 1 2-2zm3 0V8a4 4 0 0 1 8 0v2.5M12 14.5v2",
+                        tint = palette.ink2,
+                        size = DesignTokens.Layout.chipRadiusDp,
+                    )
+                },
+                actions = {
+                    if (!showChangePwForm) {
+                        SubActionPill("修改密码", modifier = Modifier.weight(1f)) {
+                            showChangePwForm = true
+                            pwMsg = null
+                        }
+                    }
+                    SubActionPill("退出登录", modifier = Modifier.weight(1f)) {
+                        app?.signOut()
+                    }
+                },
+                footer = if (showChangePwForm || pwMsg != null) {
+                    {
+                        Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
+                            if (showChangePwForm) {
+                                SubPasswordField(label = "当前密码", value = curPw, onValueChange = { curPw = it })
+                                SubPasswordField(label = "新密码（至少 8 位）", value = nextPw, onValueChange = { nextPw = it })
+                                Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
+                                    SubActionPill("保存", accent = true) {
+                                        if (curPw.isBlank() || nextPw.length < 8) {
+                                            pwMsg = false to "请填写当前密码，且新密码至少 8 位"
+                                        } else if (!AdminApiHelper.isLive(app)) {
+                                            curPw = ""
+                                            nextPw = ""
+                                            showChangePwForm = false
+                                            pwMsg = true to "已修改（演示）。其他设备已退出登录。"
+                                        } else {
+                                            scope.launch {
+                                                val body = JSONObject().put("current", curPw).put("new", nextPw)
+                                                AdminApiHelper.requestJson(app, "PUT", "/api/me/password", body)
+                                                    .onSuccess {
+                                                        curPw = ""
+                                                        nextPw = ""
+                                                        showChangePwForm = false
+                                                        pwMsg = true to "已修改。你的其他设备已退出登录。"
+                                                    }
+                                                    .onFailure { err -> pwMsg = false to (err.message ?: "修改密码失败") }
+                                            }
+                                        }
+                                    }
+                                    SubActionPill("取消") { showChangePwForm = false }
+                                }
+                            }
+                            pwMsg?.let { (ok, text) ->
+                                Text(text, color = if (ok) palette.ok else palette.bad, fontSize = DesignTokens.TypeSize.micro)
+                            }
+                        }
+                    }
+                } else null,
+            )
+
+                            },
+                            SettingDeckTabSpec("family", "家庭成员") {
+                var managingFamily by remember { mutableStateOf(false) }
+                val actions = LocalTrackFerryActions.current
+                SettingActionCard(
+                    title = "家庭成员",
+                    says = "给家人开账号，分配歌单和闹钟音箱，管理登录设备。",
+                    icon = {
+                        SvgPathIcon(
+                            pathData = "M16 19v-1.5a3.5 3.5 0 0 0-3.5-3.5h-5A3.5 3.5 0 0 0 4 17.5V19M10 8.5a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4zM20 19v-1.5a3.5 3.5 0 0 0-2.5-3.35",
+                            tint = palette.ink2,
+                            size = DesignTokens.Layout.chipRadiusDp,
+                        )
+                    },
+                    actions = { SubActionPill("管理家庭成员", accent = true) { managingFamily = true } },
+                    footer = if (currentMe.canChangeMode && actions != null) ({
+                        SubActionPill("成员播放权限", modifier = Modifier.fillMaxWidth()) {
+                            actions.openPlayerPanel(SheetRoute.PlaybackMembers)
+                        }
+                    }) else null,
+                )
+                if (managingFamily) FamilyManager(app) { managingFamily = false }
+
+                            },
+                        ),
+                        selectedTabId = deckTabOf("account_family", "password"),
+                        onSelectTab = { setDeckTab("account_family", it) },
+                    )
+                }
+            } else {
+        item {
+            SettingActionCard(
+                title = "我的账号 · ${currentMe.displayName}",
+                says = if (currentMe.role == "unknown") "等待服务端确认账号权限" else "${if (currentMe.isAdmin) "管理员" else "家庭成员"}（${currentMe.username}）· 修改密码后你的其他设备会退出登录",
+                icon = {
+                    SvgPathIcon(
+                        pathData = "M5 10.5h14a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-5.5a2 2 0 0 1 2-2zm3 0V8a4 4 0 0 1 8 0v2.5M12 14.5v2",
+                        tint = palette.ink2,
+                        size = DesignTokens.Layout.chipRadiusDp,
+                    )
+                },
+                actions = {
+                    if (!showChangePwForm) {
+                        SubActionPill("修改密码", modifier = Modifier.weight(1f)) {
+                            showChangePwForm = true
+                            pwMsg = null
+                        }
+                    }
+                    SubActionPill("退出登录", modifier = Modifier.weight(1f)) {
+                        app?.signOut()
+                    }
+                },
+                footer = if (showChangePwForm || pwMsg != null) {
+                    {
+                        Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
+                            if (showChangePwForm) {
+                                SubPasswordField(label = "当前密码", value = curPw, onValueChange = { curPw = it })
+                                SubPasswordField(label = "新密码（至少 8 位）", value = nextPw, onValueChange = { nextPw = it })
+                                Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
+                                    SubActionPill("保存", accent = true) {
+                                        if (curPw.isBlank() || nextPw.length < 8) {
+                                            pwMsg = false to "请填写当前密码，且新密码至少 8 位"
+                                        } else if (!AdminApiHelper.isLive(app)) {
+                                            curPw = ""
+                                            nextPw = ""
+                                            showChangePwForm = false
+                                            pwMsg = true to "已修改（演示）。其他设备已退出登录。"
+                                        } else {
+                                            scope.launch {
+                                                val body = JSONObject().put("current", curPw).put("new", nextPw)
+                                                AdminApiHelper.requestJson(app, "PUT", "/api/me/password", body)
+                                                    .onSuccess {
+                                                        curPw = ""
+                                                        nextPw = ""
+                                                        showChangePwForm = false
+                                                        pwMsg = true to "已修改。你的其他设备已退出登录。"
+                                                    }
+                                                    .onFailure { err -> pwMsg = false to (err.message ?: "修改密码失败") }
+                                            }
+                                        }
+                                    }
+                                    SubActionPill("取消") { showChangePwForm = false }
+                                }
+                            }
+                            pwMsg?.let { (ok, text) ->
+                                Text(text, color = if (ok) palette.ok else palette.bad, fontSize = DesignTokens.TypeSize.micro)
+                            }
+                        }
+                    }
+                } else null,
+            )
+        }
+
+            }
+
+            if (canSettings) {
+                item(key = "deck_automation_push") {
+                    val enabledHooks = hookTargets.count { it.enabled }
+                    val autoState = listOfNotNull(
+                        if (haEnabled) "HA 开" else null,
+                        if (enabledHooks > 0) "$enabledHooks 个推送" else null,
+                    ).ifEmpty { listOf("3 项") }.joinToString(" · ")
+                    SettingDeckCard(
+                        title = "联动与推送",
+                        says = "接入 Home Assistant、事件 Webhook 通知与音频推送",
+                        icon = {
+                            SvgPathIcon(
+                                pathData = "M4 12h10M10 7.5 14.5 12 10 16.5M18.5 5v14",
+                                tint = palette.ink2,
+                                size = DesignTokens.Layout.chipRadiusDp,
+                            )
+                        },
+                        expanded = isExpanded("deck_automation_push"),
+                        onToggle = { toggleCard("deck_automation_push") },
+                        light = if (haEnabled || enabledHooks > 0) SettingLight.Ok else null,
+                        stateLabel = autoState,
+                        tabs = listOf(
+                            SettingDeckTabSpec("home", "Home Assistant", if (haEnabled) SettingLight.Ok else null) {
+            @Suppress("DEPRECATION")
+            val haClipboard = LocalClipboardManager.current
+            val haLight = when {
+                !haEnabled -> SettingLight.Off
+                haHasToken -> SettingLight.Ok
+                else -> SettingLight.Warn
+            }
+            val haState = when {
+                !haEnabled -> "已关闭"
+                !haHasToken -> "还没有令牌"
+                haConnected > 0 -> "已连接 $haConnected 处"
+                else -> "等待连接"
+            }
+            SettingSwitchedCard(
+                title = "Home Assistant",
+                says = "把音箱正在放的歌、歌词和封面实时给它，也能从它那里点歌、播报和控制音箱",
+                icon = {
+                    SvgPathIcon(
+                        pathData = "M4 11.5 12 4.5l8 7M6 10v9.5h12V10M12 19.5v-5M9 12.5l3 2 3-2",
+                        tint = palette.ink2,
+                        size = DesignTokens.Layout.chipRadiusDp,
+                    )
+                },
+                light = haLight,
+                stateLabel = haState,
+                checked = haEnabled,
+                onCheckedChange = { on ->
+                    haEnabled = on
+                    if (!on) {
+                        haGeneratedToken = null
+                        haAskingRotate = false
+                        expandedMap["home"] = false
+                    } else {
+                        expandedMap["home"] = true
+                    }
+                    if (AdminApiHelper.isLive(app)) {
+                        scope.launch {
+                            AdminApiHelper.requestJson(app, "PUT", "/api/home", JSONObject().put("enabled", on))
+                        }
+                    }
+                },
+                expanded = haEnabled && isExpanded("home"),
+                onToggleExpand = { if (haEnabled) toggleCard("home") },
+            ) {
+                SettingKeyValueRow("服务地址", savedStreamUrl.ifBlank { "未设置" })
+                SettingKeyValueRow("令牌", if (haHasToken) "已设置，只用于这个接口" else "还没有生成")
+                if (!haGeneratedToken.isNullOrBlank()) {
+                    Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(DesignTokens.Layout.dockBottomMarginDp))
+                            .background(palette.elevated.copy(alpha = 0.65f))
+                            .padding(DesignTokens.Layout.dockBottomMarginDp),
+                    ) {
+                        Text("只显示这一次，复制后填到 Home Assistant：", color = palette.ink2, fontSize = DesignTokens.TypeSize.micro)
+                        Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
+                        Text(haGeneratedToken.orEmpty(), color = palette.inkBright, fontSize = DesignTokens.TypeSize.micro, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                        SubActionPill(if (haCopied) "已复制" else "复制") {
+                            haClipboard.setText(AnnotatedString(haGeneratedToken.orEmpty()))
+                            haCopied = true
+                        }
+                    }
+                }
+                Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
+                if (haAskingRotate) {
+                    SettingConfirmBox(
+                        text = "换新后旧令牌立即失效，Home Assistant 要重新填写。",
+                        confirmLabel = "换新",
+                        onConfirm = {
+                            if (!AdminApiHelper.isLive(app)) {
+                                haHasToken = true
+                                haGeneratedToken = "tfha_demo_${(100000..999999).random()}"
+                                haCopied = false
+                                haAskingRotate = false
+                            } else {
+                                scope.launch {
+                                    AdminApiHelper.requestJson(app, "POST", "/api/home/token")
+                                        .onSuccess { obj ->
+                                            haHasToken = true
+                                            haGeneratedToken = obj.optString("token")
+                                            haCopied = false
+                                            haAskingRotate = false
+                                        }
+                                }
+                            }
+                        },
+                        onCancel = { haAskingRotate = false },
+                    )
+                } else {
+                    SubActionPill(if (haHasToken) "换新令牌" else "生成令牌", accent = !haHasToken) {
+                        if (haHasToken) {
+                            haAskingRotate = true
+                        } else if (!AdminApiHelper.isLive(app)) {
+                            haHasToken = true
+                            haGeneratedToken = "tfha_demo_${(100000..999999).random()}"
+                            haCopied = false
+                        } else {
+                            scope.launch {
+                                AdminApiHelper.requestJson(app, "POST", "/api/home/token")
+                                    .onSuccess { obj ->
+                                        haHasToken = true
+                                        haGeneratedToken = obj.optString("token")
+                                        haCopied = false
+                                    }
+                            }
+                        }
+                    }
+                }
+            }
+
+                            },
+                            SettingDeckTabSpec("hooks", "事件推送", if (enabledHooks > 0) SettingLight.Ok else null) {
+            val activeHooks = hookTargets.count { it.enabled }
+            val providerNames = mapOf(
+                "dingtalk" to "钉钉",
+                "feishu" to "飞书",
+                "wecom" to "企业微信",
+                "telegram" to "Telegram",
+                "slack" to "Slack",
+                "discord" to "Discord",
+                "generic" to "通用 Webhook",
+            )
+            val eventWords = mapOf(
+                "song.started" to "音箱开始播放",
+                "song.played" to "本机开始播放",
+                "song.finished" to "音箱播放完毕",
+                "song.failed" to "音箱播放失败",
+                "song.missing" to "歌曲未找到",
+                "list.synced" to "歌单刷新成功",
+                "list.sync_failed" to "歌单刷新失败",
+                "command" to "音箱听到口令",
+            )
+            SettingAccordionCard(
+                title = "事件推送",
+                says = "订阅播放、音箱和歌单事件，发送到群聊或自动化服务",
+                icon = {
+                    SvgPathIcon(
+                        pathData = "M4 12h10M10 7.5 14.5 12 10 16.5M18.5 5v14",
+                        tint = palette.ink2,
+                        size = DesignTokens.Layout.chipRadiusDp,
+                    )
+                },
+                light = if (activeHooks > 0) SettingLight.Ok else SettingLight.Off,
+                stateLabel = if (hookTargets.isEmpty()) "未设置" else "$activeHooks 个目标已启用",
+                expanded = isExpanded("hooks"),
+                onToggle = { toggleCard("hooks") },
+            ) {
+                if (hookTargets.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
+                        hookTargets.forEach { hook ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(DesignTokens.Layout.dockBottomMarginDp))
+                                    .background(palette.elevated.copy(alpha = 0.5f))
+                                    .padding(DesignTokens.Layout.dockBottomMarginDp),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    HookProviderLogo(provider = hook.provider, large = true)
+                                    Spacer(Modifier.width(DesignTokens.Layout.playerCoverRadiusDp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(hook.name, color = palette.inkBright, fontSize = DesignTokens.TypeSize.body, fontWeight = FontWeight.Medium)
+                                        Text(
+                                            text = "${providerNames[hook.provider] ?: hook.provider} · ${hook.target}",
+                                            color = palette.ink3,
+                                            fontSize = DesignTokens.TypeSize.caption,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Text(
+                                        text = if (!hook.enabled) "已停用" else hook.statusText,
+                                        color = if (hook.statusOk == true) palette.ok else palette.ink3,
+                                        fontSize = DesignTokens.TypeSize.micro,
+                                    )
+                                    Spacer(Modifier.width(DesignTokens.Layout.trackCoverRadiusDp))
+                                    TfSwitch(
+                                        checked = hook.enabled,
+                                        enabled = hook.id != editingHookId && hook.id != extraUi.savingHookId,
+                                        onCheckedChange = { on ->
+                                            hookTargets.updateHook(hook.id) { it.copy(enabled = on) }
+                                            if (AdminApiHelper.isLive(app)) {
+                                                scope.launch {
+                                                    // 后端约定：未改地址时 url 传 "" 保留原真实地址，避免把脱敏 target 当新 URL 提交报 400
+                                                    val body = JSONObject()
+                                                        .put("provider", hook.provider)
+                                                        .put("name", hook.name)
+                                                        .put("url", "")
+                                                        .put("on", on)
+                                                        .put("events", JSONArray(hook.events))
+                                                        .apply {
+                                                            if (hook.keyword.isNotBlank()) put("keyword", hook.keyword)
+                                                            if (hook.chatId.isNotBlank()) put("chat_id", hook.chatId)
+                                                            if (hook.threadId != 0) put("thread_id", hook.threadId)
+                                                            if (hook.templates.isNotEmpty()) {
+                                                                val tpl = JSONObject()
+                                                                hook.templates.forEach { (k, v) -> tpl.put(k, v) }
+                                                                put("templates", tpl)
+                                                            }
+                                                        }
+                                                    AdminApiHelper.requestJson(app, "PUT", "/api/hooks/${hook.id}", body)
+                                                        .onFailure { err ->
+                                                            hookTargets.updateHook(hook.id) { it.copy(enabled = hook.enabled) }
+                                                            android.widget.Toast.makeText(ctx, err.message ?: "推送开关没有保存", android.widget.Toast.LENGTH_LONG).show()
+                                                        }
+                                                }
+                                            }
+                                        },
+                                    )
+                                }
+                                Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
+                                Text(
+                                    text = hook.events.mapNotNull { eventWords[it] }.joinToString(" · ").ifBlank { "未选择事件" },
+                                    color = palette.ink3,
+                                    fontSize = DesignTokens.TypeSize.caption,
+                                )
+                                Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
+                                    SubActionPill(if (hook.provider == "generic") "发送测试事件" else "发测试消息") {
+                                        if (!AdminApiHelper.isLive(app)) {
+                                            hookTargets.updateHook(hook.id) { it.copy(statusText = "测试通过（演示）", statusOk = true) }
+                                        } else {
+                                            hookTargets.updateHook(hook.id) { it.copy(statusText = "正在发送测试…", statusOk = null) }
+                                            scope.launch {
+                                                val ev = hook.events.firstOrNull().orEmpty()
+                                                val path = if (ev.isNotBlank()) "/api/hooks/${hook.id}/try?event=$ev" else "/api/hooks/${hook.id}/try"
+                                                AdminApiHelper.requestJson(app, "POST", path)
+                                                    .onSuccess { res ->
+                                                        val ok = res.optBoolean("ok", true)
+                                                        val msg = res.optString("error").ifBlank { if (ok) "测试发送成功" else "测试失败" }
+                                                        hookTargets.updateHook(hook.id) { it.copy(statusText = msg, statusOk = ok) }
+                                                    }
+                                                    .onFailure { err ->
+                                                        hookTargets.updateHook(hook.id) { it.copy(statusText = err.message ?: "测试失败", statusOk = false) }
+                                                    }
+                                            }
+                                        }
+                                    }
+                                    SubActionPill("编辑") {
+                                        editingHookId = hook.id
+                                        addingHookProvider = hook.provider
+                                        hookDraftName = hook.name
+                                        hookDraftUrl = ""
+                                        hookDraftToken = ""
+                                        hookDraftChat = hook.chatId
+                                        hookDraftThread = if (hook.threadId != 0) hook.threadId.toString() else ""
+                                        hookDraftSigning = ""
+                                        extraUi.hookDraftClearSigning = false
+                                        extraUi.hookDraftOn = hook.enabled
+                                        hookDraftKeyword = hook.keyword
+                                        hookDraftEvents.clear()
+                                        hookDraftEvents.addAll(hook.events)
+                                        hookPreviewText = null
+                                        hookFormError = null
+                                    }
+                                    if (hook.provider == "generic") {
+                                        SubActionPill("换新密钥") {
+                                            if (AdminApiHelper.isLive(app)) {
+                                                scope.launch {
+                                                    AdminApiHelper.requestJson(app, "POST", "/api/hooks/${hook.id}/secret")
+                                                        .onSuccess { res ->
+                                                            val sec = res.optString("secret").ifBlank { res.optString("signing_secret") }
+                                                            hookSecretBanner = if (sec.isNotBlank()) "新签名密钥（仅显示一次）：$sec" else "已轮换签名密钥"
+                                                        }
+                                                        .onFailure { err -> hookSecretBanner = err.message ?: "轮换密钥失败" }
+                                                }
+                                            } else {
+                                                hookSecretBanner = "新签名密钥（演示）：tfhk_demo_${(100000..999999).random()}"
+                                            }
+                                        }
+                                    }
+                                    SubActionPill("删除") {
+                                        confirmDeleteHookId = hook.id
+                                    }
+                                }
+                                if (confirmDeleteHookId == hook.id) {
+                                    Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                                    SettingConfirmBox(
+                                        text = "确定删除推送目标「${hook.name}」？删除后将不再推送事件。",
+                                        confirmLabel = "确认删除",
+                                        onConfirm = {
+                                            confirmDeleteHookId = null
+                                            val removed = hookTargets.firstOrNull { it.id == hook.id } ?: return@SettingConfirmBox
+                                            hookTargets.remove(removed)
+                                            if (AdminApiHelper.isLive(app)) {
+                                                scope.launch {
+                                                    AdminApiHelper.requestJson(app, "DELETE", "/api/hooks/${removed.id}")
+                                                }
+                                            }
+                                        },
+                                        onCancel = { confirmDeleteHookId = null },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (!hookSecretBanner.isNullOrBlank()) {
+                        Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                        Text(hookSecretBanner.orEmpty(), color = palette.stone, fontSize = DesignTokens.TypeSize.micro)
+                    }
+                    Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
+                }
+
+                val providerHelp = mapOf(
+                    "dingtalk" to "复制已有自定义群机器人的 Webhook。机器人开启加签或关键词时，填写下面对应的值。",
+                    "feishu" to "在群设置 → 群机器人 → 添加机器人 → 自定义机器人中复制 Webhook。开启签名或关键词时，填写下面对应的值。",
+                    "wecom" to "在企业微信群设置的「消息推送」或「群机器人」中复制 Webhook。",
+                    "telegram" to "用 BotFather 创建机器人，并将它加入接收消息的群组或频道。私聊需要先向机器人发送一条消息。",
+                    "slack" to "在 Slack 应用的 Incoming Webhooks 中添加目标频道，再复制该频道的 Webhook。",
+                    "discord" to "在频道设置 → 整合 → Webhook 中创建 Webhook，再复制地址。",
+                    "generic" to "给 Home Assistant、n8n 或自己的服务发送带 TrackFerry 签名的 JSON。",
+                )
+                if (addingHookProvider != null) {
+                    val pKey = addingHookProvider!!
+                    val pName = providerNames[pKey] ?: pKey
+                    val editingHook = editingHookId?.let { id -> hookTargets.firstOrNull { it.id == id } }
+                    val keepsHookProvider = editingHook != null && editingHook.provider == pKey
+                    val hasSavedSigningSecret = keepsHookProvider && editingHook.hasSigningSecret
+                    Text("推送平台", color = palette.ink3, fontSize = DesignTokens.TypeSize.caption)
+                    Spacer(Modifier.height(DesignTokens.Layout.sheetHandleHeightDp))
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
+                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.sheetHandleHeightDp),
+                    ) {
+                        providerNames.forEach { (key, label) ->
+                            HookPresetChip(
+                                provider = key,
+                                label = label,
+                                selected = key == pKey,
+                                onClick = {
+                                    addingHookProvider = key
+                                    extraUi.hookDraftClearSigning = false
+                                },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
+                    Text(
+                        text = providerHelp[pKey].orEmpty(),
+                        color = palette.ink3,
+                        fontSize = DesignTokens.TypeSize.caption,
+                        lineHeight = DesignTokens.TypeSize.bodyMediumLineHeight,
+                    )
+                    Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
+                    if (pKey == "telegram") {
+                        SubPasswordField(label = "Bot Token（必填）", value = hookDraftToken, onValueChange = { hookDraftToken = it; hookFormError = null })
+                        Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                        SubAddressField(label = "聊天 ID（必填）", value = hookDraftChat, onValueChange = { hookDraftChat = it; hookFormError = null })
+                        Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                        SubAddressField(label = "话题 ID（选填，数字）", value = hookDraftThread, onValueChange = { hookDraftThread = it.filter(Char::isDigit).take(12) })
+                    } else {
+                        SubAddressField(label = "Webhook 地址", value = hookDraftUrl, onValueChange = { hookDraftUrl = it; hookFormError = null })
+                        if (pKey == "dingtalk" || pKey == "feishu") {
+                            Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                            SubPasswordField(
+                                label = if (hasSavedSigningSecret) "签名密钥（留空保留已保存密钥）" else "签名密钥（可选）",
+                                value = hookDraftSigning,
+                                enabled = !extraUi.hookDraftClearSigning,
+                                onValueChange = {
+                                    hookDraftSigning = it
+                                    if (it.isNotBlank()) extraUi.hookDraftClearSigning = false
+                                },
+                            )
+                            if (hasSavedSigningSecret && hookDraftSigning.isBlank()) {
+                                Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = "清除已保存签名密钥",
+                                        color = palette.ink2,
+                                        fontSize = DesignTokens.TypeSize.caption,
+                                    )
+                                    TfSwitch(
+                                        checked = extraUi.hookDraftClearSigning,
+                                        onCheckedChange = { extraUi.hookDraftClearSigning = it },
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                            SubAddressField(label = "安全关键词（可选）", value = hookDraftKeyword, onValueChange = { hookDraftKeyword = it.take(40) })
+                        }
+                    }
+                    hookFormError?.let { err ->
+                        Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
+                        Text(err, color = palette.bad, fontSize = DesignTokens.TypeSize.micro)
+                    }
+                    Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                    SubAddressField(label = "显示名称（选填）", value = hookDraftName, onValueChange = { hookDraftName = it.take(40) })
+                    Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
+                    Text("事件订阅（已选 ${hookDraftEvents.size} 项）", color = palette.inkBright, fontSize = DesignTokens.TypeSize.caption, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
+                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
+                    ) {
+                        eventWords.forEach { (evKey, evLabel) ->
+                            val picked = evKey in hookDraftEvents
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp))
+                                    .background(if (picked) palette.stone else palette.elevated2)
+                                    .clickable {
+                                        if (picked) hookDraftEvents.remove(evKey) else hookDraftEvents.add(evKey)
+                                    }
+                                    .padding(horizontal = DesignTokens.Layout.dockBottomMarginDp, vertical = DesignTokens.Layout.trackCoverRadiusDp),
+                            ) {
+                                Text(evLabel, color = if (picked) palette.inkOnStone else palette.ink2, fontSize = DesignTokens.TypeSize.caption)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
+                        SubActionPill("预览消息") {
+                            val ev = hookDraftEvents.firstOrNull() ?: "song.started"
+                            if (!AdminApiHelper.isLive(app)) {
+                                hookPreviewText = "【预览】正在播放《树洞》- 林间信号"
+                            } else {
+                                scope.launch {
+                                    val req = JSONObject()
+                                        .put("event", ev)
+                                        .put("keyword", hookDraftKeyword.trim())
+                                    AdminApiHelper.requestJson(app, "POST", "/api/hooks/preview", req)
+                                        .onSuccess { res -> hookPreviewText = res.optString("text").ifBlank { "预览成功" } }
+                                        .onFailure { err -> hookPreviewText = err.message ?: "预览失败" }
+                                }
+                            }
+                        }
+                    }
+                    if (!hookPreviewText.isNullOrBlank()) {
+                        Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
+                        Text(hookPreviewText.orEmpty(), color = palette.ink2, fontSize = DesignTokens.TypeSize.micro)
+                    }
+                    Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
+                        SubActionPill(if (editingHookId != null) "保存修改" else "保存目标", enabled = extraUi.savingHookId == null, accent = true, modifier = Modifier.weight(1f)) {
+                            val saveId = editingHookId
+                            val isEdit = saveId != null
+                            val target = if (pKey == "telegram") hookDraftChat.trim() else hookDraftUrl.trim()
+                            if (!isEdit && pKey == "telegram" && (hookDraftToken.isBlank() || hookDraftChat.isBlank())) {
+                                hookFormError = "Telegram 需要填写 Bot Token 和聊天 ID"
+                                return@SubActionPill
+                            }
+                            if (!isEdit && pKey != "telegram" && target.isBlank()) {
+                                hookFormError = "请填写 Webhook 地址"
+                                return@SubActionPill
+                            }
+                            if (hookDraftEvents.isEmpty()) {
+                                hookFormError = "请至少勾选一个事件"
+                                return@SubActionPill
+                            }
+                            val saveOn = if (isEdit) extraUi.hookDraftOn else true
+                            val clearSigning = hasSavedSigningSecret && extraUi.hookDraftClearSigning && hookDraftSigning.isBlank()
+                            if (!AdminApiHelper.isLive(app)) {
+                                if (isEdit) {
+                                    val i = hookTargets.indexOfFirst { it.id == editingHookId }
+                                    if (i >= 0) {
+                                        val old = hookTargets[i]
+                                        val nextHasSecret = when {
+                                            pKey != "dingtalk" && pKey != "feishu" -> false
+                                            clearSigning -> false
+                                            hookDraftSigning.isNotBlank() -> true
+                                            else -> keepsHookProvider && old.hasSigningSecret
+                                        }
+                                        hookTargets[i] = old.copy(
+                                            provider = pKey,
+                                            name = hookDraftName.trim().ifBlank { pName },
+                                            target = target.ifBlank { old.target },
+                                            enabled = saveOn,
+                                            events = hookDraftEvents.toList(),
+                                            keyword = hookDraftKeyword.trim(),
+                                            chatId = hookDraftChat.trim(),
+                                            threadId = hookDraftThread.toIntOrNull() ?: 0,
+                                            hasSigningSecret = nextHasSecret,
+                                        )
+                                    }
+                                } else {
+                                    hookTargets.add(
+                                        HookTargetItem(
+                                            id = "hk_${System.currentTimeMillis()}",
+                                            provider = pKey,
+                                            name = hookDraftName.trim().ifBlank { pName },
+                                            target = target,
+                                            enabled = true,
+                                            events = hookDraftEvents.toList(),
+                                            hasSigningSecret = (pKey == "dingtalk" || pKey == "feishu") && hookDraftSigning.isNotBlank(),
+                                        ),
+                                    )
+                                }
+                                hookDraftUrl = ""; hookDraftToken = ""; hookDraftChat = ""; hookDraftThread = ""
+                                hookDraftSigning = ""; extraUi.hookDraftClearSigning = false; extraUi.hookDraftOn = true; hookDraftKeyword = ""; hookDraftName = ""; hookFormError = null
+                                hookPreviewText = null; editingHookId = null; addingHookProvider = null
+                            } else {
+                                extraUi.savingHookId = saveId
+                                scope.launch {
+                                    val body = buildHookSavePayload(
+                                        provider = pKey,
+                                        name = hookDraftName.trim().ifBlank { pName },
+                                        url = hookDraftUrl.trim(),
+                                        botToken = hookDraftToken.trim(),
+                                        chatId = hookDraftChat.trim(),
+                                        threadId = hookDraftThread.toIntOrNull() ?: 0,
+                                        signingSecret = hookDraftSigning,
+                                        clearSigningSecret = clearSigning,
+                                        keyword = hookDraftKeyword.trim(),
+                                        on = saveOn,
+                                        events = hookDraftEvents.toList(),
+                                    )
+                                    val reqMethod = if (isEdit) "PUT" else "POST"
+                                    val reqPath = if (isEdit) "/api/hooks/$saveId" else "/api/hooks"
+                                    AdminApiHelper.requestJson(app, reqMethod, reqPath, body)
+                                        .onSuccess { res ->
+                                            val fallbackHasSecret = when {
+                                                pKey != "dingtalk" && pKey != "feishu" -> false
+                                                clearSigning -> false
+                                                hookDraftSigning.isNotBlank() -> true
+                                                else -> hasSavedSigningSecret
+                                            }
+                                            val updated = HookTargetItem(
+                                                id = res.optString("id").ifBlank { saveId ?: "hk_${System.currentTimeMillis()}" },
+                                                provider = pKey,
+                                                name = res.optString("name").ifBlank { hookDraftName.trim().ifBlank { pName } },
+                                                target = res.optString("target").ifBlank { target },
+                                                enabled = res.optBoolean("on", saveOn),
+                                                events = hookDraftEvents.toList(),
+                                                keyword = res.optString("keyword", hookDraftKeyword.trim()),
+                                                chatId = res.optString("chat_id", hookDraftChat.trim()),
+                                                threadId = res.optInt("thread_id", hookDraftThread.toIntOrNull() ?: 0),
+                                                hasSigningSecret = res.optBoolean("has_signing_secret", fallbackHasSecret),
+                                            )
+                                            val i = hookTargets.indexOfFirst { it.id == updated.id }
+                                            if (i >= 0) hookTargets[i] = updated else hookTargets.add(updated)
+                                            hookDraftUrl = ""; hookDraftToken = ""; hookDraftChat = ""; hookDraftThread = ""
+                                            hookDraftSigning = ""; extraUi.hookDraftClearSigning = false; extraUi.hookDraftOn = true; hookDraftKeyword = ""; hookDraftName = ""; hookFormError = null
+                                            hookPreviewText = null; editingHookId = null; addingHookProvider = null
+                                        }
+                                        .onFailure { err -> hookFormError = err.message ?: "保存推送目标失败" }
+                                    extraUi.savingHookId = null
+                                }
+                            }
+                        }
+                        SubActionPill("取消", modifier = Modifier.weight(1f)) {
+                            editingHookId = null
+                            extraUi.hookDraftClearSigning = false
+                            extraUi.hookDraftOn = true
+                            hookPreviewText = null
+                            addingHookProvider = null
+                        }
+                    }
+                } else if (hookTargets.isEmpty()) {
+                    Text("选择推送目标", color = palette.ink2, fontSize = DesignTokens.TypeSize.dockLabelLineHeight)
+                    Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
+                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.sheetHandleHeightDp),
+                    ) {
+                        providerNames.forEach { (key, label) ->
+                            HookPresetChip(
+                                provider = key,
+                                label = label,
+                                selected = false,
+                                onClick = {
+                                    editingHookId = null
+                                    extraUi.hookDraftOn = true
+                                    extraUi.hookDraftClearSigning = false
+                                    addingHookProvider = key
+                                },
+                            )
+                        }
+                    }
+                } else if (hookTargets.size < 10) {
+                    SubActionPill("添加推送目标", modifier = Modifier.fillMaxWidth()) {
+                        editingHookId = null
+                        extraUi.hookDraftOn = true
+                        extraUi.hookDraftClearSigning = false
+                        addingHookProvider = "generic"
+                    }
+                }
+
+                SettingThinDivider()
+                Text(
+                    text = if (hookHelpExpanded) "▾ 通用 Webhook 格式与验签" else "▸ 通用 Webhook 格式与验签",
+                    color = palette.ink2,
+                    fontSize = DesignTokens.TypeSize.micro,
+                    modifier = Modifier.clickable { hookHelpExpanded = !hookHelpExpanded },
+                )
+                if (hookHelpExpanded) {
+                    Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
+                    Text(
+                        text = "请求：POST JSON，事件名在请求头 X-TrackFerry-Event，签名使用 HMAC-SHA256 十六进制。后台推送失败后间隔 2 秒、10 秒、30 秒重试。",
+                        color = palette.ink3,
+                        fontSize = 11.5.sp,
+                        lineHeight = DesignTokens.TypeSize.bodyLarge,
+                    )
+                }
+            }
+
+                            },
+                            SettingDeckTabSpec("push", "推送音频") {
+PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push"] = it })
+
+                            },
+                        ),
+                        selectedTabId = deckTabOf("automation_push", "home"),
+                        onSelectTab = { setDeckTab("automation_push", it) },
+                    )
+                }
+
+                item(key = "deck_ops_storage") {
+                    SettingDeckCard(
+                        title = "空间与维护",
+                        says = "查看缓存占用、运行日志诊断以及配置备份与恢复",
+                        icon = {
+                            SvgPathIcon(
+                                pathData = "M14.5 6.5a4.2 4.2 0 0 0-5.4 5.4L4.3 16.7a1.8 1.8 0 0 0 2.5 2.5l4.8-4.8a4.2 4.2 0 0 0 5.4-5.4l-2.3 2.3-2.5-2.5z",
+                                tint = palette.ink2,
+                                size = DesignTokens.Layout.chipRadiusDp,
+                            )
+                        },
+                        expanded = isExpanded("deck_ops_storage"),
+                        onToggle = { toggleCard("deck_ops_storage") },
+                        stateLabel = "3 项",
+                        tabs = listOf(
+                            SettingDeckTabSpec("storage", "缓存与空间") {
             val liveStorage = AdminApiHelper.rememberIsLive(app)
             val localUsedMb = cacheStats?.usedMb ?: cacheUsedMb
             val limitMb = if (liveStorage) serverCacheLimitMb else (cacheStats?.limitMb ?: serverConfig.cacheLimitMb)
@@ -8311,11 +9375,26 @@ fun SettingsSubPage(
                         selected = currentLimitLabel,
                         onSelect = { label ->
                             val picked = limitChoices.firstOrNull { it.second == label }?.first ?: 4096
+                            val prevLimit = serverCacheLimitMb
                             serverCacheLimitMb = picked
-                            pushCacheSetting(limitMb = picked)
-                            if (picked > 0) {
-                                onUpdateServerConfig(serverConfig.copy(cacheLimitMb = picked))
-                            }
+                            extraUi.cacheNotice = null
+                            extraUi.cacheNoticeIsError = false
+                            pushCacheSetting(
+                                limitMb = picked,
+                                onSuccess = {
+                                    if (picked > 0) {
+                                        val latest = app?.serverConfig?.value ?: serverConfig
+                                        onUpdateServerConfig(latest.copy(cacheLimitMb = picked))
+                                    }
+                                },
+                                onFail = { err ->
+                                    rollbackIfCurrent(serverCacheLimitMb, picked) {
+                                        serverCacheLimitMb = prevLimit
+                                        extraUi.cacheNoticeIsError = true
+                                        extraUi.cacheNotice = err
+                                    }
+                                },
+                            )
                         },
                         modifier = Modifier.width(DesignTokens.Layout.controlMainIconDp * 3 + DesignTokens.Layout.gutterDp),
                     )
@@ -8461,13 +9540,24 @@ fun SettingsSubPage(
                             options = listOf("数据目录", "缓存目录"),
                             selected = if (storageSongsPlace == "cache") "缓存目录" else "数据目录",
                             onSelect = { sel ->
+                                val prev = storageSongsPlace
                                 val next = if (sel == "缓存目录") "cache" else "data"
                                 storageSongsPlace = next
+                                extraUi.cacheNoticeIsError = false
                                 if (AdminApiHelper.isLive(app)) {
                                     scope.launch {
                                         AdminApiHelper.requestJson(app, "PUT", "/api/storage/songs", JSONObject().put("place", next))
-                                            .onSuccess { cacheNotice = "听过的歌已切换至$sel" }
-                                            .onFailure { err -> cacheNotice = err.message ?: "切换存放目录失败" }
+                                            .onSuccess {
+                                                extraUi.cacheNoticeIsError = false
+                                                extraUi.cacheNotice = "听过的歌已切换至$sel"
+                                            }
+                                            .onFailure { err ->
+                                                rollbackIfCurrent(storageSongsPlace, next) {
+                                                    storageSongsPlace = prev
+                                                    extraUi.cacheNoticeIsError = true
+                                                    extraUi.cacheNotice = err.message ?: "切换存放目录失败"
+                                                }
+                                            }
                                     }
                                 }
                             },
@@ -8481,13 +9571,24 @@ fun SettingsSubPage(
                             options = listOf("数据目录", "缓存目录"),
                             selected = if (storageTranscodePlace == "cache") "缓存目录" else "数据目录",
                             onSelect = { sel ->
+                                val prev = storageTranscodePlace
                                 val next = if (sel == "缓存目录") "cache" else "data"
                                 storageTranscodePlace = next
+                                extraUi.cacheNoticeIsError = false
                                 if (AdminApiHelper.isLive(app)) {
                                     scope.launch {
                                         AdminApiHelper.requestJson(app, "PUT", "/api/storage/transcode", JSONObject().put("place", next))
-                                            .onSuccess { cacheNotice = "转码文件已切换至$sel" }
-                                            .onFailure { err -> cacheNotice = err.message ?: "切换存放目录失败" }
+                                            .onSuccess {
+                                                extraUi.cacheNoticeIsError = false
+                                                extraUi.cacheNotice = "转码文件已切换至$sel"
+                                            }
+                                            .onFailure { err ->
+                                                rollbackIfCurrent(storageTranscodePlace, next) {
+                                                    storageTranscodePlace = prev
+                                                    extraUi.cacheNoticeIsError = true
+                                                    extraUi.cacheNotice = err.message ?: "切换存放目录失败"
+                                                }
+                                            }
                                     }
                                 }
                             },
@@ -8503,19 +9604,44 @@ fun SettingsSubPage(
                     summary = if (cacheSongsOn) "$cachedSongsCount 首 · $cachedSongsMb MB" else "不存",
                     description = "音箱放满 20 秒的线上歌整首存一份，下次直接从这里放。关掉会清掉已存的。",
                     trailingSwitch = cacheSongsOn to { on ->
+                        val prev = cacheSongsOn
                         cacheSongsOn = on
-                        pushCacheSetting(on = on)
+                        extraUi.cacheNotice = null
+                        extraUi.cacheNoticeIsError = false
+                        pushCacheSetting(
+                            on = on,
+                            onFail = { err ->
+                                rollbackIfCurrent(cacheSongsOn, on) {
+                                    cacheSongsOn = prev
+                                    extraUi.cacheNoticeIsError = true
+                                    extraUi.cacheNotice = err
+                                }
+                            },
+                        )
                     },
-                    canClear = cacheSongsOn && cachedSongsCount > 0,
-                    confirming = cacheClearSure == "songs",
-                    onAskClear = { cacheClearSure = "songs" },
+                    canClear = cacheSongsOn && cachedSongsCount > 0 && extraUi.clearingCacheKind == null,
+                    confirming = extraUi.cacheClearSure == "songs",
+                    onAskClear = { extraUi.cacheClearSure = "songs" },
                     onConfirmClear = {
-                        cachedSongsCount = 0; cachedSongsMb = 0; cacheClearSure = null
-                        if (AdminApiHelper.isLive(app)) {
-                            scope.launch { AdminApiHelper.requestJson(app, "DELETE", "/api/cache") }
+                        extraUi.cacheClearSure = null
+                        if (!AdminApiHelper.isLive(app)) {
+                            cachedSongsCount = 0; cachedSongsMb = 0
+                        } else if (extraUi.clearingCacheKind == null) {
+                            extraUi.clearingCacheKind = "songs"
+                            extraUi.cacheNotice = null
+                            extraUi.cacheNoticeIsError = false
+                            scope.launch {
+                                AdminApiHelper.requestJson(app, "DELETE", "/api/cache")
+                                    .onSuccess { applyCacheClear(it, "songs", "已清空线上听过的歌缓存") }
+                                    .onFailure { err ->
+                                        extraUi.cacheNoticeIsError = true
+                                        extraUi.cacheNotice = err.message ?: "清空缓存失败"
+                                    }
+                                extraUi.clearingCacheKind = null
+                            }
                         }
                     },
-                    onCancelClear = { cacheClearSure = null },
+                    onCancelClear = { extraUi.cacheClearSure = null },
                 )
                 SettingStoragePartRow(
                     dotColor = palette.teal,
@@ -8524,16 +9650,29 @@ fun SettingsSubPage(
                     path = if (storageTranscodePlace == "cache" && storageCacheDir.isNotBlank()) "$storageCacheDir/mp3" else "$storageDataDir/cache/mp3",
                     summary = "$transcodeMb MB",
                     description = "无损歌转成的 MP3 / AAC，下次直接用；清掉只是要重新转。",
-                    canClear = transcodeMb > 0,
-                    confirming = cacheClearSure == "mp3",
-                    onAskClear = { cacheClearSure = "mp3" },
+                    canClear = transcodeMb > 0 && extraUi.clearingCacheKind == null,
+                    confirming = extraUi.cacheClearSure == "mp3",
+                    onAskClear = { extraUi.cacheClearSure = "mp3" },
                     onConfirmClear = {
-                        transcodeMb = 0; cacheClearSure = null
-                        if (AdminApiHelper.isLive(app)) {
-                            scope.launch { AdminApiHelper.requestJson(app, "DELETE", "/api/storage/mp3") }
+                        extraUi.cacheClearSure = null
+                        if (!AdminApiHelper.isLive(app)) {
+                            transcodeMb = 0
+                        } else if (extraUi.clearingCacheKind == null) {
+                            extraUi.clearingCacheKind = "mp3"
+                            extraUi.cacheNotice = null
+                            extraUi.cacheNoticeIsError = false
+                            scope.launch {
+                                AdminApiHelper.requestJson(app, "DELETE", "/api/storage/mp3")
+                                    .onSuccess { applyCacheClear(it, "mp3", "已清空转码缓存") }
+                                    .onFailure { err ->
+                                        extraUi.cacheNoticeIsError = true
+                                        extraUi.cacheNotice = err.message ?: "清空转码缓存失败"
+                                    }
+                                extraUi.clearingCacheKind = null
+                            }
                         }
                     },
-                    onCancelClear = { cacheClearSure = null },
+                    onCancelClear = { extraUi.cacheClearSure = null },
                 )
                 SettingStoragePartRow(
                     dotColor = palette.peach,
@@ -8542,16 +9681,29 @@ fun SettingsSubPage(
                     path = "/data/cache/covers",
                     summary = "$coversMb MB",
                     description = "线上的歌、补全来的专辑封面图片，原图存一份，页面和音箱都从这里取。",
-                    canClear = coversMb > 0,
-                    confirming = cacheClearSure == "covers",
-                    onAskClear = { cacheClearSure = "covers" },
+                    canClear = coversMb > 0 && extraUi.clearingCacheKind == null,
+                    confirming = extraUi.cacheClearSure == "covers",
+                    onAskClear = { extraUi.cacheClearSure = "covers" },
                     onConfirmClear = {
-                        coversMb = 0; cacheClearSure = null
-                        if (AdminApiHelper.isLive(app)) {
-                            scope.launch { AdminApiHelper.requestJson(app, "DELETE", "/api/storage/covers") }
+                        extraUi.cacheClearSure = null
+                        if (!AdminApiHelper.isLive(app)) {
+                            coversMb = 0
+                        } else if (extraUi.clearingCacheKind == null) {
+                            extraUi.clearingCacheKind = "covers"
+                            extraUi.cacheNotice = null
+                            extraUi.cacheNoticeIsError = false
+                            scope.launch {
+                                AdminApiHelper.requestJson(app, "DELETE", "/api/storage/covers")
+                                    .onSuccess { applyCacheClear(it, "covers", "已清空线上封面缓存") }
+                                    .onFailure { err ->
+                                        extraUi.cacheNoticeIsError = true
+                                        extraUi.cacheNotice = err.message ?: "清空线上封面缓存失败"
+                                    }
+                                extraUi.clearingCacheKind = null
+                            }
                         }
                     },
-                    onCancelClear = { cacheClearSure = null },
+                    onCancelClear = { extraUi.cacheClearSure = null },
                 )
                 SettingStoragePartRow(
                     dotColor = palette.ok,
@@ -8560,16 +9712,29 @@ fun SettingsSubPage(
                     path = "/data/cache/thumbs",
                     summary = "$thumbsMb MB",
                     description = "曲库页列表用的缩小图，从歌曲文件里的封面做出来；清掉后翻到时再做。",
-                    canClear = thumbsMb > 0,
-                    confirming = cacheClearSure == "thumbs",
-                    onAskClear = { cacheClearSure = "thumbs" },
+                    canClear = thumbsMb > 0 && extraUi.clearingCacheKind == null,
+                    confirming = extraUi.cacheClearSure == "thumbs",
+                    onAskClear = { extraUi.cacheClearSure = "thumbs" },
                     onConfirmClear = {
-                        thumbsMb = 0; cacheClearSure = null
-                        if (AdminApiHelper.isLive(app)) {
-                            scope.launch { AdminApiHelper.requestJson(app, "DELETE", "/api/storage/thumbs") }
+                        extraUi.cacheClearSure = null
+                        if (!AdminApiHelper.isLive(app)) {
+                            thumbsMb = 0
+                        } else if (extraUi.clearingCacheKind == null) {
+                            extraUi.clearingCacheKind = "thumbs"
+                            extraUi.cacheNotice = null
+                            extraUi.cacheNoticeIsError = false
+                            scope.launch {
+                                AdminApiHelper.requestJson(app, "DELETE", "/api/storage/thumbs")
+                                    .onSuccess { applyCacheClear(it, "thumbs", "已清空曲库小封面缓存") }
+                                    .onFailure { err ->
+                                        extraUi.cacheNoticeIsError = true
+                                        extraUi.cacheNotice = err.message ?: "清空曲库小封面缓存失败"
+                                    }
+                                extraUi.clearingCacheKind = null
+                            }
                         }
                     },
-                    onCancelClear = { cacheClearSure = null },
+                    onCancelClear = { extraUi.cacheClearSure = null },
                 )
                 SettingStoragePartRow(
                     dotColor = palette.ink3,
@@ -8584,681 +9749,18 @@ fun SettingsSubPage(
                     onConfirmClear = {},
                     onCancelClear = {},
                 )
-                if (!cacheNotice.isNullOrBlank()) {
+                if (!extraUi.cacheNotice.isNullOrBlank()) {
                     Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                    Text(cacheNotice.orEmpty(), color = palette.teal, fontSize = DesignTokens.TypeSize.micro)
-                }
-            }
-        }
-        } // end if (canSettings) 缓存与空间
-
-        // 这台设备（ThisDevice.tsx:43-94）
-        item {
-            val activePresetLabel = when {
-                themeMode == "light" || (themeMode == "system" && !palette.isDark) ->
-                    if (lightPreset == "mist") "晨雾青" else "暖宣纸"
-                else ->
-                    if (darkPreset == "night") "夜渡深青" else "玄墨纯黑"
-            }
-            val modeHint = if (themeMode == "system") "当前随系统为「$activePresetLabel」" else "当前固定为「$activePresetLabel」"
-            val tierLabels = listOf(PerformanceTier.High to "高", PerformanceTier.Balanced to "中", PerformanceTier.Low to "低")
-            val currentTierShort = tierLabels.firstOrNull { it.first == performanceTier }?.second ?: "高"
-
-            SettingAccordionCard(
-                title = "这台设备",
-                says = "每台设备各有名字与外观。往音箱送歌时会写上是哪台设备点的",
-                icon = {
-                    SvgPathIcon(
-                        pathData = "M7 3h10a2.2 2.2 0 0 1 2.2 2.2v13.6A2.2 2.2 0 0 1 17 21H7a2.2 2.2 0 0 1-2.2-2.2V5.2A2.2 2.2 0 0 1 7 3zm4 14.5h2",
-                        tint = palette.ink2,
-                        size = DesignTokens.Layout.chipRadiusDp,
-                    )
-                },
-                light = SettingLight.Ok,
-                stateLabel = deviceName,
-                expanded = isExpanded("me"),
-                onToggle = { toggleCard("me") },
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
-                ) {
-                    Box(modifier = Modifier.weight(1f)) {
-                        SubAddressField(
-                            label = "名字（最多 20 个字）",
-                            value = deviceNameDraft,
-                            onValueChange = { deviceNameDraft = it.take(20); deviceNameMsg = null },
-                        )
-                    }
-                    SubActionPill("保存", accent = deviceNameDraft.trim().isNotEmpty() && deviceNameDraft.trim() != deviceName) {
-                        val trimmed = deviceNameDraft.trim()
-                        if (trimmed.isNotEmpty()) {
-                            if (!AdminApiHelper.isLive(app)) {
-                                deviceName = trimmed
-                                deviceNameMsg = "已改名"
-                            } else {
-                                scope.launch {
-                                    AdminApiHelper.requestJson(app, "PUT", "/api/me", JSONObject().put("name", trimmed))
-                                        .onSuccess { obj ->
-                                            val saved = obj.optString("name").ifBlank { trimmed }
-                                            deviceName = saved
-                                            deviceNameDraft = saved
-                                            deviceNameMsg = "已改名"
-                                        }
-                                        .onFailure { err -> deviceNameMsg = err.message ?: "改名失败" }
-                                }
-                            }
-                        }
-                    }
-                }
-                if (!deviceNameMsg.isNullOrBlank()) {
-                    Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
-                    Text(deviceNameMsg.orEmpty(), color = palette.ok, fontSize = DesignTokens.TypeSize.micro)
-                }
-                SettingThinDivider()
-                SettingSegmentedRow(
-                    title = "外观",
-                    subtitle = modeHint,
-                    options = listOf("跟随系统", "浅色", "深色"),
-                    selected = when (themeMode) {
-                        "light" -> "浅色"
-                        "dark" -> "深色"
-                        else -> "跟随系统"
-                    },
-                    onSelect = { sel ->
-                        val nextMode = when (sel) {
-                            "浅色" -> "light"
-                            "dark", "深色" -> "dark"
-                            else -> "system"
-                        }
-                        app?.setThemeMode(nextMode, systemDark = systemDark)
-                    },
-                )
-                SettingThinDivider()
-                Text("日间主题", color = palette.ink, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
-                Text("浅色模式或白天跟随系统时使用", color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
-                    Box(modifier = Modifier.weight(1f)) {
-                        SettingRadioCardOption("晨雾青", "清冷微青与琉璃海青", lightPreset == "mist", true) {
-                            app?.setThemePreset(com.trackferry.nativeapp.design.ThemePreset.Mist, keepSystemModeIfMatched = true, systemDark = systemDark)
-                        }
-                    }
-                    Box(modifier = Modifier.weight(1f)) {
-                        SettingRadioCardOption("暖宣纸", "温润纸色与朱砂锦鲤橘", lightPreset == "paper", true) {
-                            app?.setThemePreset(com.trackferry.nativeapp.design.ThemePreset.Paper, keepSystemModeIfMatched = true, systemDark = systemDark)
-                        }
-                    }
-                }
-                SettingThinDivider()
-                Text("夜间主题", color = palette.ink, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
-                Text("深色模式或夜晚跟随系统时使用", color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
-                    Box(modifier = Modifier.weight(1f)) {
-                        SettingRadioCardOption("夜渡深青", "深青夜水与琥珀灯火", darkPreset == "night", true) {
-                            app?.setThemePreset(com.trackferry.nativeapp.design.ThemePreset.Night, keepSystemModeIfMatched = true, systemDark = systemDark)
-                        }
-                    }
-                    Box(modifier = Modifier.weight(1f)) {
-                        SettingRadioCardOption("玄墨纯黑", "暗室 OLED 极净黑底", darkPreset == "obsidian", true) {
-                            app?.setThemePreset(com.trackferry.nativeapp.design.ThemePreset.Obsidian, keepSystemModeIfMatched = true, systemDark = systemDark)
-                        }
-                    }
-                }
-                SettingThinDivider()
-                Text("各台设备自己记着的", color = palette.ink, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
-                Text(
-                    text = "外观主题、播放位置、本机列表、音效和歌词字号只在这台设备上；设置、收藏和歌单全家共用",
-                    color = palette.ink3,
-                    fontSize = DesignTokens.TypeSize.micro,
-                    lineHeight = DesignTokens.TypeSize.bodyLarge,
-                )
-            }
-        }
-
-        // Home Assistant（HomeAssistant.tsx:41-54 —— 开关卡片）
-        if (canSettings) {
-        item {
-            @Suppress("DEPRECATION")
-            val haClipboard = LocalClipboardManager.current
-            val haLight = when {
-                !haEnabled -> SettingLight.Off
-                haHasToken -> SettingLight.Ok
-                else -> SettingLight.Warn
-            }
-            val haState = when {
-                !haEnabled -> "已关闭"
-                !haHasToken -> "还没有令牌"
-                haConnected > 0 -> "已连接 $haConnected 处"
-                else -> "等待连接"
-            }
-            SettingSwitchedCard(
-                title = "Home Assistant",
-                says = "把音箱正在放的歌、歌词和封面实时给它，也能从它那里点歌、播报和控制音箱",
-                icon = {
-                    SvgPathIcon(
-                        pathData = "M4 11.5 12 4.5l8 7M6 10v9.5h12V10M12 19.5v-5M9 12.5l3 2 3-2",
-                        tint = palette.ink2,
-                        size = DesignTokens.Layout.chipRadiusDp,
-                    )
-                },
-                light = haLight,
-                stateLabel = haState,
-                checked = haEnabled,
-                onCheckedChange = { on ->
-                    haEnabled = on
-                    if (!on) {
-                        haGeneratedToken = null
-                        haAskingRotate = false
-                        expandedMap["home"] = false
-                    } else {
-                        expandedMap["home"] = true
-                    }
-                    if (AdminApiHelper.isLive(app)) {
-                        scope.launch {
-                            AdminApiHelper.requestJson(app, "PUT", "/api/home", JSONObject().put("enabled", on))
-                        }
-                    }
-                },
-                expanded = haEnabled && isExpanded("home"),
-                onToggleExpand = { if (haEnabled) toggleCard("home") },
-            ) {
-                SettingKeyValueRow("服务地址", savedStreamUrl.ifBlank { "未设置" })
-                SettingKeyValueRow("令牌", if (haHasToken) "已设置，只用于这个接口" else "还没有生成")
-                if (!haGeneratedToken.isNullOrBlank()) {
-                    Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(DesignTokens.Layout.dockBottomMarginDp))
-                            .background(palette.elevated.copy(alpha = 0.65f))
-                            .padding(DesignTokens.Layout.dockBottomMarginDp),
-                    ) {
-                        Text("只显示这一次，复制后填到 Home Assistant：", color = palette.ink2, fontSize = DesignTokens.TypeSize.micro)
-                        Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
-                        Text(haGeneratedToken.orEmpty(), color = palette.inkBright, fontSize = DesignTokens.TypeSize.micro, fontWeight = FontWeight.Medium)
-                        Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                        SubActionPill(if (haCopied) "已复制" else "复制") {
-                            haClipboard.setText(AnnotatedString(haGeneratedToken.orEmpty()))
-                            haCopied = true
-                        }
-                    }
-                }
-                Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
-                if (haAskingRotate) {
-                    SettingConfirmBox(
-                        text = "换新后旧令牌立即失效，Home Assistant 要重新填写。",
-                        confirmLabel = "换新",
-                        onConfirm = {
-                            if (!AdminApiHelper.isLive(app)) {
-                                haHasToken = true
-                                haGeneratedToken = "tfha_demo_${(100000..999999).random()}"
-                                haCopied = false
-                                haAskingRotate = false
-                            } else {
-                                scope.launch {
-                                    AdminApiHelper.requestJson(app, "POST", "/api/home/token")
-                                        .onSuccess { obj ->
-                                            haHasToken = true
-                                            haGeneratedToken = obj.optString("token")
-                                            haCopied = false
-                                            haAskingRotate = false
-                                        }
-                                }
-                            }
-                        },
-                        onCancel = { haAskingRotate = false },
-                    )
-                } else {
-                    SubActionPill(if (haHasToken) "换新令牌" else "生成令牌", accent = !haHasToken) {
-                        if (haHasToken) {
-                            haAskingRotate = true
-                        } else if (!AdminApiHelper.isLive(app)) {
-                            haHasToken = true
-                            haGeneratedToken = "tfha_demo_${(100000..999999).random()}"
-                            haCopied = false
-                        } else {
-                            scope.launch {
-                                AdminApiHelper.requestJson(app, "POST", "/api/home/token")
-                                    .onSuccess { obj ->
-                                        haHasToken = true
-                                        haGeneratedToken = obj.optString("token")
-                                        haCopied = false
-                                    }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 推送音频（PushAudio.tsx）
-        item { PushAudioCard(app, expanded = isExpanded("push"), onExpand = { expandedMap["push"] = it }) }
-
-        // 事件推送（Hooks.tsx:89-123）
-        item {
-            val activeHooks = hookTargets.count { it.enabled }
-            val providerNames = mapOf(
-                "dingtalk" to "钉钉",
-                "feishu" to "飞书",
-                "wecom" to "企业微信",
-                "telegram" to "Telegram",
-                "slack" to "Slack",
-                "discord" to "Discord",
-                "generic" to "通用 Webhook",
-            )
-            val eventWords = mapOf(
-                "song.started" to "音箱开始播放",
-                "song.played" to "本机开始播放",
-                "song.finished" to "音箱播放完毕",
-                "song.failed" to "音箱播放失败",
-                "song.missing" to "歌曲未找到",
-                "list.synced" to "歌单刷新成功",
-                "list.sync_failed" to "歌单刷新失败",
-                "command" to "音箱听到口令",
-            )
-            SettingAccordionCard(
-                title = "事件推送",
-                says = "订阅播放、音箱和歌单事件，发送到群聊或自动化服务",
-                icon = {
-                    SvgPathIcon(
-                        pathData = "M4 12h10M10 7.5 14.5 12 10 16.5M18.5 5v14",
-                        tint = palette.ink2,
-                        size = DesignTokens.Layout.chipRadiusDp,
-                    )
-                },
-                light = if (activeHooks > 0) SettingLight.Ok else SettingLight.Off,
-                stateLabel = if (hookTargets.isEmpty()) "未设置" else "$activeHooks 个目标已启用",
-                expanded = isExpanded("hooks"),
-                onToggle = { toggleCard("hooks") },
-            ) {
-                if (hookTargets.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
-                        hookTargets.forEachIndexed { idx, hook ->
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(DesignTokens.Layout.dockBottomMarginDp))
-                                    .background(palette.elevated.copy(alpha = 0.5f))
-                                    .padding(DesignTokens.Layout.dockBottomMarginDp),
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    HookProviderLogo(provider = hook.provider, large = true)
-                                    Spacer(Modifier.width(DesignTokens.Layout.playerCoverRadiusDp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(hook.name, color = palette.inkBright, fontSize = DesignTokens.TypeSize.body, fontWeight = FontWeight.Medium)
-                                        Text(
-                                            text = "${providerNames[hook.provider] ?: hook.provider} · ${hook.target}",
-                                            color = palette.ink3,
-                                            fontSize = DesignTokens.TypeSize.caption,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    Text(
-                                        text = if (!hook.enabled) "已停用" else hook.statusText,
-                                        color = if (hook.statusOk == true) palette.ok else palette.ink3,
-                                        fontSize = DesignTokens.TypeSize.micro,
-                                    )
-                                    Spacer(Modifier.width(DesignTokens.Layout.trackCoverRadiusDp))
-                                    TfSwitch(
-                                        checked = hook.enabled,
-                                        onCheckedChange = { on ->
-                                            hookTargets[idx] = hook.copy(enabled = on)
-                                            if (AdminApiHelper.isLive(app)) {
-                                                scope.launch {
-                                                    // 后端约定：未改地址时 url 传 "" 保留原真实地址，避免把脱敏 target 当新 URL 提交报 400
-                                                    val body = JSONObject()
-                                                        .put("provider", hook.provider)
-                                                        .put("name", hook.name)
-                                                        .put("url", "")
-                                                        .put("on", on)
-                                                        .put("events", JSONArray(hook.events))
-                                                        .apply {
-                                                            if (hook.keyword.isNotBlank()) put("keyword", hook.keyword)
-                                                            if (hook.chatId.isNotBlank()) put("chat_id", hook.chatId)
-                                                            if (hook.threadId != 0) put("thread_id", hook.threadId)
-                                                            if (hook.templates.isNotEmpty()) {
-                                                                val tpl = JSONObject()
-                                                                hook.templates.forEach { (k, v) -> tpl.put(k, v) }
-                                                                put("templates", tpl)
-                                                            }
-                                                        }
-                                                    AdminApiHelper.requestJson(app, "PUT", "/api/hooks/${hook.id}", body)
-                                                        .onFailure { hookTargets[idx] = hook }
-                                                }
-                                            }
-                                        },
-                                    )
-                                }
-                                Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
-                                Text(
-                                    text = hook.events.mapNotNull { eventWords[it] }.joinToString(" · ").ifBlank { "未选择事件" },
-                                    color = palette.ink3,
-                                    fontSize = DesignTokens.TypeSize.caption,
-                                )
-                                Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
-                                    SubActionPill(if (hook.provider == "generic") "发送测试事件" else "发测试消息") {
-                                        if (!AdminApiHelper.isLive(app)) {
-                                            hookTargets[idx] = hook.copy(statusText = "测试通过（演示）", statusOk = true)
-                                        } else {
-                                            hookTargets[idx] = hook.copy(statusText = "正在发送测试…", statusOk = null)
-                                            scope.launch {
-                                                val ev = hook.events.firstOrNull().orEmpty()
-                                                val path = if (ev.isNotBlank()) "/api/hooks/${hook.id}/try?event=$ev" else "/api/hooks/${hook.id}/try"
-                                                AdminApiHelper.requestJson(app, "POST", path)
-                                                    .onSuccess { res ->
-                                                        val ok = res.optBoolean("ok", true)
-                                                        val msg = res.optString("error").ifBlank { if (ok) "测试发送成功" else "测试失败" }
-                                                        hookTargets[idx] = hook.copy(statusText = msg, statusOk = ok)
-                                                    }
-                                                    .onFailure { err ->
-                                                        hookTargets[idx] = hook.copy(statusText = err.message ?: "测试失败", statusOk = false)
-                                                    }
-                                            }
-                                        }
-                                    }
-                                    SubActionPill("编辑") {
-                                        editingHookId = hook.id
-                                        addingHookProvider = hook.provider
-                                        hookDraftName = hook.name
-                                        hookDraftUrl = ""
-                                        hookDraftToken = ""
-                                        hookDraftChat = hook.chatId
-                                        hookDraftThread = if (hook.threadId != 0) hook.threadId.toString() else ""
-                                        hookDraftSigning = ""
-                                        hookDraftKeyword = hook.keyword
-                                        hookDraftEvents.clear()
-                                        hookDraftEvents.addAll(hook.events)
-                                        hookPreviewText = null
-                                        hookFormError = null
-                                    }
-                                    if (hook.provider == "generic") {
-                                        SubActionPill("换新密钥") {
-                                            if (AdminApiHelper.isLive(app)) {
-                                                scope.launch {
-                                                    AdminApiHelper.requestJson(app, "POST", "/api/hooks/${hook.id}/secret")
-                                                        .onSuccess { res ->
-                                                            val sec = res.optString("secret").ifBlank { res.optString("signing_secret") }
-                                                            hookSecretBanner = if (sec.isNotBlank()) "新签名密钥（仅显示一次）：$sec" else "已轮换签名密钥"
-                                                        }
-                                                        .onFailure { err -> hookSecretBanner = err.message ?: "轮换密钥失败" }
-                                                }
-                                            } else {
-                                                hookSecretBanner = "新签名密钥（演示）：tfhk_demo_${(100000..999999).random()}"
-                                            }
-                                        }
-                                    }
-                                    SubActionPill("删除") {
-                                        confirmDeleteHookId = hook.id
-                                    }
-                                }
-                                if (confirmDeleteHookId == hook.id) {
-                                    Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                                    SettingConfirmBox(
-                                        text = "确定删除推送目标「${hook.name}」？删除后将不再推送事件。",
-                                        confirmLabel = "确认删除",
-                                        onConfirm = {
-                                            confirmDeleteHookId = null
-                                            val removed = hookTargets.firstOrNull { it.id == hook.id } ?: return@SettingConfirmBox
-                                            hookTargets.remove(removed)
-                                            if (AdminApiHelper.isLive(app)) {
-                                                scope.launch {
-                                                    AdminApiHelper.requestJson(app, "DELETE", "/api/hooks/${removed.id}")
-                                                }
-                                            }
-                                        },
-                                        onCancel = { confirmDeleteHookId = null },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    if (!hookSecretBanner.isNullOrBlank()) {
-                        Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                        Text(hookSecretBanner.orEmpty(), color = palette.stone, fontSize = DesignTokens.TypeSize.micro)
-                    }
-                    Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
-                }
-
-                val providerHelp = mapOf(
-                    "dingtalk" to "复制已有自定义群机器人的 Webhook。机器人开启加签或关键词时，填写下面对应的值。",
-                    "feishu" to "在群设置 → 群机器人 → 添加机器人 → 自定义机器人中复制 Webhook。开启签名或关键词时，填写下面对应的值。",
-                    "wecom" to "在企业微信群设置的「消息推送」或「群机器人」中复制 Webhook。",
-                    "telegram" to "用 BotFather 创建机器人，并将它加入接收消息的群组或频道。私聊需要先向机器人发送一条消息。",
-                    "slack" to "在 Slack 应用的 Incoming Webhooks 中添加目标频道，再复制该频道的 Webhook。",
-                    "discord" to "在频道设置 → 整合 → Webhook 中创建 Webhook，再复制地址。",
-                    "generic" to "给 Home Assistant、n8n 或自己的服务发送带 TrackFerry 签名的 JSON。",
-                )
-                if (addingHookProvider != null) {
-                    val pKey = addingHookProvider!!
-                    val pName = providerNames[pKey] ?: pKey
-                    Text("推送平台", color = palette.ink3, fontSize = DesignTokens.TypeSize.caption)
-                    Spacer(Modifier.height(DesignTokens.Layout.sheetHandleHeightDp))
-                    @OptIn(ExperimentalLayoutApi::class)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
-                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.sheetHandleHeightDp),
-                    ) {
-                        providerNames.forEach { (key, label) ->
-                            HookPresetChip(
-                                provider = key,
-                                label = label,
-                                selected = key == pKey,
-                                onClick = { addingHookProvider = key },
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
                     Text(
-                        text = providerHelp[pKey].orEmpty(),
-                        color = palette.ink3,
-                        fontSize = DesignTokens.TypeSize.caption,
-                        lineHeight = DesignTokens.TypeSize.bodyMediumLineHeight,
-                    )
-                    Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
-                    if (pKey == "telegram") {
-                        SubPasswordField(label = "Bot Token（必填）", value = hookDraftToken, onValueChange = { hookDraftToken = it; hookFormError = null })
-                        Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                        SubAddressField(label = "聊天 ID（必填）", value = hookDraftChat, onValueChange = { hookDraftChat = it; hookFormError = null })
-                        Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                        SubAddressField(label = "话题 ID（选填，数字）", value = hookDraftThread, onValueChange = { hookDraftThread = it.filter(Char::isDigit).take(12) })
-                    } else {
-                        SubAddressField(label = "Webhook 地址", value = hookDraftUrl, onValueChange = { hookDraftUrl = it; hookFormError = null })
-                        if (pKey == "dingtalk" || pKey == "feishu") {
-                            Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                            SubPasswordField(label = "签名密钥（可选）", value = hookDraftSigning, onValueChange = { hookDraftSigning = it })
-                            Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                            SubAddressField(label = "安全关键词（可选）", value = hookDraftKeyword, onValueChange = { hookDraftKeyword = it.take(40) })
-                        }
-                    }
-                    hookFormError?.let { err ->
-                        Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
-                        Text(err, color = palette.bad, fontSize = DesignTokens.TypeSize.micro)
-                    }
-                    Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                    SubAddressField(label = "显示名称（选填）", value = hookDraftName, onValueChange = { hookDraftName = it.take(40) })
-                    Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
-                    Text("事件订阅（已选 ${hookDraftEvents.size} 项）", color = palette.inkBright, fontSize = DesignTokens.TypeSize.caption, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                    @OptIn(ExperimentalLayoutApi::class)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
-                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
-                    ) {
-                        eventWords.forEach { (evKey, evLabel) ->
-                            val picked = evKey in hookDraftEvents
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp))
-                                    .background(if (picked) palette.stone else palette.elevated2)
-                                    .clickable {
-                                        if (picked) hookDraftEvents.remove(evKey) else hookDraftEvents.add(evKey)
-                                    }
-                                    .padding(horizontal = DesignTokens.Layout.dockBottomMarginDp, vertical = DesignTokens.Layout.trackCoverRadiusDp),
-                            ) {
-                                Text(evLabel, color = if (picked) palette.inkOnStone else palette.ink2, fontSize = DesignTokens.TypeSize.caption)
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
-                        SubActionPill("预览消息") {
-                            val ev = hookDraftEvents.firstOrNull() ?: "song.started"
-                            if (!AdminApiHelper.isLive(app)) {
-                                hookPreviewText = "【预览】正在播放《树洞》- 林间信号"
-                            } else {
-                                scope.launch {
-                                    val req = JSONObject()
-                                        .put("event", ev)
-                                        .put("keyword", hookDraftKeyword.trim())
-                                    AdminApiHelper.requestJson(app, "POST", "/api/hooks/preview", req)
-                                        .onSuccess { res -> hookPreviewText = res.optString("text").ifBlank { "预览成功" } }
-                                        .onFailure { err -> hookPreviewText = err.message ?: "预览失败" }
-                                }
-                            }
-                        }
-                    }
-                    if (!hookPreviewText.isNullOrBlank()) {
-                        Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
-                        Text(hookPreviewText.orEmpty(), color = palette.ink2, fontSize = DesignTokens.TypeSize.micro)
-                    }
-                    Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
-                        SubActionPill(if (editingHookId != null) "保存修改" else "保存目标", accent = true, modifier = Modifier.weight(1f)) {
-                            val isEdit = editingHookId != null
-                            val target = if (pKey == "telegram") hookDraftChat.trim() else hookDraftUrl.trim()
-                            if (!isEdit && pKey == "telegram" && (hookDraftToken.isBlank() || hookDraftChat.isBlank())) {
-                                hookFormError = "Telegram 需要填写 Bot Token 和聊天 ID"
-                                return@SubActionPill
-                            }
-                            if (!isEdit && pKey != "telegram" && target.isBlank()) {
-                                hookFormError = "请填写 Webhook 地址"
-                                return@SubActionPill
-                            }
-                            if (hookDraftEvents.isEmpty()) {
-                                hookFormError = "请至少勾选一个事件"
-                                return@SubActionPill
-                            }
-                            if (!AdminApiHelper.isLive(app)) {
-                                if (isEdit) {
-                                    val i = hookTargets.indexOfFirst { it.id == editingHookId }
-                                    if (i >= 0) {
-                                        val old = hookTargets[i]
-                                        hookTargets[i] = old.copy(
-                                            provider = pKey,
-                                            name = hookDraftName.trim().ifBlank { pName },
-                                            target = target.ifBlank { old.target },
-                                            events = hookDraftEvents.toList(),
-                                            keyword = hookDraftKeyword.trim(),
-                                            chatId = hookDraftChat.trim(),
-                                            threadId = hookDraftThread.toIntOrNull() ?: 0,
-                                        )
-                                    }
-                                } else {
-                                    hookTargets.add(
-                                        HookTargetItem(
-                                            id = "hk_${System.currentTimeMillis()}",
-                                            provider = pKey,
-                                            name = hookDraftName.trim().ifBlank { pName },
-                                            target = target,
-                                            enabled = true,
-                                            events = hookDraftEvents.toList(),
-                                        ),
-                                    )
-                                }
-                                hookDraftUrl = ""; hookDraftToken = ""; hookDraftChat = ""; hookDraftThread = ""
-                                hookDraftSigning = ""; hookDraftKeyword = ""; hookDraftName = ""; hookFormError = null
-                                hookPreviewText = null; editingHookId = null; addingHookProvider = null
-                            } else {
-                                scope.launch {
-                                    val body = JSONObject()
-                                        .put("provider", pKey)
-                                        .put("name", hookDraftName.trim().ifBlank { pName })
-                                        .put("url", hookDraftUrl.trim())
-                                        .put("bot_token", hookDraftToken.trim())
-                                        .put("chat_id", hookDraftChat.trim())
-                                        .put("thread_id", hookDraftThread.toIntOrNull() ?: 0)
-                                        .put("signing_secret", hookDraftSigning.trim())
-                                        .put("keyword", hookDraftKeyword.trim())
-                                        .put("on", true)
-                                        .put("events", org.json.JSONArray(hookDraftEvents.toList()))
-                                    val reqMethod = if (isEdit) "PUT" else "POST"
-                                    val reqPath = if (isEdit) "/api/hooks/$editingHookId" else "/api/hooks"
-                                    AdminApiHelper.requestJson(app, reqMethod, reqPath, body)
-                                        .onSuccess { res ->
-                                            val updated = HookTargetItem(
-                                                id = res.optString("id").ifBlank { editingHookId ?: "hk_${System.currentTimeMillis()}" },
-                                                provider = pKey,
-                                                name = res.optString("name").ifBlank { hookDraftName.trim().ifBlank { pName } },
-                                                target = res.optString("target").ifBlank { target },
-                                                enabled = res.optBoolean("on", true),
-                                                events = hookDraftEvents.toList(),
-                                                keyword = res.optString("keyword", hookDraftKeyword.trim()),
-                                                chatId = res.optString("chat_id", hookDraftChat.trim()),
-                                                threadId = res.optInt("thread_id", hookDraftThread.toIntOrNull() ?: 0),
-                                            )
-                                            val i = hookTargets.indexOfFirst { it.id == updated.id }
-                                            if (i >= 0) hookTargets[i] = updated else hookTargets.add(updated)
-                                            hookDraftUrl = ""; hookDraftToken = ""; hookDraftChat = ""; hookDraftThread = ""
-                                            hookDraftSigning = ""; hookDraftKeyword = ""; hookDraftName = ""; hookFormError = null
-                                            hookPreviewText = null; editingHookId = null; addingHookProvider = null
-                                        }
-                                        .onFailure { err -> hookFormError = err.message ?: "保存推送目标失败" }
-                                }
-                            }
-                        }
-                        SubActionPill("取消", modifier = Modifier.weight(1f)) {
-                            editingHookId = null
-                            hookPreviewText = null
-                            addingHookProvider = null
-                        }
-                    }
-                } else if (hookTargets.isEmpty()) {
-                    Text("选择推送目标", color = palette.ink2, fontSize = DesignTokens.TypeSize.dockLabelLineHeight)
-                    Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
-                    @OptIn(ExperimentalLayoutApi::class)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
-                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.sheetHandleHeightDp),
-                    ) {
-                        providerNames.forEach { (key, label) ->
-                            HookPresetChip(
-                                provider = key,
-                                label = label,
-                                selected = false,
-                                onClick = { addingHookProvider = key },
-                            )
-                        }
-                    }
-                } else if (hookTargets.size < 10) {
-                    SubActionPill("添加推送目标", modifier = Modifier.fillMaxWidth()) { addingHookProvider = "generic" }
-                }
-
-                SettingThinDivider()
-                Text(
-                    text = if (hookHelpExpanded) "▾ 通用 Webhook 格式与验签" else "▸ 通用 Webhook 格式与验签",
-                    color = palette.ink2,
-                    fontSize = DesignTokens.TypeSize.micro,
-                    modifier = Modifier.clickable { hookHelpExpanded = !hookHelpExpanded },
-                )
-                if (hookHelpExpanded) {
-                    Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
-                    Text(
-                        text = "请求：POST JSON，事件名在请求头 X-TrackFerry-Event，签名使用 HMAC-SHA256 十六进制。后台推送失败后间隔 2 秒、10 秒、30 秒重试。",
-                        color = palette.ink3,
-                        fontSize = 11.5.sp,
-                        lineHeight = DesignTokens.TypeSize.bodyLarge,
+                        text = extraUi.cacheNotice.orEmpty(),
+                        color = if (extraUi.cacheNoticeIsError) palette.bad else palette.teal,
+                        fontSize = DesignTokens.TypeSize.micro,
                     )
                 }
             }
-        }
 
-        // 运行日志与诊断（1:1 对齐 OpsCards.tsx:79-92：不可折叠按钮卡，点「查看日志」弹 GlassBottomSheet）
-        item {
+                            },
+                            SettingDeckTabSpec("logs", "运行日志") {
             SettingActionCard(
                 title = "运行日志与诊断",
                 says = "实时查看脱敏日志，一键导出诊断包（不含凭据与 Subsonic 地址）",
@@ -9279,10 +9781,9 @@ fun SettingsSubPage(
                     { Text(diagToast.orEmpty(), color = palette.ok, fontSize = DesignTokens.TypeSize.micro) }
                 } else null,
             )
-        }
 
-        // 配置备份与恢复（1:1 对齐 OpsCards.tsx:248-254：不可折叠按钮卡，点「备份与恢复」弹 GlassBottomSheet）
-        item {
+                            },
+                            SettingDeckTabSpec("backup", "备份与恢复") {
             SettingActionCard(
                 title = "配置备份与恢复",
                 says = "自主选择导出范围（含可选凭据），跨机换路径恢复可预览差异与改写地址",
@@ -9300,233 +9801,20 @@ fun SettingsSubPage(
                     { Text(backupToast.orEmpty(), color = palette.teal, fontSize = DesignTokens.TypeSize.micro) }
                 } else null,
             )
-        }
-        } // end if (canSettings) HA / Hooks / Logs / Backup
 
-        // 我的账号与改密码（1:1 对齐 Account.tsx + MyAccount.tsx）
-        item {
-            SettingActionCard(
-                title = "我的账号 · ${currentMe.displayName}",
-                says = if (currentMe.role == "unknown") "等待服务端确认账号权限" else "${if (currentMe.isAdmin) "管理员" else "家庭成员"}（${currentMe.username}）· 修改密码后你的其他设备会退出登录",
-                icon = {
-                    SvgPathIcon(
-                        pathData = "M5 10.5h14a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-5.5a2 2 0 0 1 2-2zm3 0V8a4 4 0 0 1 8 0v2.5M12 14.5v2",
-                        tint = palette.ink2,
-                        size = DesignTokens.Layout.chipRadiusDp,
-                    )
-                },
-                actions = {
-                    if (!showChangePwForm) {
-                        SubActionPill("修改密码", modifier = Modifier.weight(1f)) {
-                            showChangePwForm = true
-                            pwMsg = null
-                        }
-                    }
-                    SubActionPill("退出登录", modifier = Modifier.weight(1f)) {
-                        app?.signOut()
-                    }
-                },
-                footer = if (showChangePwForm || pwMsg != null) {
-                    {
-                        Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
-                            if (showChangePwForm) {
-                                SubPasswordField(label = "当前密码", value = curPw, onValueChange = { curPw = it })
-                                SubPasswordField(label = "新密码（至少 8 位）", value = nextPw, onValueChange = { nextPw = it })
-                                Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
-                                    SubActionPill("保存", accent = true) {
-                                        if (curPw.isBlank() || nextPw.length < 8) {
-                                            pwMsg = false to "请填写当前密码，且新密码至少 8 位"
-                                        } else if (!AdminApiHelper.isLive(app)) {
-                                            curPw = ""
-                                            nextPw = ""
-                                            showChangePwForm = false
-                                            pwMsg = true to "已修改（演示）。其他设备已退出登录。"
-                                        } else {
-                                            scope.launch {
-                                                val body = JSONObject().put("current", curPw).put("new", nextPw)
-                                                AdminApiHelper.requestJson(app, "PUT", "/api/me/password", body)
-                                                    .onSuccess {
-                                                        curPw = ""
-                                                        nextPw = ""
-                                                        showChangePwForm = false
-                                                        pwMsg = true to "已修改。你的其他设备已退出登录。"
-                                                    }
-                                                    .onFailure { err -> pwMsg = false to (err.message ?: "修改密码失败") }
-                                            }
-                                        }
-                                    }
-                                    SubActionPill("取消") { showChangePwForm = false }
-                                }
-                            }
-                            pwMsg?.let { (ok, text) ->
-                                Text(text, color = if (ok) palette.ok else palette.bad, fontSize = DesignTokens.TypeSize.micro)
-                            }
-                        }
-                    }
-                } else null,
-            )
-        }
-
-        if (canSettings && currentMe.isAdmin && app != null && !serverConfig.isSandboxMode) {
-            item {
-                var managingFamily by remember { mutableStateOf(false) }
-                val actions = LocalTrackFerryActions.current
-                SettingActionCard(
-                    title = "家庭成员",
-                    says = "给家人开账号，分配歌单和闹钟音箱，管理登录设备。",
-                    icon = {
-                        SvgPathIcon(
-                            pathData = "M16 19v-1.5a3.5 3.5 0 0 0-3.5-3.5h-5A3.5 3.5 0 0 0 4 17.5V19M10 8.5a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4zM20 19v-1.5a3.5 3.5 0 0 0-2.5-3.35",
-                            tint = palette.ink2,
-                            size = DesignTokens.Layout.chipRadiusDp,
-                        )
-                    },
-                    actions = { SubActionPill("管理家庭成员", accent = true) { managingFamily = true } },
-                    footer = if (currentMe.canChangeMode && actions != null) ({
-                        SubActionPill("成员播放权限", modifier = Modifier.fillMaxWidth()) {
-                            actions.openPlayerPanel(SheetRoute.PlaybackMembers)
-                        }
-                    }) else null,
-                )
-                if (managingFamily) FamilyManager(app) { managingFamily = false }
-            }
-        }
-
-        // 客户端独有：服务器连接、演示模式与动画档位（独立收拢，不混入原版「这台设备」）
-        item {
-            val tierLabels = listOf(PerformanceTier.High to "高", PerformanceTier.Balanced to "中", PerformanceTier.Low to "低")
-            val currentTierShort = tierLabels.firstOrNull { it.first == performanceTier }?.second ?: "高"
-            val currentRouteLabel = when (routeStatus.kind) {
-                com.trackferry.nativeapp.model.RouteKind.Lan -> "在家"
-                com.trackferry.nativeapp.model.RouteKind.Wan -> "在外"
-                com.trackferry.nativeapp.model.RouteKind.Offline -> "离线"
-                com.trackferry.nativeapp.model.RouteKind.Sandbox -> "演示模式"
-            }
-            SettingAccordionCard(
-                title = "连接",
-                says = when {
-                    serverConfig.isSandboxMode -> "当前为演示模式，可配置地址连接这台 TrackFerry"
-                    routeStatus.kind == com.trackferry.nativeapp.model.RouteKind.Offline -> "连不上服务端，恢复后会自动重连"
-                    else -> "这台设备现在走：$currentRouteLabel · ${routeStatus.latencyMs}ms"
-                },
-                icon = {
-                    SvgPathIcon(
-                        pathData = "M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71",
-                        tint = palette.ink2,
-                        size = DesignTokens.Layout.chipRadiusDp,
-                    )
-                },
-                light = if (serverConfig.isSandboxMode || routeStatus.kind == com.trackferry.nativeapp.model.RouteKind.Offline) SettingLight.Off else SettingLight.Ok,
-                stateLabel = currentRouteLabel,
-                expanded = isExpanded("client_conn"),
-                onToggle = { toggleCard("client_conn") },
-            ) {
-                val serverKey = serverConfig.serverId.ifBlank { serverConfig.lanUrl.ifBlank { "default" } }
-                val keepVerifyFlow = ConnectionSetupDraftStore.hasActiveFlow(serverKey)
-                val canAdminConn = currentMe.isAdmin && AdminApiHelper.isLive(app) &&
-                    (routeStatus.kind != com.trackferry.nativeapp.model.RouteKind.Offline || keepVerifyFlow)
-                if (canAdminConn && app != null) {
-                    ConnectionSetup(app, lanDraft, { lanDraft = it }, onStartDiscovery)
-                } else if (serverConfig.isSandboxMode) {
-                    SubAddressField(label = "在家", value = lanDraft, onValueChange = { lanDraft = it })
-                    Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                    SubAddressField(label = "在外", value = wanDraft, onValueChange = { wanDraft = it })
-                    Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
-                    ) {
-                        SubActionPill(label = "保存", accent = true) {
-                            val lan = normalizeAddress(lanDraft)
-                            val wan = normalizeAddress(wanDraft)
-                            when {
-                                lan == null || wan == null -> authNotice = "地址格式不对"
-                                lan.isBlank() && wan.isBlank() -> authNotice = "至少保留一个地址"
-                                else -> {
-                                    authNotice = if (wan.startsWith("http://")) PUBLIC_HTTP_WARNING else null
-                                    onUpdateServerConfig(serverConfig.copy(lanUrl = lan, wanUrl = wan))
-                                    onRunRouteProbe()
-                                }
-                            }
-                        }
-                        SubActionPill(label = "查找家里服务器") { onStartDiscovery() }
-                    }
-                } else {
-                    Text(
-                        text = "这台设备现在走：$currentRouteLabel",
-                        color = palette.ink,
-                        fontSize = DesignTokens.TypeSize.body,
-                    )
-                    if (routeStatus.kind == com.trackferry.nativeapp.model.RouteKind.Offline) {
-                        Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                        Text("在外面？填一次在外网址即可连上，不用重新登录。", color = palette.ink2, fontSize = DesignTokens.TypeSize.micro)
-                        Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                        SubAddressField(label = "在外网址", value = wanDraft, onValueChange = { wanDraft = it })
-                        Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                        SubActionPill(label = "用这个网址连接", accent = true) {
-                            val wan = normalizeAddress(wanDraft)
-                            if (wan.isNullOrBlank()) {
-                                authNotice = "请填写正确的网址"
-                            } else {
-                                authNotice = if (wan.startsWith("http://")) PUBLIC_HTTP_WARNING else null
-                                onUpdateServerConfig(serverConfig.copy(wanUrl = wan))
-                                onRunRouteProbe()
-                            }
-                        }
-                    }
-                }
-                if (!authNotice.isNullOrBlank()) {
-                    Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                    Text(authNotice.orEmpty(), color = palette.teal, fontSize = DesignTokens.TypeSize.micro)
-                }
-                if (discoveredServers.isNotEmpty()) {
-                    Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                    discoveredServers.forEach { srv ->
-                        Text(
-                            text = "发现实例：${srv.name} (${srv.baseUrl})",
-                            color = palette.teal,
-                            fontSize = DesignTokens.TypeSize.micro,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(DesignTokens.Layout.trackCoverRadiusDp))
-                                .clickable {
-                                    if (serverConfig.serverId.isNotBlank() && srv.serverId != serverConfig.serverId) {
-                                        authNotice = "这是另一台服务端，要换过去请先退出登录"
-                                    } else {
-                                        lanDraft = srv.baseUrl
-                                    }
-                                }
-                                .padding(vertical = DesignTokens.Layout.dockCapsulePaddingDp),
-                        )
-                    }
-                }
-                if (com.trackferry.nativeapp.BuildConfig.DEBUG) {
-                    SettingThinDivider()
-                    SubToggleRow(
-                        title = "演示模式",
-                        subtitle = "仅调试版：用虚构曲库看界面",
-                        checked = serverConfig.isSandboxMode,
-                        onCheckedChange = { enabled ->
-                            onUpdateServerConfig(serverConfig.copy(isSandboxMode = enabled))
-                        },
+                            },
+                        ),
+                        selectedTabId = deckTabOf("ops_storage", "storage"),
+                        onSelectTab = { setDeckTab("ops_storage", it) },
                     )
                 }
-                SettingThinDivider()
-                SettingSegmentedRow(
-                    title = "水面与动画档位",
-                    subtitle = "熄屏或退后台自动停止渲染",
-                    options = tierLabels.map { it.second },
-                    selected = currentTierShort,
-                    onSelect = { short ->
-                        val picked = tierLabels.firstOrNull { it.second == short }?.first ?: PerformanceTier.High
-                        onSelectPerformanceTier(picked)
-                    },
-                )
             }
         }
 
         // ═════════════════════════════════════════════════════════════════════
-        // 分组 6：关于（100% 照 Account.tsx:266-310 About）
+        // 分组 6：关于（100% 照 Account.tsx About）
         // ═════════════════════════════════════════════════════════════════════
+        if (showGroup("about")) {
         item {
             LiquidGlassSurface(
                 shape = RoundedCornerShape(DesignTokens.Layout.nowBarRadiusDp),
@@ -9542,7 +9830,7 @@ fun SettingsSubPage(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Image(
-                            painter = painterResource(id = R.drawable.fish_mark),
+                            painter = com.trackferry.nativeapp.core.rememberBrandMarkPainter(),
                             contentDescription = "TrackFerry",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.size(64.dp),
@@ -9680,7 +9968,49 @@ fun SettingsSubPage(
                 }
             }
         }
+
+        }
     }
+
+    // 吸顶悬浮液态玻璃分组胶囊坞（紧贴 < 更多 顶栏下方 52dp，下方卡片在背后自然流过）
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .offset { IntOffset(0, groupBarOffsetY) }
+            .padding(horizontal = DesignTokens.Layout.gutterDp),
+    ) {
+        SettingsGroupFilterBar(
+            tabs = groupTabs,
+            selectedKey = selectedGroup,
+            onSelect = { key ->
+                val next = if (selectedGroup == key && key != "all") "all" else key
+                setDeckTab("group", next)
+                if (listState.firstVisibleItemIndex > 1 || listState.firstVisibleItemScrollOffset > 120) {
+                    scope.launch { listState.animateScrollToItem(0) }
+                }
+            },
+        )
+    }
+
+    // 顶部固定悬浮 `< 更多` 玻璃返回栏 + 滚动后渐显柔雾护底与居中「设置」标题（点击回顶）
+    SubPageFloatingTopBar(
+        title = "设置",
+        scrolled = topBarScrolled,
+        onBack = onBack,
+        onScrollTop = { scope.launch { listState.animateScrollToItem(0) } },
+        modifier = Modifier.align(Alignment.TopCenter),
+    )
+
+    FloatingBackToTopButton(
+        visible = showBackToTop,
+        modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .padding(
+                end = DesignTokens.Layout.gutterDp,
+                bottom = subPageBottomClearance + navBarBottom() - DesignTokens.Layout.controlSecondaryIconDp,
+            ),
+        onClick = { scope.launch { listState.animateScrollToItem(0) } },
+    )
 
     // 运行日志弹窗（1:1 对齐 OpsCards.tsx LogsSheet + ops.css）
     if (logsSheetOpen) {
@@ -10169,6 +10499,283 @@ private fun SettingNotesIcon(tint: Color) {
     )
 }
 
+private val LocalSettingEmbedded = compositionLocalOf { false }
+
+private data class SettingGroupTabSpec(
+    val key: String,
+    val label: String,
+    val alert: SettingLight? = null,
+)
+
+private data class SettingDeckTabSpec(
+    val id: String,
+    val label: String,
+    val light: SettingLight? = null,
+    val content: @Composable () -> Unit,
+)
+
+/** 顶部分组悬浮液态玻璃胶囊坞（1:1 复刻 PWA .st-group-dock + .st-group-indicator 弹性修长椭圆柔光透镜） */
+@Composable
+private fun SettingsGroupFilterBar(
+    tabs: List<SettingGroupTabSpec>,
+    selectedKey: String,
+    onSelect: (String) -> Unit,
+) {
+    val palette = LocalPalette.current
+    val scrollState = rememberScrollState()
+    val density = LocalDensity.current
+    val tabBounds = remember { mutableStateMapOf<String, Pair<Float, Float>>() }
+    var viewportWidthPx by remember { mutableFloatStateOf(0f) }
+
+    val activeBounds = tabBounds[selectedKey]
+    val indicatorLeftPx by animateFloatAsState(
+        targetValue = activeBounds?.first ?: 0f,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
+        label = "GroupIndicatorLeft",
+    )
+    val indicatorWidthPx by animateFloatAsState(
+        targetValue = activeBounds?.second ?: 0f,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
+        label = "GroupIndicatorWidth",
+    )
+
+    LaunchedEffect(selectedKey, activeBounds, viewportWidthPx) {
+        val bounds = activeBounds ?: return@LaunchedEffect
+        if (viewportWidthPx <= 0f) return@LaunchedEffect
+        val targetScroll = (bounds.first + bounds.second / 2f - viewportWidthPx / 2f)
+            .toInt()
+            .coerceIn(0, scrollState.maxValue)
+        scrollState.animateScrollTo(targetScroll)
+    }
+
+    val pillShape = RoundedCornerShape(DesignTokens.Layout.folderPanelRadiusDp)
+    val dockShape = RoundedCornerShape(DesignTokens.Layout.nowBarRadiusDp)
+
+    LiquidGlassSurface(
+        shape = dockShape,
+        elevation = DesignTokens.Layout.spaceXsDp,
+        blurRadius = DesignTokens.Layout.spaceXlDp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(DesignTokens.Layout.folderTouchDp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .onGloballyPositioned { viewportWidthPx = it.size.width.toFloat() }
+                .padding(DesignTokens.Layout.spaceXsDp)
+                .horizontalScroll(scrollState),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Box(contentAlignment = Alignment.CenterStart) {
+                if (indicatorWidthPx > 1f) {
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset(indicatorLeftPx.toInt(), 0) }
+                            .width(with(density) { indicatorWidthPx.toDp() })
+                            .height(DesignTokens.Layout.folderGlyphLargeDp)
+                            .clip(pillShape)
+                            .background(palette.lensRest),
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space2xsDp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    tabs.forEach { tab ->
+                        val selected = selectedKey == tab.key
+                        val pillText by animateColorAsState(
+                            targetValue = if (selected) palette.stone else palette.ink2,
+                            animationSpec = tween(200),
+                            label = "GroupPillText",
+                        )
+                        val dotColor = when (tab.alert) {
+                            SettingLight.Bad -> palette.bad
+                            SettingLight.Warn -> palette.stone
+                            else -> null
+                        }
+                        Row(
+                            modifier = Modifier
+                                .onGloballyPositioned { coords ->
+                                    tabBounds[tab.key] = coords.positionInParent().x to coords.size.width.toFloat()
+                                }
+                                .height(DesignTokens.Layout.folderGlyphLargeDp)
+                                .clip(pillShape)
+                                .clickable { onSelect(tab.key) }
+                                .padding(horizontal = DesignTokens.Layout.space3xlDp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceSmDp),
+                        ) {
+                            Text(
+                                text = tab.label,
+                                color = pillText,
+                                fontSize = DesignTokens.TypeSize.folderBody,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                            if (dotColor != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(DesignTokens.Layout.spaceSmDp)
+                                        .clip(CircleShape)
+                                        .background(dotColor),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 合并相似设置项的多页签主卡（1:1 对齐 Web SettingDeck：舒展外卡 + 唯一旋转箭头 + 柔光玻璃切签 + 淡入切换） */
+@Composable
+private fun SettingDeckCard(
+    title: String,
+    says: String,
+    icon: @Composable () -> Unit,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    light: SettingLight? = null,
+    stateLabel: String? = null,
+    tabs: List<SettingDeckTabSpec>,
+    selectedTabId: String,
+    onSelectTab: (String) -> Unit,
+) {
+    val palette = LocalPalette.current
+    val effectiveId = if (tabs.any { it.id == selectedTabId }) selectedTabId else (tabs.firstOrNull()?.id ?: "")
+
+    SettingAccordionCard(
+        title = title,
+        says = says,
+        icon = icon,
+        expanded = expanded,
+        onToggle = onToggle,
+        light = light,
+        stateLabel = stateLabel,
+    ) {
+        if (tabs.size > 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp))
+                    .background(palette.ink.copy(alpha = 0.06f))
+                    .border(DesignTokens.Glass.borderWidth, palette.lineSoft, RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp))
+                    .horizontalScroll(rememberScrollState())
+                    .padding(DesignTokens.Layout.dockCapsulePaddingDp),
+                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockCapsulePaddingDp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                tabs.forEach { tab ->
+                    val on = tab.id == effectiveId
+                    val bg by animateColorAsState(
+                        targetValue = if (on) palette.ink.copy(alpha = 0.14f) else Color.Transparent,
+                        animationSpec = tween(220),
+                        label = "DeckTabBg",
+                    )
+                    val fg by animateColorAsState(
+                        targetValue = if (on) palette.inkBright else palette.ink2,
+                        animationSpec = tween(220),
+                        label = "DeckTabFg",
+                    )
+                    val dotColor = when (tab.light) {
+                        SettingLight.Ok -> palette.ok
+                        SettingLight.Warn -> palette.stone
+                        SettingLight.Bad -> palette.bad
+                        else -> null
+                    }
+                    Row(
+                        modifier = Modifier
+                            .heightIn(min = DesignTokens.Layout.chipHeightDp)
+                            .clip(RoundedCornerShape(DesignTokens.Layout.dockBottomMarginDp))
+                            .background(bg)
+                            .then(
+                                if (on) {
+                                    Modifier.border(
+                                        DesignTokens.Glass.borderWidth,
+                                        palette.ink.copy(alpha = 0.14f),
+                                        RoundedCornerShape(DesignTokens.Layout.dockBottomMarginDp),
+                                    )
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .clickable { onSelectTab(tab.id) }
+                            .padding(horizontal = DesignTokens.Layout.dockBottomMarginDp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.sheetHandleHeightDp),
+                    ) {
+                        Text(
+                            text = tab.label,
+                            color = fg,
+                            fontSize = DesignTokens.TypeSize.caption,
+                            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                        )
+                        if (dotColor != null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(DesignTokens.Layout.sheetHandleHeightDp)
+                                    .clip(CircleShape)
+                                    .background(dotColor),
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
+        }
+        Crossfade(
+            targetState = effectiveId,
+            animationSpec = tween(200),
+            label = "SettingDeckPane",
+        ) { targetId ->
+            val currentTab = tabs.firstOrNull { it.id == targetId }
+            CompositionLocalProvider(LocalSettingEmbedded provides true) {
+                currentTab?.content?.invoke()
+            }
+        }
+    }
+}
+
+/** 悬浮液态玻璃回到顶部圆钮（1:1 对齐 Web BackToTop） */
+@Composable
+private fun FloatingBackToTopButton(
+    visible: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val palette = LocalPalette.current
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(180)) + expandVertically(expandFrom = Alignment.Bottom),
+        exit = fadeOut(tween(150)) + shrinkVertically(shrinkTowards = Alignment.Bottom),
+        modifier = modifier,
+    ) {
+        LiquidGlassSurface(
+            shape = CircleShape,
+            elevation = DesignTokens.Layout.dockCapsulePaddingDp,
+            blurRadius = DesignTokens.Layout.dockBottomMarginDp,
+            modifier = Modifier
+                .size(DesignTokens.Layout.nowBarCoverSizeDp)
+                .clip(CircleShape)
+                .clickable(onClick = onClick),
+        ) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center,
+            ) {
+                SvgPathIcon(
+                    pathData = "M12 19V5M6.5 10.5 12 5l5.5 5.5",
+                    tint = palette.inkBright,
+                    size = DesignTokens.Layout.controlSecondaryIconDp,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun SettingAccordionCard(
     title: String,
@@ -10181,6 +10788,7 @@ private fun SettingAccordionCard(
     content: @Composable () -> Unit,
 ) {
     val palette = LocalPalette.current
+    val embedded = LocalSettingEmbedded.current
     val chevronAngle by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         label = "SettingChevron",
@@ -10191,6 +10799,79 @@ private fun SettingAccordionCard(
         SettingLight.Bad -> palette.bad
         SettingLight.Off -> palette.ink3
         null -> Color.Transparent
+    }
+
+    if (embedded) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f, fill = false),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(DesignTokens.Layout.controlSecondaryIconDp)
+                                .clip(RoundedCornerShape(DesignTokens.Layout.trackCoverRadiusDp))
+                                .background(palette.ink.copy(alpha = 0.08f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            icon()
+                        }
+                        Text(
+                            text = title,
+                            color = palette.inkBright,
+                            fontSize = DesignTokens.TypeSize.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (light != null || !stateLabel.isNullOrBlank()) {
+                        Spacer(Modifier.width(DesignTokens.Layout.trackCoverRadiusDp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (light != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(DesignTokens.Layout.sheetHandleHeightDp)
+                                        .clip(CircleShape)
+                                        .background(lightColor),
+                                )
+                                if (!stateLabel.isNullOrBlank()) Spacer(Modifier.width(DesignTokens.Layout.sheetHandleHeightDp))
+                            }
+                            if (!stateLabel.isNullOrBlank()) {
+                                Text(
+                                    text = stateLabel,
+                                    color = if (light == SettingLight.Bad) palette.bad else palette.ink2,
+                                    fontSize = DesignTokens.TypeSize.caption,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+                if (says.isNotBlank()) {
+                    Spacer(Modifier.height(DesignTokens.Layout.sheetHandleHeightDp))
+                    Text(
+                        text = says,
+                        color = palette.ink2,
+                        fontSize = DesignTokens.TypeSize.caption,
+                        lineHeight = DesignTokens.TypeSize.bodyMediumLineHeight,
+                    )
+                }
+            }
+            Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
+            SettingThinDivider()
+            Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
+            content()
+        }
+        return
     }
 
     LiquidGlassSurface(
@@ -10321,6 +11002,7 @@ internal fun SettingSwitchedCard(
     content: @Composable () -> Unit,
 ) {
     val palette = LocalPalette.current
+    val embedded = LocalSettingEmbedded.current
     val lightColor = when (light) {
         SettingLight.Ok -> palette.ok
         SettingLight.Warn -> palette.stone
@@ -10333,6 +11015,79 @@ internal fun SettingSwitchedCard(
         targetValue = if (expanded) 180f else 0f,
         label = "SwitchedSettingChevron",
     )
+
+    if (embedded) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(DesignTokens.Layout.controlSecondaryIconDp)
+                                .clip(RoundedCornerShape(DesignTokens.Layout.trackCoverRadiusDp))
+                                .background(palette.ink.copy(alpha = 0.08f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            icon()
+                        }
+                        Text(
+                            text = title,
+                            color = palette.inkBright,
+                            fontSize = DesignTokens.TypeSize.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (light != null || !stateLabel.isNullOrBlank()) {
+                            if (light != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(DesignTokens.Layout.sheetHandleHeightDp)
+                                        .clip(CircleShape)
+                                        .background(lightColor),
+                                )
+                            }
+                            if (!stateLabel.isNullOrBlank()) {
+                                Text(
+                                    text = stateLabel,
+                                    color = if (light == SettingLight.Bad) palette.bad else palette.ink2,
+                                    fontSize = DesignTokens.TypeSize.caption,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    if (says.isNotBlank()) {
+                        Spacer(Modifier.height(DesignTokens.Layout.sheetHandleHeightDp))
+                        Text(
+                            text = says,
+                            color = palette.ink2,
+                            fontSize = DesignTokens.TypeSize.caption,
+                            lineHeight = DesignTokens.TypeSize.bodyMediumLineHeight,
+                        )
+                    }
+                }
+                if (showSwitch) {
+                    Spacer(Modifier.width(DesignTokens.Layout.playerCoverRadiusDp))
+                    TfSwitch(checked = checked, onCheckedChange = onCheckedChange)
+                }
+            }
+            if (canExpand) {
+                Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
+                SettingThinDivider()
+                Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
+                content()
+            }
+        }
+        return
+    }
     LiquidGlassSurface(
         shape = RoundedCornerShape(DesignTokens.Layout.nowBarRadiusDp),
         elevation = 0.dp,
@@ -10406,6 +11161,15 @@ internal fun SettingSwitchedCard(
                     TfSwitch(
                         checked = checked,
                         onCheckedChange = onCheckedChange,
+                    )
+                }
+                if (canExpand) {
+                    Spacer(Modifier.width(DesignTokens.Layout.trackCoverRadiusDp))
+                    TfVectorIcon(
+                        icon = TfIcon.ChevronDown,
+                        tint = palette.ink3,
+                        size = 13.dp,
+                        modifier = Modifier.rotate(chevronAngle),
                     )
                 }
             }
@@ -10596,9 +11360,17 @@ private fun FolderSettingCard(
     onSelectInterval: (String) -> Unit,
     onScan: () -> Unit,
     onToggleInfo: () -> Unit,
+    folders: @Composable () -> Unit,
     folderWhy: String = "",
     forgetMessage: String? = null,
-    onForgetEmpty: (() -> Unit)? = null,
+    forgetMessageIsError: Boolean = false,
+    canForgetEmpty: Boolean = false,
+    ownTracks: Int = 0,
+    confirmingForget: Boolean = false,
+    forgetBusy: Boolean = false,
+    onAskForgetEmpty: () -> Unit = {},
+    onCancelForgetEmpty: () -> Unit = {},
+    onConfirmForgetEmpty: () -> Unit = {},
     loading: Boolean = false,
     trackCountReady: Boolean = true,
 ) {
@@ -10630,7 +11402,23 @@ private fun FolderSettingCard(
         expanded = expanded,
         onToggleExpand = onToggleExpand,
         showSwitch = !loading,
+        canExpand = serving || !loading,
     ) {
+        folders()
+        if (folderWhy.isNotBlank()) {
+            Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+            Text(folderWhyText(folderWhy), color = palette.bad, fontSize = DesignTokens.TypeSize.micro)
+        }
+        if (!forgetMessage.isNullOrBlank()) {
+            Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
+            Text(
+                text = forgetMessage,
+                color = if (forgetMessageIsError) palette.bad else palette.teal,
+                fontSize = DesignTokens.TypeSize.micro,
+            )
+        }
+        if (!serving) return@SettingSwitchedCard
+        Spacer(Modifier.height(DesignTokens.Layout.spaceXlDp))
         SettingChoiceRow(
             title = "自动扫描",
             subtitle = "$artistCount 位歌手",
@@ -10640,18 +11428,27 @@ private fun FolderSettingCard(
         )
         Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
         Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
-            SubActionPill(if (scanning) "正在扫描…" else "立即扫描", onClick = onScan)
-            if (onForgetEmpty != null) {
-                SubActionPill("清掉空记录", onClick = onForgetEmpty)
+            SubActionPill(
+                label = if (scanning) "正在扫描…" else "立即扫描",
+                enabled = !scanning && !forgetBusy,
+                onClick = onScan,
+            )
+            if (canForgetEmpty) {
+                SubActionPill(
+                    label = if (forgetBusy) "正在清掉…" else "清掉空记录",
+                    enabled = !scanning && !forgetBusy,
+                    onClick = onAskForgetEmpty,
+                )
             }
         }
-        if (folderWhy.isNotBlank()) {
+        if (canForgetEmpty && confirmingForget) {
             Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-            Text(folderWhy, color = palette.bad, fontSize = DesignTokens.TypeSize.micro)
-        }
-        if (!forgetMessage.isNullOrBlank()) {
-            Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
-            Text(forgetMessage, color = palette.teal, fontSize = DesignTokens.TypeSize.micro)
+            SettingConfirmBox(
+                text = "把曲库里来自文件夹的 $ownTracks 首歌清掉？文件夹恢复后重新扫描会再读进来。",
+                confirmLabel = "确认清掉",
+                onConfirm = onConfirmForgetEmpty,
+                onCancel = onCancelForgetEmpty,
+            )
         }
         SettingThinDivider()
         Text(
@@ -10662,7 +11459,6 @@ private fun FolderSettingCard(
         )
         if (infoExpanded) {
             Spacer(Modifier.height(6.dp))
-            SettingKeyValueRow("容器里的路径", "/music")
             SettingKeyValueRow("读取内容", "曲目标签、内嵌封面、同目录的封面图片和 .lrc 歌词")
             SettingKeyValueRow("支持格式", "MP3、FLAC、M4A、AAC、OGG、WAV")
             SettingKeyValueRow("专辑分组", "按专辑名分。同名专辑看专辑艺术家，没写就看是否在同一文件夹。")
@@ -10716,6 +11512,52 @@ private fun SettingActionCard(
     footer: (@Composable () -> Unit)? = null,
 ) {
     val palette = LocalPalette.current
+    if (LocalSettingEmbedded.current) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(DesignTokens.Layout.controlSecondaryIconDp)
+                        .clip(RoundedCornerShape(DesignTokens.Layout.trackCoverRadiusDp))
+                        .background(palette.ink.copy(alpha = 0.08f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    icon()
+                }
+                Text(
+                    text = title,
+                    color = palette.inkBright,
+                    fontSize = DesignTokens.TypeSize.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (says.isNotBlank()) {
+                Spacer(Modifier.height(DesignTokens.Layout.sheetHandleHeightDp))
+                Text(
+                    text = says,
+                    color = palette.ink2,
+                    fontSize = DesignTokens.TypeSize.caption,
+                    lineHeight = DesignTokens.TypeSize.bodyMediumLineHeight,
+                )
+            }
+            Spacer(Modifier.height(DesignTokens.Layout.playerCoverRadiusDp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
+                content = actions,
+            )
+            if (footer != null) {
+                Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
+                footer()
+            }
+        }
+        return
+    }
     LiquidGlassSurface(
         shape = RoundedCornerShape(DesignTokens.Layout.nowBarRadiusDp),
         elevation = 0.dp,
@@ -10782,10 +11624,53 @@ internal fun SettingPickButton(
     selected: String,
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    SettingPickCore(
+        options = options,
+        selectedLabel = selected,
+        isItemSelected = { _, opt -> opt == selected },
+        onSelectItem = { _, opt -> onSelect(opt) },
+        modifier = modifier,
+        enabled = enabled,
+    )
+}
+
+/** 按序号选择的液态玻璃下拉按钮（同名项互不干扰，不影响共用 SettingPickButton）。 */
+@Composable
+internal fun SettingPickIndexButton(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelectIndex: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val label = options.getOrNull(selectedIndex) ?: options.firstOrNull().orEmpty()
+    SettingPickCore(
+        options = options,
+        selectedLabel = label,
+        isItemSelected = { idx, _ -> idx == selectedIndex },
+        onSelectItem = { idx, _ -> onSelectIndex(idx) },
+        modifier = modifier,
+        enabled = enabled,
+    )
+}
+
+@Composable
+private fun SettingPickCore(
+    options: List<String>,
+    selectedLabel: String,
+    isItemSelected: (Int, String) -> Boolean,
+    onSelectItem: (Int, String) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val palette = LocalPalette.current
     val density = LocalDensity.current
     var expanded by remember { mutableStateOf(false) }
+    LaunchedEffect(enabled) {
+        if (!enabled && expanded) expanded = false
+    }
     var anchorWidthPx by remember { mutableIntStateOf(0) }
     var anchorHeightPx by remember { mutableIntStateOf(0) }
     val chevronAngle by animateFloatAsState(
@@ -10816,14 +11701,14 @@ internal fun SettingPickButton(
                     color = borderColor,
                     shape = RoundedCornerShape(DesignTokens.Layout.dockBottomMarginDp),
                 )
-                .clickable { expanded = !expanded }
+                .clickable(enabled = enabled) { expanded = !expanded }
                 .padding(horizontal = DesignTokens.Layout.gutterDp, vertical = DesignTokens.Layout.playerCoverRadiusDp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = selected,
-                color = palette.inkBright,
+                text = selectedLabel,
+                color = if (enabled) palette.inkBright else palette.ink3,
                 fontSize = DesignTokens.TypeSize.body,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
@@ -10833,7 +11718,7 @@ internal fun SettingPickButton(
             Spacer(Modifier.width(DesignTokens.Layout.trackCoverRadiusDp))
             TfVectorIcon(
                 icon = TfIcon.ChevronDown,
-                tint = if (expanded) palette.stone else palette.ink2,
+                tint = if (!enabled) palette.ink3 else if (expanded) palette.stone else palette.ink2,
                 size = DesignTokens.Layout.dockBottomMarginDp,
                 modifier = Modifier.rotate(chevronAngle),
             )
@@ -10886,8 +11771,8 @@ internal fun SettingPickButton(
                             .padding(DesignTokens.Layout.sheetHandleHeightDp),
                         verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockCapsulePaddingDp / 2),
                     ) {
-                        options.forEach { opt ->
-                            val on = opt == selected
+                        options.forEachIndexed { idx, opt ->
+                            val on = isItemSelected(idx, opt)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -10895,7 +11780,7 @@ internal fun SettingPickButton(
                                     .clip(RoundedCornerShape(DesignTokens.Layout.dockBottomMarginDp))
                                     .background(if (on) palette.stone.copy(alpha = 0.14f) else Color.Transparent)
                                     .clickable {
-                                        onSelect(opt)
+                                        onSelectItem(idx, opt)
                                         expanded = false
                                     }
                                     .padding(horizontal = DesignTokens.Layout.dockBottomMarginDp),
@@ -11231,7 +12116,12 @@ private fun SubMiniOrderButton(label: String, enabled: Boolean, onClick: () -> U
 }
 
 @Composable
-internal fun SubPasswordField(label: String, value: String, onValueChange: (String) -> Unit) {
+internal fun SubPasswordField(
+    label: String,
+    value: String,
+    enabled: Boolean = true,
+    onValueChange: (String) -> Unit,
+) {
     val palette = LocalPalette.current
     Column {
         Text(label, color = palette.ink2, fontSize = DesignTokens.TypeSize.micro)
@@ -11247,9 +12137,10 @@ internal fun SubPasswordField(label: String, value: String, onValueChange: (Stri
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
+                enabled = enabled,
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
-                textStyle = TextStyle(color = palette.inkBright, fontSize = DesignTokens.TypeSize.caption),
+                textStyle = TextStyle(color = if (enabled) palette.inkBright else palette.ink3, fontSize = DesignTokens.TypeSize.caption),
                 cursorBrush = SolidColor(palette.stone),
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -11526,4 +12417,39 @@ internal fun SubActionPill(
             maxLines = 1,
         )
     }
+}
+
+private val relayHostRules = listOf(
+    "5ddd.com" to "飞牛中继",
+    "fnos.net" to "飞牛中继",
+    "fnnas.com" to "飞牛中继",
+    "quickconnect.to" to "NAS 中继",
+    "quickconnect.cn" to "NAS 中继",
+    "ug.link" to "NAS 中继",
+)
+
+internal fun relayAddressLabel(raw: String): String? {
+    val s = raw.trim()
+    if (s.isEmpty()) return null
+    val withProto = if (s.contains("://")) s else "http://$s"
+    val host = runCatching { java.net.URI(withProto).host }.getOrNull()?.lowercase()?.trimEnd('.') ?: return null
+    for ((suffix, label) in relayHostRules) {
+        if (host == suffix || host.endsWith(".$suffix")) return label
+    }
+    return null
+}
+
+internal fun resolveJsonUrlParts(obj: JSONObject, rawKey: String, partsKey: String): String {
+    val parts = obj.optJSONObject(partsKey)
+    if (parts != null) {
+        val scheme = parts.optString("scheme").trim()
+        val host = parts.optString("host").trim()
+        if (scheme.isNotEmpty() && host.isNotEmpty()) {
+            val port = parts.optString("port").trim()
+            val path = parts.optString("path").trim().trimEnd('/')
+            val formattedHost = if (host.contains(':') && !host.startsWith('[')) "[$host]" else host
+            return "$scheme://$formattedHost${if (port.isNotEmpty()) ":$port" else ""}$path"
+        }
+    }
+    return obj.optString(rawKey).trim().trimEnd('/')
 }

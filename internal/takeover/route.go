@@ -22,10 +22,13 @@ func ResolveSpeakerRoute(dev store.Device, streams *stream.Server) (route, prima
 	case store.RouteAway:
 		return store.RouteAway, streams.AwayBase(), "", ""
 	}
-	// 默认自动：优先用记住的线路，没记住时从在家地址开始，另一条作为约 3 秒未取流时的切换备选。
+	// 默认自动：优先用记住的线路，没记住时从默认取歌地址开始，另一条作为约 3 秒未取流时的切换备选。
 	primary := dev.RouteLearned
 	if primary != store.RouteHome && primary != store.RouteAway {
 		primary = store.RouteHome
+		if streams.Base() == streams.AwayBase() {
+			primary = store.RouteAway
+		}
 	}
 	alt := store.RouteAway
 	if primary == store.RouteAway {
@@ -95,6 +98,11 @@ func playingTrack(main Track, alt *Track, lastURL, route string) (Track, string)
 		main.Resume = alt.Resume
 	}
 	return main, alt.Route
+}
+
+// RecordSpeakerRouteOutcome 按 7.1 节规则更新音箱记住的取流线路，供 AI 播报等共用。
+func RecordSpeakerRouteOutcome(ctx context.Context, st *store.Store, deviceID, usedRoute string, switched bool) {
+	recordSpeakerRouteOutcome(ctx, st, deviceID, usedRoute, switched)
 }
 
 // recordSpeakerRouteOutcome 按 7.1 节规则更新音箱记住的线路：

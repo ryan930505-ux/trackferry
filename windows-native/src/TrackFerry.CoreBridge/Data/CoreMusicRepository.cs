@@ -448,6 +448,25 @@ public sealed partial class CoreMusicRepository : IMusicRepository, IDisposable
         }
     }
 
+    // 搜索和歌单详情要区分“没读到”和“读到了空列表”，并保留服务端给用户的原因。
+    private async Task<JsonDocument> GetRequiredObjectAsync(string path, CancellationToken ct)
+    {
+        var (ok, body) = await SendClientV1Async(HttpMethod.Get, path, null, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        if (string.IsNullOrWhiteSpace(body)) throw new InvalidOperationException("服务器没有回应");
+        try
+        {
+            var doc = JsonDocument.Parse(body);
+            if (ok && doc.RootElement.ValueKind == JsonValueKind.Object) return doc;
+            using (doc)
+            {
+                var reason = doc.RootElement.ValueKind == JsonValueKind.Object ? GetStr(doc.RootElement, "message") : null;
+                throw new InvalidOperationException(string.IsNullOrWhiteSpace(reason) ? "服务器未返回有效数据" : reason);
+            }
+        }
+        catch (JsonException) { throw new InvalidOperationException("服务器返回的数据格式不正确"); }
+    }
+
     private async Task<(bool Ok, string Body)> SendClientV1Async(HttpMethod method, string path, object? body, CancellationToken ct, bool waitForConfirmation = false)
     {
         var baseUrl = ActiveBaseUrl;
@@ -635,7 +654,17 @@ public sealed partial class CoreMusicRepository : IMusicRepository, IDisposable
                 {
                     var root = doc.RootElement;
                     var pageVersion = GetLong(root, "version", nextVersion);
-                    if (pageVersion > nextVersion) nextVersion = pageVersion;
+                    var full = GetBool(root, "full_sync");
+                    if (page == 0 && full && !isFullSync)
+                    {
+                        // The server invalidated the old scope or pruned the change log.
+                        stagingMap.Clear();
+                        stagingOrder.Clear();
+                        isFullSync = true;
+                    }
+                    if (page > 0 && (full != isFullSync || (full && pageVersion != nextVersion))) return false;
+                    if (!isFullSync && pageVersion < startSince) return false;
+                    nextVersion = pageVersion;
 
                     if (root.TryGetProperty("tracks", out var tArr) && tArr.ValueKind == JsonValueKind.Array)
                     {
@@ -681,16 +710,25 @@ public sealed partial class CoreMusicRepository : IMusicRepository, IDisposable
 
                     var hasMore = GetBool(root, "has_more");
                     var nextCursor = GetLong(root, "next_cursor");
-                    if (!hasMore || nextCursor <= cursor)
+                    if (!hasMore)
                     {
                         completed = true;
                         break;
                     }
-                    cursor = nextCursor;
+                    if (isFullSync)
+                    {
+                        if (nextCursor <= cursor) return false;
+                        cursor = nextCursor;
+                    }
+                    else
+                    {
+                        if (pageVersion <= startSince) return false;
+                        startSince = pageVersion;
+                    }
                 }
             }
 
-            if (!completed) return false;
+            if (!completed || serverKey != CurrentServerKey()) return false;
 
             var mergedTracks = new List<TrackItem>(stagingMap.Count);
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -921,6 +959,15 @@ public sealed partial class CoreMusicRepository : IMusicRepository, IDisposable
         return null;
     }
 
+    internal async Task<bool> CanAcquireForPlaylistAsync(CancellationToken ct = default)
+    {
+        if (!HomeControlAllowed) return false;
+        using var doc = await GetClientV1Async("/api/acquire", ct).ConfigureAwait(false);
+        return HomeControlAllowed && doc?.RootElement is { ValueKind: JsonValueKind.Object } root &&
+            root.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.Object && GetBool(status, "ready") &&
+            root.TryGetProperty("settings", out var settings) && settings.ValueKind == JsonValueKind.Object && GetBool(settings, "auto_playlist");
+    }
+
     public async Task<IReadOnlyList<(string Id, string Name)>> GetPlaylistDestinationsAsync(CancellationToken ct = default)
     {
         using var doc = await GetClientV1Async("/api/client/v1/playlists?source=local", ct).ConfigureAwait(false);
@@ -947,19 +994,18 @@ public sealed partial class CoreMusicRepository : IMusicRepository, IDisposable
         return (await GetPlaylistDetailAsync(playlistId, ct).ConfigureAwait(false)).Tracks;
     }
 
-    public async Task<(IReadOnlyList<TrackItem> Tracks, int Index, TimeSpan Position, bool Ordered)> GetPlaylistDetailAsync(string playlistId, CancellationToken ct = default)
+    public async Task<(IReadOnlyList<TrackItem> Tracks, int Index, TimeSpan Position, bool Ordered, ListAboutModel? About)> GetPlaylistDetailAsync(string playlistId, CancellationToken ct = default)
     {
-        if (IsSandboxMode) return (await _fallback.GetPlaylistTracksAsync(playlistId, ct).ConfigureAwait(false), -1, TimeSpan.Zero, false);
-        using var doc = await GetClientV1Async($"/api/client/v1/playlists/{Uri.EscapeDataString(playlistId)}", ct).ConfigureAwait(false);
-        if (doc is null) throw new InvalidOperationException("歌单读取失败，请重新加载");
+        if (IsSandboxMode) return (await _fallback.GetPlaylistTracksAsync(playlistId, ct).ConfigureAwait(false), -1, TimeSpan.Zero, false, null);
+        using var doc = await GetRequiredObjectAsync($"/api/client/v1/playlists/{Uri.EscapeDataString(playlistId)}", ct).ConfigureAwait(false);
         var tracks = ParseCollection(doc.RootElement);
         var (index, position) = ParseResume(doc.RootElement, tracks);
-        return (tracks, index, position, ListeningRule(doc.RootElement, "ordered"));
+        return (tracks, index, position, ListeningRule(doc.RootElement, "ordered"), ListAboutModel.From(doc.RootElement));
     }
 
-    public async Task<(IReadOnlyList<TrackItem> Tracks, int Index, TimeSpan Position, bool Remember, bool Ordered)> GetAlbumDetailAsync(string albumId, CancellationToken ct = default)
+    public async Task<(IReadOnlyList<TrackItem> Tracks, int Index, TimeSpan Position, bool Remember, bool Ordered, ListAboutModel? About)> GetAlbumDetailAsync(string albumId, CancellationToken ct = default)
     {
-        if (IsSandboxMode) return (await GetAlbumTracksAsync(albumId, ct).ConfigureAwait(false), -1, TimeSpan.Zero, false, false);
+        if (IsSandboxMode) return (await GetAlbumTracksAsync(albumId, ct).ConfigureAwait(false), -1, TimeSpan.Zero, false, false, null);
         try
         {
             using var doc = await GetClientV1Async($"/api/client/v1/playlists/{Uri.EscapeDataString($"libalbum:{albumId}")}", ct).ConfigureAwait(false);
@@ -968,7 +1014,7 @@ public sealed partial class CoreMusicRepository : IMusicRepository, IDisposable
                 var tracks = ParseCollection(doc.RootElement);
                 var remember = ListeningRule(doc.RootElement, "remember");
                 var (index, position) = remember ? ParseResume(doc.RootElement, tracks) : (-1, TimeSpan.Zero);
-                return (tracks, index, position, remember, ListeningRule(doc.RootElement, "ordered"));
+                return (tracks, index, position, remember, ListeningRule(doc.RootElement, "ordered"), ListAboutModel.From(doc.RootElement));
             }
         }
         catch (OperationCanceledException) { throw; }
@@ -976,7 +1022,7 @@ public sealed partial class CoreMusicRepository : IMusicRepository, IDisposable
         {
             // 服务端离线或专辑暂未同步时退回本地曲库缓存。
         }
-        return (await GetAlbumTracksAsync(albumId, ct).ConfigureAwait(false), -1, TimeSpan.Zero, false, false);
+        return (await GetAlbumTracksAsync(albumId, ct).ConfigureAwait(false), -1, TimeSpan.Zero, false, false, null);
     }
 
     /// <summary>列表自己的播放设置：ordered 按顺序放一次，remember 记住进度。</summary>
@@ -1108,6 +1154,7 @@ public sealed partial class CoreMusicRepository : IMusicRepository, IDisposable
 
     public async Task<string?> SetFavoriteAsync(TrackItem track, bool favorite, CancellationToken ct = default)
     {
+        if (!track.CanPlay) return "这首歌暂不可播";
         if (IsSandboxMode) return await ((IMusicRepository)_fallback).SetFavoriteAsync(track, favorite, ct).ConfigureAwait(false);
 
         return await WriteFavoriteAsync(track.Id, track.Title, track.ArtistName, favorite, ct).ConfigureAwait(false);
@@ -1207,9 +1254,11 @@ public sealed partial class CoreMusicRepository : IMusicRepository, IDisposable
     public async Task<OnlineShelfResult> SearchOnlineShelvesAsync(string kind, string query, int page = 1, CancellationToken ct = default)
     {
         if (IsSandboxMode || string.IsNullOrWhiteSpace(query)) return OnlineShelfResult.Empty;
-        using var doc = await GetClientV1Async(
+        using var doc = await GetRequiredObjectAsync(
             $"/api/library/online/{(kind == "artist" ? "artists" : "albums")}?q={Uri.EscapeDataString(query.Trim())}&page={Math.Max(1, page)}", ct).ConfigureAwait(false);
-        return doc is null ? OnlineShelfResult.Empty : ParseShelfPage(doc.RootElement, page, kind);
+        if (!doc.RootElement.TryGetProperty("items", out var items) || items.ValueKind is not (JsonValueKind.Array or JsonValueKind.Null))
+            throw new InvalidOperationException("服务器未返回搜索结果");
+        return ParseShelfPage(doc.RootElement, page, kind);
     }
 
     /// <summary>在线歌手的专辑，一页页往后取。</summary>
@@ -1323,11 +1372,12 @@ public sealed partial class CoreMusicRepository : IMusicRepository, IDisposable
                     var rawSrc = GetStr(e, "source") ?? "online";
                     var rawOrigin = GetStr(e, "origin") ?? "";
                     var src = state == "missing" ? "没找到"
+                        : GetBool(e, "by_name") ? "按歌名找"
                         : ClientPolicy.SourceName(rawSrc, rawOrigin, SourceNames.LabelOf(rawSrc));
                     track = new TrackItem(key, title, artist, artist, album, album,
                         TimeSpan.FromMilliseconds(GetLong(e, "duration_ms")), "", 0, 0, 0,
                         NormalizeCover(GetStr(e, "cover")), 0x1A4E5E, 0xF4C95D, false, false, false, src, title, i,
-                        SourceKey: state == "missing" ? "" : rawSrc, Origin: rawOrigin);
+                        SourceKey: state == "missing" ? "" : rawSrc, Origin: rawOrigin, Dead: why ?? "");
                 }
                 entries.Add(new FixedListEntry(GetStr(e, "ref") ?? $"entry-{i}", track, state, string.IsNullOrWhiteSpace(why) ? null : why));
             }
@@ -1346,7 +1396,8 @@ public sealed partial class CoreMusicRepository : IMusicRepository, IDisposable
             SumOf("online", x => x.State == "online"),
             sum.ValueKind == JsonValueKind.Object ? GetInt(sum, "by_name") : 0,
             SumOf("missing", x => x.State == "missing"),
-            entries);
+            entries,
+            ListAboutModel.From(root));
     }
 
     /// <summary>只读列表里曲库没有的歌，CSV 文本；取不到给 null。</summary>
@@ -1393,18 +1444,43 @@ public sealed partial class CoreMusicRepository : IMusicRepository, IDisposable
 
     public async Task<SearchResultBundle> SearchServerAsync(string query, CancellationToken ct = default)
     {
-        using var doc = await GetClientV1Async(
-            $"/api/client/v1/search?q={Uri.EscapeDataString(query)}&scope=all", ct).ConfigureAwait(false);
-        if (doc is null)
+        // 聚合搜索不带各平台的失败原因，也不标记近期播放失败的歌。在线部分与网页使用同一接口。
+        var q = Uri.EscapeDataString(query);
+        var library = GetRequiredObjectAsync($"/api/client/v1/search?q={q}&scope=library", ct);
+        var online = GetRequiredObjectAsync($"/api/library/online?q={q}", ct);
+        var result = new SearchResultBundle(query, [], [], [], [], []);
+        try
         {
-            return new SearchResultBundle(query, [], [], [], [], []);
+            using var doc = await library.ConfigureAwait(false);
+            var r = doc.RootElement;
+            result = result with
+            {
+                LocalTracks = r.TryGetProperty("tracks", out var tracks) && tracks.ValueKind == JsonValueKind.Array ? ParseClientTracks(tracks) : [],
+                Albums = r.TryGetProperty("albums", out var albums) && albums.ValueKind == JsonValueKind.Array ? ParseClientAlbums(albums) : [],
+                Artists = r.TryGetProperty("artists", out var artists) && artists.ValueKind == JsonValueKind.Array ? ParseClientArtists(artists) : []
+            };
         }
-        var r = doc.RootElement;
-        var localTracks = r.TryGetProperty("tracks", out var tArr) && tArr.ValueKind == JsonValueKind.Array ? ParseClientTracks(tArr) : new List<TrackItem>();
-        var onlineTracks = r.TryGetProperty("online", out var oArr) && oArr.ValueKind == JsonValueKind.Array ? ParseOnlineSongs(oArr) : new List<TrackItem>();
-        var albums = r.TryGetProperty("albums", out var albArr) && albArr.ValueKind == JsonValueKind.Array ? ParseClientAlbums(albArr) : new List<AlbumItem>();
-        var artists = r.TryGetProperty("artists", out var artArr) && artArr.ValueKind == JsonValueKind.Array ? ParseClientArtists(artArr) : new List<ArtistItem>();
-        return new SearchResultBundle(query, localTracks, onlineTracks, albums, artists, Array.Empty<PlaylistItem>());
+        catch (InvalidOperationException error) { result = result with { LibraryError = error.Message }; }
+
+        try
+        {
+            using var doc = await online.ConfigureAwait(false);
+            var r = doc.RootElement;
+            if (!r.TryGetProperty("songs", out var songs) || songs.ValueKind != JsonValueKind.Array)
+                throw new InvalidOperationException("服务器未返回在线歌曲");
+            string? reason = null;
+            if (r.TryGetProperty("sources", out var sources) && sources.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var source in sources.EnumerateArray())
+                {
+                    if (GetStr(source, "state") is not ("error" or "open" or "timeout")) continue;
+                    reason = GetStr(source, "detail") is { Length: > 0 } detail ? detail : "部分在线平台没有回应";
+                    break;
+                }
+            }
+            return result with { OnlineTracks = ParseOnlineSongs(songs), OnlineError = reason };
+        }
+        catch (InvalidOperationException error) { return result with { OnlineError = error.Message }; }
     }
 
     // ==================== 歌词与偏移（±60s） ====================
@@ -1437,7 +1513,10 @@ public sealed partial class CoreMusicRepository : IMusicRepository, IDisposable
             return;
         }
         var clamped = Math.Clamp(offsetMs, -60000, 60000);
-        await SendClientV1Async(HttpMethod.Put, $"/api/client/v1/tracks/{Uri.EscapeDataString(trackId)}/lyrics/offset", new { offset_ms = clamped }, ct).ConfigureAwait(false);
+        if (!long.TryParse(trackId, out var id) || id <= 0) return;
+        var (ok, _) = await SendClientV1Async(HttpMethod.Put, $"/api/client/v1/tracks/{id}/lyrics/offset", new { offset_ms = clamped }, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        if (!ok) throw new InvalidOperationException("歌词偏移保存失败");
     }
 
     // ==================== P4: 热评（?title=&artist=&tab=hot|new&offset=，读 items[]） ====================
@@ -1482,9 +1561,13 @@ public sealed partial class CoreMusicRepository : IMusicRepository, IDisposable
         }
 
         using var doc = await GetClientV1Async(qs.ToString(), ct).ConfigureAwait(false);
-        if (doc is null) return new CommentPage(trackId, offset / 20 + 1, 20, 0, false, Array.Empty<TrackComment>());
+        if (doc is null) return new CommentPage(trackId, offset / 20 + 1, 20, 0, false, Array.Empty<TrackComment>(), Failed: true);
 
         var r = doc.RootElement;
+        if (r.TryGetProperty("on", out var onEl) && onEl.ValueKind == JsonValueKind.False)
+        {
+            return new CommentPage(trackId, offset / 20 + 1, 20, 0, false, Array.Empty<TrackComment>(), null, Enabled: false);
+        }
         var items = new List<TrackComment>();
         if (r.TryGetProperty("items", out var arr) && arr.ValueKind == JsonValueKind.Array)
         {
@@ -2220,7 +2303,8 @@ public sealed partial class CoreMusicRepository : IMusicRepository, IDisposable
                 NormalizeCover(GetStr(el, "cover")),
                 0x1A4E5E, 0xF4C95D,
                 false, false, false, src, title,
-                SourceKey: rawSrc, Origin: rawOrigin));
+                SourceKey: rawSrc, Origin: rawOrigin, Also: GetStr(el, "also") ?? "",
+                Restricted: GetBool(el, "restricted"), Dead: GetStr(el, "dead") ?? ""));
         }
         return list;
     }
@@ -2244,7 +2328,7 @@ public sealed partial class CoreMusicRepository : IMusicRepository, IDisposable
                 var album = GetStr(el, "album") ?? "";
                 var rawSrc = GetStr(el, "source") ?? GetStr(el, "state") ?? "online";
                 var rawOrigin = GetStr(el, "origin") ?? "";
-                var srcLabel = missing ? "暂不可播" : ClientPolicy.SourceName(rawSrc, rawOrigin, SourceNames.LabelOf(rawSrc));
+                var srcLabel = missing ? "暂不可播" : GetBool(el, "by_name") ? "按歌名找" : ClientPolicy.SourceName(rawSrc, rawOrigin, SourceNames.LabelOf(rawSrc));
                 list.Add(new TrackItem(
                     missing ? $"missing:{list.Count}" : key, title, artist, artist, album, album,
                     TimeSpan.FromMilliseconds(GetLong(el, "duration_ms")),

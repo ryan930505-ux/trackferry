@@ -2,6 +2,7 @@ package lists
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -165,7 +167,7 @@ func TestMirror(t *testing.T) {
 				"tracks":[{"id":1,"name":"晴天","dt":269000,"ar":[{"name":"周杰伦"}],"al":{"name":"叶惠美"}},{"id":2,"name":"不在","dt":1000,"ar":[{"name":"某人"}],"al":{"name":""}}],
 				"trackIds":[{"id":2},{"id":1},{"id":3}]}}`)
 		case "/api/v3/song/detail":
-			fmt.Fprint(w, `{"songs":[{"id":3,"name":"夜曲","dt":226000,"ar":[{"name":"周杰伦"}],"al":{"name":"十一月的萧邦"}}]}`)
+			fmt.Fprint(w, `{"code":200,"songs":[{"id":3,"name":"夜曲","dt":226000,"ar":[{"name":"周杰伦"}],"al":{"name":"十一月的萧邦"}}]}`)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -243,6 +245,83 @@ func TestMirror(t *testing.T) {
 	}
 }
 
+// 我喜欢的音乐 is the account's own, whole however long; those of others it follows are playlists
+// like any other.
+func TestMirrorLiked(t *testing.T) {
+	const songs = 3600
+	names := map[string]string{"7001": "本人喜欢的音乐", "7002": "友人喜欢的音乐"}
+	owners := map[string]int{"7001": 1, "7002": 2}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.ParseForm()
+		song := func(id int64) map[string]any { return map[string]any{"id": id, "name": fmt.Sprint("歌", id)} }
+		switch r.URL.Path {
+		case "/api/nuser/account/get":
+			fmt.Fprint(w, `{"code":200,"profile":{"userId":1}}`)
+		case "/api/user/playlist":
+			fmt.Fprint(w, `{"code":200,"playlist":[
+				{"id":7002,"name":"友人喜欢的音乐","trackCount":1,"specialType":5,"subscribed":true,"creator":{"userId":2,"nickname":"友人"}},
+				{"id":7001,"name":"本人喜欢的音乐","trackCount":3600,"specialType":5,"creator":{"userId":1,"nickname":"本人"}}]}`)
+		case "/api/v6/playlist/detail":
+			id := r.Form.Get("id")
+			total := map[string]int{"7001": songs, "7002": 1}[id]
+			full, _ := strconv.Atoi(r.Form.Get("n"))
+			var tracks, ids []map[string]any
+			for i := 1; i <= total; i++ {
+				if i <= full {
+					tracks = append(tracks, song(int64(i)))
+				}
+				ids = append(ids, map[string]any{"id": i})
+			}
+			n, _ := strconv.Atoi(id)
+			json.NewEncoder(w).Encode(map[string]any{"code": 200, "playlist": map[string]any{"id": n, "name": names[id], "trackCount": total,
+				"specialType": 5, "creator": map[string]any{"userId": owners[id]}, "tracks": tracks, "trackIds": ids}})
+		case "/api/v3/song/detail":
+			var asked []struct {
+				ID int64 `json:"id"`
+			}
+			json.Unmarshal([]byte(r.Form.Get("c")), &asked)
+			var out []map[string]any
+			for _, a := range asked {
+				out = append(out, song(a.ID))
+			}
+			json.NewEncoder(w).Encode(map[string]any{"code": 200, "songs": out})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	ctx := context.Background()
+	s := service(t, sources{"netease": true})
+	s.Netease = &online.Netease{Client: srv.Client(), Base: srv.URL}
+	s.Netease.File = filepath.Join(t.TempDir(), "netease.json")
+	if err := s.Netease.SignIn(ctx, "MUSIC_U="+strings.Repeat("a", 40)); err != nil {
+		t.Fatal(err)
+	}
+
+	mine, _, err := s.NeteaseMine(ctx)
+	if err != nil || len(mine) != 2 || !mine[0].Liked || mine[0].ID != "7001" || mine[1].Liked || mine[1].Name != "友人喜欢的音乐" {
+		t.Fatalf("mine %+v %v", mine, err)
+	}
+	l, err := s.FollowLiked(ctx)
+	if err != nil || l.Tracks != songs || !l.Liked || l.Name != "我喜欢的音乐" {
+		t.Fatalf("liked %+v %v", l, err)
+	}
+	_, es, err := s.Playlist(ctx, l.ID)
+	if err != nil || len(es) != songs || es[0].Key != "netease:1" || es[songs-1].Key != "netease:3600" {
+		t.Fatalf("%d songs, %v", len(es), err)
+	}
+
+	// A friend's, copied under the wrong name by an earlier version, gets its own back.
+	row, err := s.St.CreateMirror(ctx, "netease", "7002", tagLiked, "我喜欢的音乐", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := s.Sync(ctx, mirrorPrefix+strconv.FormatInt(row.ID, 10))
+	if err != nil || other.Liked || other.Name != "友人喜欢的音乐" {
+		t.Fatalf("friend's %+v %v", other, err)
+	}
+}
+
 func TestImport(t *testing.T) {
 	s := service(t, sources{})
 	ctx := context.Background()
@@ -256,5 +335,49 @@ func TestImport(t *testing.T) {
 	}
 	if _, _, err := s.SaveChart(ctx, "kuwo", "hot", ""); !errors.Is(err, ErrNoCharts) {
 		t.Fatalf("save chart without charts: %v", err)
+	}
+}
+
+// A batch 网易云 answers with trouble (HTTP 200 all the same) leaves the whole copy as it was.
+func TestMirrorKeptWhenPartFails(t *testing.T) {
+	var fail atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		song := func(id int) map[string]any { return map[string]any{"id": id, "name": fmt.Sprint("歌", id)} }
+		switch r.URL.Path {
+		case "/api/v6/playlist/detail":
+			var tracks, ids []map[string]any
+			for i := 1; i <= 501; i++ {
+				ids = append(ids, map[string]any{"id": i})
+				if i <= 500 {
+					tracks = append(tracks, song(i))
+				}
+			}
+			json.NewEncoder(w).Encode(map[string]any{"code": 200, "playlist": map[string]any{"id": 12345, "name": "test", "trackCount": 501, "tracks": tracks, "trackIds": ids}})
+		case "/api/v3/song/detail":
+			if fail.Load() {
+				json.NewEncoder(w).Encode(map[string]any{"code": 500, "message": "service unavailable"})
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{"code": 200, "songs": []map[string]any{song(501)}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	s := service(t, sources{"netease": true})
+	s.Netease = &online.Netease{Client: srv.Client(), Base: srv.URL}
+	ctx := t.Context()
+	l, err := s.Follow(ctx, "https://music.163.com/#/playlist?id=12345")
+	if err != nil || l.Tracks != 501 {
+		t.Fatalf("setup %d %v", l.Tracks, err)
+	}
+	fail.Store(true)
+	_, err = s.Sync(ctx, l.ID)
+	ms, e := s.Mirrors(ctx)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if err == nil || ms[0].Tracks != 501 || ms[0].SyncError == "" {
+		t.Fatalf("initial=%d after=%d sync error=%v recorded error=%q", l.Tracks, ms[0].Tracks, err, ms[0].SyncError)
 	}
 }

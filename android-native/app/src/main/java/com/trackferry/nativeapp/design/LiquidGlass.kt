@@ -359,6 +359,8 @@ fun GlassBottomSheet(
         if (!visible) dragOffsetY.snapTo(0f)
     }
 
+    com.trackferry.nativeapp.ui.EndTypingWithKeyboard()
+
     // 若位于 Dialog 窗口内，关闭 Android 系统默认深黑 dim，仅保留下方轻柔玻璃遮罩
     (LocalView.current.parent as? DialogWindowProvider)?.window?.setDimAmount(0f)
 

@@ -857,6 +857,12 @@ fn run_audio_worker(
                     shared.position_ms.store(0, Ordering::Relaxed);
                     current_source = Some(upcoming);
                 } else {
+                    // 总长可能是估的，也可能未知。放完就以实际位置为准：界面拿位置和总长比，
+                    // 差几秒就一直等不到“播完”，也就不切下一首。位置也要走到底，不再扣输出延迟：
+                    // 比延迟还短的片段否则会停在 0，和没放过一样。
+                    let position = src.position_ms();
+                    shared.position_ms.store(position, Ordering::Relaxed);
+                    shared.duration_ms.store(position, Ordering::Relaxed);
                     is_playing = false;
                     shared.is_playing.store(false, Ordering::Relaxed);
                 }
@@ -950,5 +956,50 @@ mod tests {
         engine.pause_sync().unwrap();
         let (_, _, playing_after_pause) = engine.read_clock();
         assert!(!playing_after_pause);
+    }
+
+    #[test]
+    fn duration_becomes_the_real_one_when_the_song_ends_early() {
+        // 文件头声明 4 秒，实际只有 1 秒、510 毫秒或 10 毫秒（比输出延迟还短）
+        for real_ms in [1_000, 510, 10] {
+            ends_at_the_real_duration(real_ms);
+        }
+    }
+
+    fn ends_at_the_real_duration(real_ms: u32) {
+        let (rate, real, declared) = (8_000u32, 8 * 2 * real_ms, 8_000u32 * 2 * 4);
+        let mut wav = Vec::new();
+        wav.extend(b"RIFF");
+        wav.extend((36 + declared).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes());
+        wav.extend(1u16.to_le_bytes());
+        wav.extend(1u16.to_le_bytes());
+        wav.extend(rate.to_le_bytes());
+        wav.extend((rate * 2).to_le_bytes());
+        wav.extend(2u16.to_le_bytes());
+        wav.extend(16u16.to_le_bytes());
+        wav.extend(b"data");
+        wav.extend(declared.to_le_bytes());
+        wav.resize(wav.len() + real as usize, 0);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("short.wav");
+        std::fs::write(&path, wav).unwrap();
+
+        let engine = DesktopAudioEngine::start(true);
+        engine
+            .play_file_sync(path.to_str().unwrap(), None, None, None)
+            .unwrap();
+        assert_eq!(engine.read_clock().1, 4_000);
+        for _ in 0..500 {
+            if !engine.read_clock().2 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let (position, duration, playing) = engine.read_clock();
+        assert!(!playing);
+        assert_eq!(duration, position);
+        assert_eq!(position, u64::from(real_ms));
     }
 }

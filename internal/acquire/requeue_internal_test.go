@@ -48,3 +48,13 @@ func joinIDs(ids []string) string {
 	}
 	return out
 }
+
+func TestDynamicMusicPlace(t *testing.T) {
+	root := t.TempDir()
+	s := &Service{Places: []Place{{ID: "music", CurrentRoot: func() string { return root }, Default: true}}}
+	before := s.place("music")
+	root = t.TempDir()
+	if before.Root == root || s.place("music").Root != root || s.chosen(Settings{}, probe).Root != root {
+		t.Fatal("music destination did not follow root change")
+	}
+}

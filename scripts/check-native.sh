@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# 工程面向 .NET 8；只装了更新的运行时也能跑这些检查，装了 8 就用 8。
+export DOTNET_ROLL_FORWARD="${DOTNET_ROLL_FORWARD:-Major}"
 python3 scripts/check-native.py
-python3 scripts/test-native-gate.py
 go test -count=1 ./internal/api -run 'TestGoRustWireContractGolden|TestClientMusicEndpointsAndOutputsHandoff|TestClientOpenAPIRegistration|TestClientV1MultiUserAuthAndPairing'
 node --experimental-strip-types --test web/tests/sharedPlayback.test.ts
 (cd native-core && cargo test --locked --workspace --features tf-core/jni-test && cargo build --locked -p tf-core --features jni-test)

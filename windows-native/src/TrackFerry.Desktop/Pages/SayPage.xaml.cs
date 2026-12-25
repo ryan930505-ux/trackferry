@@ -172,7 +172,7 @@ public sealed partial class SayPage : Page
         try
         {
             var speakers = await _services.ApiClient.GetSpeakersAsync();
-            var devId = speakers.FirstOrDefault(s => s.InAccount)?.DeviceId ?? speakers.FirstOrDefault()?.DeviceId ?? "";
+            var devId = speakers.FirstOrDefault(s => s.InAccount)?.DeviceId ?? "";
             var flow = await _services.ApiClient.SimulateVoiceCommandAsync(devId, spoken);
             WayRouteResultText.Text = flow.Decision == "native"
                 ? $"交给小爱处理：{flow.IntentSummary}"
@@ -226,7 +226,7 @@ public sealed partial class SayPage : Page
 
         var (ok, summary, detail) = await _services.ApiClient.ExplainVoiceIntentAsync(text);
         var speakers = await _services.ApiClient.GetSpeakersAsync();
-        var devId = speakers.FirstOrDefault(s => s.InAccount)?.DeviceId ?? speakers.FirstOrDefault()?.DeviceId ?? "";
+        var devId = speakers.FirstOrDefault(s => s.InAccount)?.DeviceId ?? "";
         var flow = await _services.ApiClient.SimulateVoiceCommandAsync(devId, text);
         var palette = _services.ThemeManager.CurrentPalette;
 

@@ -29,6 +29,8 @@ import com.trackferry.nativeapp.network.ServerDiscovery
 import com.trackferry.nativeapp.network.ServerGate
 import com.trackferry.nativeapp.network.mergeServerUrls
 import com.trackferry.nativeapp.player.AudioDspController
+import com.trackferry.nativeapp.player.AppMvHost
+import com.trackferry.nativeapp.player.MvController
 import com.trackferry.nativeapp.player.PlaybackController
 import com.trackferry.nativeapp.player.PlaybackStore
 import kotlinx.coroutines.CoroutineScope
@@ -39,6 +41,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -86,6 +90,9 @@ class TrackFerryApp : Application(), ImageLoaderFactory {
     lateinit var playbackStore: PlaybackStore
         private set
     lateinit var playbackController: PlaybackController
+        private set
+
+    lateinit var mv: MvController
         private set
 
     private val _themePreset = MutableStateFlow(ThemePreset.Night)
@@ -216,6 +223,7 @@ class TrackFerryApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         com.trackferry.nativeapp.core.DiagLog.init(this)
+        com.trackferry.nativeapp.core.BrandCatalog.init(this)
         preferences = AppPreferences(this)
         haptics = TfHaptics(this)
         apiService = ClientApiService(
@@ -307,11 +315,12 @@ class TrackFerryApp : Application(), ImageLoaderFactory {
             }, android.os.Handler(android.os.Looper.getMainLooper()))
         }
 
-        // 仅沙盒演示模式注入演示曲库；正式模式严格使用真实曲库镜像，不拿假歌污染正式播放队列
-        val initialTracks = if (_serverConfig.value.isSandboxMode) {
+        // 仅沙盒演示模式注入演示曲库；正式模式等待身份确认后由 ListeningSession 按 serverId:userId 隔离恢复上次待播会话
+        val initCfg = _serverConfig.value
+        val initialTracks = if (initCfg.isSandboxMode) {
             repository.library.value.tracks.ifEmpty { sandboxRepository.library.value.tracks }
         } else {
-            repository.library.value.tracks
+            emptyList()
         }
         playbackStore = PlaybackStore(
             initialQueue = initialTracks,
@@ -332,6 +341,8 @@ class TrackFerryApp : Application(), ImageLoaderFactory {
         )
 
         playbackController.onConnectionLost = { checkRoute() }
+        mv = MvController(AppMvHost(this), CoroutineScope(appScope.coroutineContext + Dispatchers.Main.immediate))
+        watchMvList()
         appScope.launch {
             playbackStore.state.map { it.currentTrack?.id }.distinctUntilChanged().collect { tryHomeOnTrackChange() }
         }
@@ -381,6 +392,32 @@ class TrackFerryApp : Application(), ImageLoaderFactory {
 
         watchNetwork()
         checkRoute(syncAfter = true)
+    }
+
+    /** 哪些歌有 MV：登录确认、线路恢复和曲库变化时各问一次，回到前台由界面来叫；看 MV 期间监听歌和远端变化。 */
+    private fun watchMvList() {
+        appScope.launch(Dispatchers.Main.immediate) {
+            combine(_currentMe, _routeStatus, networkRepository.library) { me, route, library ->
+                Triple(me.userId, route.kind != RouteKind.Offline, library.catalogRevision)
+            }.distinctUntilChanged().collectLatest { (user, online, _) ->
+                if (user <= 0 || !online) return@collectLatest
+                delay(MV_SETTLE_MS) // 同步时曲库会连着变几次，等它停下来
+                mv.refresh()
+            }
+        }
+        appScope.launch(Dispatchers.Main.immediate) {
+            mv.show.map { it != null }.distinctUntilChanged().collectLatest { open ->
+                if (!open) return@collectLatest
+                launch {
+                    playbackStore.state
+                        .map { listOf(it.outputTargetId, it.currentTrack?.id, it.currentIndex, it.isPlaying, it.remotePhase, it.queue.size) }
+                        .distinctUntilChanged()
+                        .collect { mv.check() }
+                }
+                launch { networkRepository.liveState.collect { mv.check() } }
+                launch { playbackController.listening.until.collect { mv.check() } }
+            }
+        }
     }
 
     private fun idleRoute(config: ServerConfig) = if (config.isSandboxMode) {
@@ -498,6 +535,20 @@ class TrackFerryApp : Application(), ImageLoaderFactory {
         }
     }
 
+    /** 仅更新日间或夜间偏好预设，不强行改写当前外观模式（1:1 对齐 Web ThisDevice.tsx）。 */
+    fun setTonePreset(preset: ThemePreset, systemDark: Boolean = false) {
+        if (preset.isDark) {
+            _darkPreset.value = preset
+            preferences.saveDarkPreset(preset)
+        } else {
+            _lightPreset.value = preset
+            preferences.saveLightPreset(preset)
+        }
+        val resolved = resolveThemePreset(systemDark)
+        _themePreset.value = resolved
+        preferences.saveThemePreset(resolved)
+    }
+
     fun setThemeMode(mode: String, systemDark: Boolean = false) {
         val clean = if (mode in setOf("system", "light", "dark")) mode else "system"
         _themeMode.value = clean
@@ -540,6 +591,7 @@ class TrackFerryApp : Application(), ImageLoaderFactory {
 
         if (accountChanged) networkRepository.clearLocalMirrorAndCaches()
         if (accountChanged) nativeUpdates.resetConnection()
+        if (accountChanged || modeChanged) appScope.launch(Dispatchers.Main.immediate) { mv.reset() }
         if (!modeChanged && !accountChanged && !addressChanged) refreshCurrentMe()
         if (prev.serverId.isNotBlank() && config.serverId.isNotBlank() && prev.serverId != config.serverId) {
             audioCacheManager.clearAll()
@@ -565,6 +617,9 @@ class TrackFerryApp : Application(), ImageLoaderFactory {
         if (status.kind == RouteKind.Lan || status.kind == RouteKind.Wan) {
             nativeUpdates.checkProtocol(status.minClientProtocol)
             nativeUpdates.refresh()
+            appScope.launch {
+                com.trackferry.nativeapp.core.BrandCatalog.sync(status.activeUrl, apiService.okHttpClient(), this@TrackFerryApp)
+            }
         }
         // 链路或网络类型变化时更新下一首生效的音质，不打断正在播放的歌曲；离线时不降档
         val nextQuality = if (!isOnWifi && status.kind == RouteKind.Lan) before.wanQuality else quality
@@ -656,6 +711,7 @@ class TrackFerryApp : Application(), ImageLoaderFactory {
 
     private companion object {
         const val NETWORK_SETTLE_MS = 800L
+        const val MV_SETTLE_MS = 1_200L
         const val RETRY_MS = 15_000L
     }
 }

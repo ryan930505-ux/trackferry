@@ -389,3 +389,107 @@ func TestByTitle(t *testing.T) {
 		t.Fatal(s)
 	}
 }
+
+// 兼容 CD2/rclone 软链挂载目录、软链音频文件与防死循环软链，原生收录 .strm、HLS .m3u8 单曲与普通 .m3u8 歌单。
+func TestScanFollowsSymlinksSTRMAndM3U(t *testing.T) {
+	extDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(extDir, "云端晴天.flac"), flac("云端晴天", "周杰伦", 240), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// HLS 音频流 .m3u8 应作为单曲收录并累加时长。
+	hlsM3U := "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n#EXTINF:12.0,\nseg0.ts\n#EXTINF:8.0,\nseg1.ts\n#EXT-X-ENDLIST\n"
+	if err := os.WriteFile(filepath.Join(extDir, "张学友 - 吻别.m3u8"), []byte(hlsM3U), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 普通 .m3u8 歌单应自动识别为文件夹歌单（支持相对路径与外部绝对路径后缀匹配）。
+	playlistM3U := "#EXTM3U\n云端晴天.flac\n/vol1/1000/Music/单曲软链.mp3\n"
+	if err := os.WriteFile(filepath.Join(extDir, "我的通勤歌单.m3u8"), []byte(playlistM3U), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 网盘 .strm（双后缀 .flac.strm + 同名 .lrc 歌词），扫描期零联网直接入库。
+	if err := os.WriteFile(filepath.Join(extDir, "林俊杰 - 江南.flac.strm"), []byte("https://example.invalid/stream/jiangnan.flac\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(extDir, "林俊杰 - 江南.lrc"), []byte("[00:01.00]风到这里就是粘\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	singleFile := filepath.Join(t.TempDir(), "单曲软链.mp3")
+	if err := os.WriteFile(singleFile, id3("单曲软链", "王菲"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	l, dir := newLib(t, nil)
+	if err := os.Symlink(extDir, filepath.Join(dir, "网盘挂载")); err != nil {
+		t.Skip("symlink not supported:", err)
+	}
+	// 制造软链环，验证不会死循环。
+	_ = os.Symlink(dir, filepath.Join(extDir, "loop"))
+	if err := os.Symlink(singleFile, filepath.Join(dir, "单曲软链.mp3")); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Scan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// 4 首曲目：云端晴天.flac + 单曲软链.mp3 + 张学友 - 吻别.m3u8 (HLS) + 林俊杰 - 江南.flac.strm
+	if l.Size() != 4 {
+		t.Fatalf("want 4 tracks, got %d", l.Size())
+	}
+	// 验证 .strm 标题、歌手、格式与双后缀 .lrc 歌词
+	if res := l.Song("江南", "林俊杰", ""); len(res.Matches) != 1 || res.Matches[0].Format != "flac" {
+		t.Fatalf("strm song match = %+v", res.Matches)
+	} else {
+		lrc, err := l.Lyrics(res.Matches[0].Path)
+		if err != nil || !strings.Contains(lrc, "风到这里就是粘") {
+			t.Fatalf("strm sidecar lyrics = %q, %v", lrc, err)
+		}
+	}
+	// 验证 HLS .m3u8 单曲格式与估算时长
+	if res := l.Song("吻别", "张学友", ""); len(res.Matches) != 1 || res.Matches[0].Format != "m3u8" || res.Matches[0].DurationMS != 20000 {
+		t.Fatalf("hls song match = %+v", res.Matches)
+	}
+	// 验证普通 .m3u8 歌单被解析为文件夹歌单且正确匹配 2 首歌
+	pls := l.FilePlaylists()
+	if len(pls) != 1 || pls[0].Name != "我的通勤歌单" || len(pls[0].Tracks) != 2 {
+		t.Fatalf("file playlists = %+v", pls)
+	}
+}
+
+// 验证 FUSE/CD2/网络挂载卷重扫未改动文件时不会调用 os.Open，避免触发网盘限流风控。
+func TestRescanSkipsOpenOnRemoteFS(t *testing.T) {
+	l, _ := newLib(t, map[string][]byte{
+		"CD2/晴天.flac": flac("晴天", "周杰伦", 240),
+		"CD2/红豆.mp3":  id3("红豆", "王菲"),
+	})
+	if err := l.Scan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	origRemote, origOpen := isRemoteFS, openForCheck
+	t.Cleanup(func() {
+		isRemoteFS = origRemote
+		openForCheck = origOpen
+	})
+
+	opens := 0
+	isRemoteFS = func(string) bool { return true }
+	openForCheck = func(p string) error {
+		opens++
+		return origOpen(p)
+	}
+	if err := l.Scan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if opens != 0 {
+		t.Fatalf("remote FS rescan opened %d unchanged files, want 0", opens)
+	}
+	if l.Size() != 2 {
+		t.Fatalf("want 2 tracks kept after remote FS rescan, got %d", l.Size())
+	}
+
+	// 切回本地磁盘模式后，重扫仍应执行 open 权限校验。
+	isRemoteFS = func(string) bool { return false }
+	if err := l.Scan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if opens != 2 {
+		t.Fatalf("local FS rescan opened %d unchanged files, want 2", opens)
+	}
+}

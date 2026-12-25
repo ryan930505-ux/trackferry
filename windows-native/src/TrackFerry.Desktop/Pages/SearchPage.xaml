@@ -31,6 +31,14 @@
                     Content="搜索"
                     Click="OnSearchClick" />
             </Grid>
+            <Grid x:Name="SearchFailure" Visibility="Collapsed" ColumnSpacing="10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="SearchErrorText" TextWrapping="Wrap" VerticalAlignment="Center" Foreground="{ThemeResource TfInk2Brush}" />
+                <Button Grid.Column="1" Style="{StaticResource TfSecondaryButtonStyle}" Content="再搜一次" Click="OnRetrySearchClick" />
+            </Grid>
         </StackPanel>
 
         <Pivot Grid.Row="1">

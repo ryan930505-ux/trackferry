@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { day, clock, length } from '../copy';
-import fish from '../assets/brand/fish.webp';
+import { useBrand } from '../brand';
 import { openPlayerSheet, resolveSourceAction } from '../experience';
 import { clearRecent, here, hereSong, listHere, playHere, playbackSource, useHere, useRecent, useSleepUntil, useSource } from '../here';
-import { upcoming } from '../listRules';
+import { coming, songID } from '../playlist';
 import type { Place } from '../nav';
 import { Cover } from '../components/Cover';
 import { useToast } from '../components/Toast';
@@ -99,8 +99,9 @@ export function RandomButton({ idle = false }: { idle?: boolean }) {
 }
 
 function EmptyList({ library, history = false }: { library: () => void; history?: boolean }) {
+  const { imageUrl } = useBrand();
   return <div className="listen-empty" data-spec={history ? 'listen.history.empty' : undefined}>
-    <img src={fish} alt="" draggable={false} />
+    <img src={imageUrl} alt="" draggable={false} />
     <b>{history ? '还没有播放记录' : '接下来想听什么？'}</b>
     <p>{history ? '在这台设备上听过的歌会留在这里' : '从曲库选一首，加入播放列表'}</p>
     <button type="button" className="chip glass" onClick={library}>去曲库选歌{icon('M9 5l7 7-7 7')}</button>
@@ -114,7 +115,7 @@ export function Recent({ navigate, close, preview = false }: Navigate & { close:
   const [confirm, setConfirm] = useState(false);
   const entries = preview ? recent.slice(0, 5) : recent;
   if (!entries.length) return preview ? null : <EmptyList history library={() => { close(); navigate({ page: 'library' }); }} />;
-  const active = entries.findIndex(({ song }) => song.key === current?.key);
+  const active = entries.findIndex(({ song }) => !!current && songID(song) === songID(current));
   return <section className={`listen-recent${preview ? ' preview' : ''}`}>
     {preview && <header className="search-head"><h2>最近播放</h2>
       <button type="button" className="shelf-more" onClick={() => openPlayerSheet('history')}>查看全部</button></header>}
@@ -128,7 +129,7 @@ export function Recent({ navigate, close, preview = false }: Navigate & { close:
         </header>}
       <button type="button" className="listen-track" data-spec={!index ? 'listen.history.first' : undefined}
         aria-current={active === index || undefined} aria-label={`播放${song.title}，${song.artist}`} onClick={() => {
-          playHere({ ...song, automatic: false });
+          playHere(song);
           playbackSource();
           close();
         }}>
@@ -144,19 +145,16 @@ export function Recent({ navigate, close, preview = false }: Navigate & { close:
 export function DesktopList({ navigate }: Navigate) {
   const [history, setHistory] = useState(false);
   const player = useHere();
-  const entries = upcoming(player.songs.length, player.i, player.mode).slice(0, 12);
+  const entries = coming(player).slice(0, 12);
   const [query, setQuery] = useState('');
   return <section className="log">
     <div className="log-bar"><div role="group" aria-label="播放记录">{['接下来', '最近播放'].map((text, index) =>
       <button key={text} aria-pressed={history === !!index} onClick={() => setHistory(!!index)}>{text}</button>)}</div></div>
     {history ? <Recent navigate={navigate} close={() => setHistory(false)} /> : <div className="listen-recent">
-      {entries.map((index) => {
-        const song = player.songs[index];
-        return <button className="listen-track" key={song.key} onClick={() => here.jump(song.key)}>
+      {entries.map((song) => <button className="listen-track" key={song.key} onClick={() => here.jump(song.key)}>
           <Cover cover={song.cover} title={song.title} artist={song.artist} /><span><b>{song.title}</b><small>{song.artist}</small></span>
           <time className="num">{length(song.duration_ms)}</time>
-        </button>;
-      })}
+        </button>)}
       {!entries.length && <EmptyList library={() => navigate({ page: 'library' })} />}
     </div>}
     <form className="ask" onSubmit={(event) => { event.preventDefault(); lookFor(query.trim()); navigate({ page: 'search' }); }}>

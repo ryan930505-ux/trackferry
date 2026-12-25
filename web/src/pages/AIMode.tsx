@@ -11,7 +11,7 @@ import './ai-mode.css';
 type Chat = { kind: string; url: string; model: string; key?: string; has_key?: boolean };
 type Voice = Chat & { voice: string; style: string };
 type Target = { id: string; continuous: boolean };
-type Config = { enabled: boolean; phrase: string; identity: string; prompt: string; wait_cue: boolean; music_skill: boolean; idle_exit: boolean; chat: Chat; speech: Voice; fallback: string; devices: Target[] };
+type Config = { enabled: boolean; phrase: string; triggers: string[]; identity: string; prompt: string; wait_cue: boolean; music_skill: boolean; idle_exit: boolean; chat: Chat; speech: Voice; fallback: string; devices: Target[] };
 type MusicPreview = { text: string; tool?: string; destination?: string; candidates?: { title: string; artist: string; album?: string; source: string }[] };
 type Report = { config: Config; stream_ready: boolean };
 type Preset = { id: string; title: string; kind: string; url: string; model?: string; voice?: string; note?: string };
@@ -58,6 +58,16 @@ const mimoGuide = 'https://mimo.mi.com/docs/zh-CN/quick-start/usage-guide/audio/
 const sections = [['model', '回答模型'], ['prompt', '说话方式'], ['voice', '播报声音'], ['music', '找歌与点歌'], ['devices', '启用音箱'], ['history', '运行记录']] as const;
 type Page = typeof sections[number][0];
 const urls = import.meta.glob('../assets/ai/*.svg', { eager: true, import: 'default' }) as Record<string, string>;
+
+const openers = (text: string) => text.split(/[、，,；;\s]+/).filter(Boolean);
+
+function Openers({ value, onChange }: { value: string[]; onChange: (list: string[]) => void }) {
+  const [text, setText] = useState(value.join('、'));
+  const kept = value.join('、');
+  // 存下来的结果可能去掉了重复的词；正在输入的顿号要留着。
+  useEffect(() => { setText((now) => openers(now).join('、') === kept ? now : kept); }, [kept]);
+  return <label className="ai-field"><span>一句话提问的开头</span><input value={text} placeholder="留空就关闭" onChange={(e) => { setText(e.target.value); onChange(openers(e.target.value)); }} /></label>;
+}
 
 function Logo({ id }: { id: string }) {
   if (id === 'xiaoai') return <SourceIcon name="xiaomi" />;
@@ -188,21 +198,21 @@ export function AIMode({ devices, open, initially, onOpen }: { devices: Device[]
   return <section className="ai-mode glass" aria-labelledby="ai-title">
     <div className="ai-entry">
       <div className="ai-wave" aria-hidden="true">{[9, 17, 28, 16, 32, 21, 12].map((h, i) => <i key={i} style={{ height: h }} />)}</div>
-      <div><h2 id="ai-title">AI 问答 <span className="ai-beta">实验性</span></h2><p>{report?.config.enabled ? `${enabledCount} 台音箱已启用 · ${report.config.phrase}` : '在小爱音箱上问大模型，用选好的声音播报。'}</p></div>
+      <div><h2 id="ai-title">AI 问答 <span className="ai-beta">仅供娱乐</span></h2><p>{report?.config.enabled ? `${enabledCount} 台音箱已启用 · ${report.config.phrase}` : '在小爱音箱上问大模型，用选好的声音播报。'}</p></div>
       <button className="btn" type="button" aria-haspopup="dialog" onClick={() => onOpen(true)}>配置 AI 问答</button>
     </div>
-    {open && <Sheet title="AI 问答配置 · 实验性" className="ai-sheet" onClose={() => { if (!busy) onOpen(false); }} footer={draft && <footer className="ai-footer">
+    {open && <Sheet title="AI 问答配置 · 仅供娱乐" className="ai-sheet" onClose={() => { if (!busy) onOpen(false); }} footer={draft && <footer className="ai-footer">
       <label><input type="checkbox" disabled={!!busy} checked={draft.enabled} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} />启用 AI 问答</label>
       <div role="status" className={feedback?.error ? 'ai-warn' : 'ai-note'}>{busy ? `正在${busy}…` : feedback?.text ?? (dirty ? '有未保存的修改' : '')}</div>
       <button className="btn btn-primary" type="button" disabled={!!busy || !dirty} onClick={() => void save()}>保存配置</button>
     </footer>}>
       {draft ? <fieldset className="ai-editor" disabled={!!busy}>
       <legend className="ai-sr">AI 问答配置</legend>
-      <p className="ai-beta-note" role="note">实验性功能，不同音箱表现不一。出问题时附上“运行记录”反馈。</p>
+      <p className="ai-beta-note" role="note">实际测试体验较差，仅供娱乐。不同音箱表现不一，出问题时附上“运行记录”反馈。</p>
       <div className="ai-console">
         <aside className="ai-sidebar">
           <nav aria-label="AI 问答配置">{sections.map(([id, title]) => <button key={id} type="button" aria-current={id === tab ? 'page' : undefined} onClick={() => { setTab(id); setFeedback(undefined); }}>{title}<span aria-hidden="true">›</span></button>)}</nav>
-          <div className="ai-cue"><small>进入口令</small><span>小爱同学，<strong>{draft.phrase || '…'}</strong></span><small>退出口令</small><span><strong>退出 AI 模式</strong></span></div>
+          <div className="ai-cue"><small>进入口令</small><span>小爱同学，<strong>{draft.phrase || '…'}</strong></span>{!!draft.triggers?.length && <><small>只问一句</small><span>小爱同学，<strong>{draft.triggers[0]}</strong>……</span></>}<small>退出口令</small><span><strong>退出 AI 模式</strong></span></div>
         </aside>
         <div className="ai-panel" ref={panel}>
           {tab === 'model' && <>
@@ -278,6 +288,8 @@ export function AIMode({ devices, open, initially, onOpen }: { devices: Device[]
           {tab === 'devices' && <>
             <PanelTitle title="启用音箱" note="与当前小米账号的音箱共用接入和识别设置。" />
             <label className="ai-field"><span>进入口令</span><input value={draft.phrase} maxLength={30} onChange={(e) => setDraft({ ...draft, phrase: e.target.value })} /></label>
+            <Openers value={draft.triggers ?? []} onChange={(triggers) => setDraft({ ...draft, triggers })} />
+            <div className="ai-voice-rule"><strong>两种问法</strong><span>只问一句：说「小爱同学，{draft.triggers?.[0] ?? '请问'}……」，直接回答，答完就结束。连着聊：先说进入口令，听到「已进入」再问。多个开头用顿号隔开。</span></div>
             <div className="ai-device-list">{available.length === 0 && <p className="ai-note">当前账号还没有音箱，先回音箱页点「从小米同步」。</p>}{targets.map((d) => {
               const target = draft.devices.find((item) => item.id === d.device_id);
               return <div className={`ai-device ${initially === d.device_id ? 'ai-device-focus' : ''}`} key={d.device_id}><label><input type="checkbox" checked={!!target} disabled={(!d.in_account || d.mode === 'off') && !target} onChange={(e) => updateTarget(d.device_id, e.target.checked)} /><span><strong>{displayName(d)}</strong><small>{d.hardware} · {!d.in_account ? '已不在账号中' : d.mode === 'off' ? '需设为观察或接管' : d.presence === 'online' ? '在线' : '离线'}</small></span></label>

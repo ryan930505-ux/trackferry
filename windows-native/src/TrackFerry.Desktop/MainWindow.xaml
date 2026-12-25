@@ -161,6 +161,22 @@
                     <Border x:Name="TitleBarDragRegion" Grid.Column="1" Background="Transparent" />
 
                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center" Margin="0,0,6,0">
+                        <!-- 新版本提醒：在标题栏里，不盖住页面内容；点文字打开，点叉收起 -->
+                        <Border x:Name="NativeUpdateReminder" Height="28" CornerRadius="14" Margin="0,0,8,0" VerticalAlignment="Center"
+                                Background="{ThemeResource TfSheetBrush}" BorderBrush="{ThemeResource TfSurfaceRimBrush}" BorderThickness="1" Visibility="Collapsed">
+                            <StackPanel Orientation="Horizontal">
+                                <Button Style="{StaticResource TfIconButtonStyle}" Click="OnNativeUpdateReminderClick" Height="26" Padding="10,0,6,0" CornerRadius="13">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Ellipse Width="6" Height="6" VerticalAlignment="Center" Fill="{ThemeResource TfStoneBrush}" />
+                                        <TextBlock x:Name="NativeUpdateReminderText" VerticalAlignment="Center" FontSize="12.5" Foreground="{ThemeResource TfInkBrush}" />
+                                    </StackPanel>
+                                </Button>
+                                <Button Style="{StaticResource TfIconButtonStyle}" Click="OnDismissNativeUpdateReminder" Width="26" Height="26" Padding="0" CornerRadius="13"
+                                        AutomationProperties.Name="收起更新提醒" ToolTipService.ToolTip="这个版本不再提醒">
+                                    <controls:MorphIcon Kind="Close" Size="9" Foreground="{ThemeResource TfInk3Brush}" />
+                                </Button>
+                            </StackPanel>
+                        </Border>
                         <Button Style="{StaticResource TfIconButtonStyle}"
                             Click="OnToggleMiniPlayerClick"
                             Width="36" Height="30" Padding="0"
@@ -366,25 +382,6 @@
                 </Grid>
             </Grid>
         </Grid>
-
-        <!-- 新版本提醒：右上角一颗小胶囊，金点 + 一句话 + 一个动作，可以关掉 -->
-        <Border x:Name="NativeUpdateReminder" HorizontalAlignment="Right" VerticalAlignment="Top"
-                Margin="0,46,28,0" Padding="14,5,5,5" CornerRadius="20" Background="{ThemeResource TfSheetBrush}"
-                BorderBrush="{ThemeResource TfSurfaceRimBrush}" BorderThickness="1" Visibility="Collapsed">
-            <Border.Shadow><ThemeShadow /></Border.Shadow>
-            <Border.Transitions><TransitionCollection><EntranceThemeTransition FromVerticalOffset="-12" /></TransitionCollection></Border.Transitions>
-            <StackPanel Orientation="Horizontal" Spacing="10">
-                <Grid Width="10" Height="10" VerticalAlignment="Center">
-                    <Ellipse Width="10" Height="10" Fill="{ThemeResource TfStoneBrush}" Opacity="0.3" />
-                    <Ellipse Width="6" Height="6" Fill="{ThemeResource TfStoneBrush}" />
-                </Grid>
-                <TextBlock x:Name="NativeUpdateReminderText" VerticalAlignment="Center" FontSize="13" Foreground="{ThemeResource TfInkBrush}" />
-                <Button Style="{StaticResource TfPrimaryButtonStyle}" x:Name="NativeUpdateReminderAction" Content="更新" Click="OnNativeUpdateReminderClick" FontSize="12.5" />
-                <Button Style="{StaticResource TfIconButtonStyle}" Click="OnDismissNativeUpdateReminder" Width="28" Height="28" Padding="0" ToolTipService.ToolTip="这个版本不再提醒">
-                    <controls:MorphIcon Kind="Close" Size="10" Foreground="{ThemeResource TfInk3Brush}" />
-                </Button>
-            </StackPanel>
-        </Border>
 
         <!-- 必须更新：整页挡住。一只鱼、一句大白话、两个出口 -->
         <Grid x:Name="NativeUpdateGate" Visibility="Collapsed" Background="{ThemeResource TfBgBrush}">

@@ -1,7 +1,7 @@
 [
   {"name":"reject missing begin","request":{"op":"commit"},"error":true},
   {"name":"start","request":{"op":"begin"},"expected":{"since":0,"cursor":0}},
-  {"name":"import","request":{"op":"apply","page":{"version":7,"full_sync":true,"tracks":[{"id":1,"title":"晴天","album_id":"a","artist":"林渡"},{"id":2,"title":"夜航曲","artist":"南风"}],"artists":[{"name":"林渡"}],"albums":[{"id":"a","name":"初夏"}]}},"expected":null},
+  {"name":"import","request":{"op":"apply","page":{"version":7,"full_sync":true,"tracks":[{"id":1,"title":"晴天","album_id":"a","artist":"林渡","source_kind":"files","folder_rel":"流行/01_晴天.flac"},{"id":2,"title":"夜航曲","artist":"南风","source_kind":"files","folder_rel":"流行/02_夜航曲.flac"}],"artists":[{"name":"林渡"}],"albums":[{"id":"a","name":"初夏"}]}},"expected":null},
   {"name":"isolated reader","request":{"op":"stats"},"expected":{"track_count":0}},
   {"name":"commit","request":{"op":"commit"},"expected":{"version":7,"track_count":2}},
   {"name":"keyset first","request":{"op":"page","kind":"tracks","limit":1},"expected":{"rows":[{"id":"2"}],"reset":false}},
@@ -21,5 +21,19 @@
   {"name":"begin update","request":{"op":"begin"},"expected":{"since":7}},
   {"name":"remove","request":{"op":"apply","page":{"version":8,"deleted_track_ids":[2]}},"expected":null},
   {"name":"rollback","request":{"op":"abort"},"expected":null},
-  {"name":"rollback preserved","request":{"op":"stats"},"expected":{"version":7,"track_count":2}}
+  {"name":"rollback preserved","request":{"op":"stats"},"expected":{"version":7,"track_count":2}},
+  {"name":"folder tree","request":{"op":"folder_tree"},"expected":{"available":true,"root_id":"fld:files:root"}},
+  {"name":"folder detail","request":{"op":"folder_detail","id":"fld:files:root"},"expected":{"folder":{"id":"fld:files:root","child_count":1,"total_tracks":2}}},
+  {"name":"folder tracks","request":{"op":"folder_tracks","id":"fld:files:root","recursive":true},"expected":[{"id":"1"},{"id":"2"}]},
+  {"name":"missing folder","request":{"op":"folder_detail","id":"fld:missing"},"error":true},
+  {"name":"folder empty sync begin","request":{"op":"begin"},"expected":{"since":7}},
+  {"name":"folder empty sync","request":{"op":"apply","page":{"version":7,"tracks":[]}},"expected":null},
+  {"name":"folder empty sync commit","request":{"op":"commit"},"expected":{"version":7}},
+  {"name":"favorite after warm tree","request":{"op":"set_favorite","id":"1","enabled":true},"expected":null},
+  {"name":"folder reflects favorite","request":{"op":"folder_tracks","recursive":true},"expected":[{"id":"1","is_favorite":true},{"id":"2","is_favorite":true}]},
+  {"name":"folder update begin","request":{"op":"begin"},"expected":{"since":7}},
+  {"name":"folder update delete","request":{"op":"apply","page":{"version":8,"deleted_track_ids":[2]}},"expected":null},
+  {"name":"folder reader remains isolated","request":{"op":"folder_tracks","recursive":true},"expected":[{"id":"1"},{"id":"2"}]},
+  {"name":"folder update commit","request":{"op":"commit"},"expected":{"version":8,"track_count":1}},
+  {"name":"folder cache renewed","request":{"op":"folder_tracks","recursive":true},"expected":[{"id":"1"}]}
 ]

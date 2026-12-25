@@ -125,6 +125,37 @@ type DeviceError struct{ Code int }
 
 func (e *DeviceError) Error() string { return fmt.Sprintf("speaker refused: code %d", e.Code) }
 
+// codeNoReceipt is 远程控制超时: the cloud passed the command on and heard nothing back in time.
+// The speaker has often obeyed, so sending it again by another way may be heard twice.
+const codeNoReceipt = 3012
+
+// deviceCode is the speaker's own code beside a failure of the relay, 0 when there is none.
+func deviceCode(data json.RawMessage) int {
+	var d struct {
+		Device json.RawMessage `json:"device_data"`
+	}
+	if json.Unmarshal(data, &d) != nil {
+		return 0
+	}
+	raw := []byte(d.Device)
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		raw = []byte(text)
+	}
+	var out struct {
+		Code int `json:"code"`
+	}
+	_ = json.Unmarshal(raw, &out)
+	return out.Code
+}
+
+// Unanswered reports a command the speaker may have carried out although it never said so.
+func Unanswered(err error) bool {
+	var de *DeviceError
+	var e *Error
+	return errors.As(err, &de) && (de.Code == codeNoReceipt || miotTimeouts[de.Code]) || errors.As(err, &e) && (e.Silent || miotTimeouts[e.Code])
+}
+
 // ubus relays one call to a speaker. It returns the speaker's own reply (data).
 func (c *Client) ubus(ctx context.Context, s Session, deviceID, path, method string, message any) (json.RawMessage, error) {
 	msg, err := json.Marshal(message)
@@ -172,7 +203,7 @@ func (c *Client) ubus(ctx context.Context, s Session, deviceID, path, method str
 	}
 	if out.Code != 0 {
 		// e.g. the speaker is offline; the cloud did not deliver the call.
-		return nil, &Error{Kind: KindUpstream, Detail: fmt.Sprintf("%s: code %d %s", method, out.Code, out.Message), Code: out.Code, PerDevice: true}
+		return nil, &Error{Kind: KindUpstream, Detail: fmt.Sprintf("%s: code %d %s", method, out.Code, out.Message), Code: out.Code, PerDevice: true, Silent: deviceCode(out.Data) == codeNoReceipt}
 	}
 	// A non-zero code inside data means the speaker received the call and refused it.
 	var dev struct {

@@ -28,6 +28,13 @@ type PlaylistDeleter interface {
 	DeletePlaylist(ctx context.Context, id string) error
 }
 
+// PlaylistAdder is an optional capability of a library server: adding many songs to one of
+// its playlists in a few calls, in the order given. It does not check what the playlist
+// already holds; callers leave those songs out first. added: how many went in before err.
+type PlaylistAdder interface {
+	AddToPlaylist(ctx context.Context, playlist string, guids []string) (added int, err error)
+}
+
 // Scanner 是曲库服务器的可选能力：通知服务器立即扫描新增音频文件。
 type Scanner interface {
 	TriggerScan(ctx context.Context) error
@@ -302,6 +309,9 @@ func (l *Library) AwaitImportedTrack(ctx context.Context, title, artist, savedRe
 			for _, r := range rows {
 				if r.Skip != "" || r.Track.Path == "" {
 					continue
+				}
+				if r.Track.FilePath == "" && r.FilePath != "" {
+					r.Track.FilePath = strings.TrimSpace(r.FilePath)
 				}
 				if matchSavedPath(r.FilePath, savedRelPath) {
 					matchedByServer[srv.Kind()] = r.Track.Path

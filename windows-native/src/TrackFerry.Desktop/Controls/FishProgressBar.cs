@@ -18,7 +18,7 @@ namespace TrackFerry.Desktop.Controls;
 /// <summary>
 /// 1:1 复刻 Web 原版经典 .swim 渡口小鱼播放条：
 /// - 轨道：青绿 (--teal) → 暖桃 (--peach) 经典双色渐变
-/// - 游鱼：品牌原厂 Assets/brand/fish.png（54px 常态，拖动放大至 68px，播放时柔和游动）
+/// - 进度图标随界面形象切换，内置图集按格显示，自定义图保持完整。
 /// - 交互：拖动仅更新本地预览不弹回，悬停/拖动显示精准时间气泡
 /// - 键盘：左右键 5 秒、翻页键 30 秒、Home/End 到头尾，停手后才真正跳转
 /// </summary>
@@ -31,7 +31,12 @@ public sealed class FishProgressBar : UserControl
     private readonly Rectangle _bufferedTrack;
     private readonly Rectangle _playedTrack;
     private readonly Rectangle _shimmer;
-    private readonly Image _fishImage;
+    private readonly Canvas _emblem;
+    private readonly Image _sprite = new() { Stretch = Stretch.Uniform };
+    private readonly RectangleGeometry _cellClip = new();
+    private bool _hasAtlas;
+    private int _cell = -1;
+    private long _animationStart;
     private readonly CompositeTransform _fishTransform;
     private readonly Border _hoverTooltip;
     private readonly TextBlock _hoverTimeText;
@@ -45,6 +50,8 @@ public sealed class FishProgressBar : UserControl
     private bool _isHovered;
     private double _dragPreviewSeconds;
     private ThemePreset _themePreset = ThemePreset.Night;
+    private bool _isolatedSurface;
+    private bool _highContrast;
     private double _swimPhase;
     private bool _isWaiting;
     private double _shimmerPhase;
@@ -94,15 +101,16 @@ public sealed class FishProgressBar : UserControl
         _shimmer = new Rectangle { Height = 4, RadiusX = 2, RadiusY = 2, Visibility = Visibility.Collapsed, IsHitTestVisible = false };
 
         _fishTransform = new CompositeTransform { CenterX = 28, CenterY = 20 };
-        _fishImage = new Image
+        _emblem = new Canvas
         {
-            Source = BrandAssets.Load("brand/fish.png"),
+            Clip = _cellClip,
             Width = 54,
             Height = 38,
-            Stretch = Stretch.Uniform,
             IsHitTestVisible = false,
             RenderTransform = _fishTransform,
         };
+
+        _emblem.Children.Add(_sprite);
 
         _hoverTimeText = new TextBlock
         {
@@ -122,7 +130,7 @@ public sealed class FishProgressBar : UserControl
         _trackCanvas.Children.Add(_bufferedTrack);
         _trackCanvas.Children.Add(_playedTrack);
         _trackCanvas.Children.Add(_shimmer);
-        _trackCanvas.Children.Add(_fishImage);
+        _trackCanvas.Children.Add(_emblem);
         _trackCanvas.Children.Add(_hoverTooltip);
 
         _root.Children.Add(_trackCanvas);
@@ -130,6 +138,12 @@ public sealed class FishProgressBar : UserControl
 
         ApplyThemeColors();
 
+        Loaded += (_, _) =>
+        {
+            BrandAssets.BrandChanged += OnBrandAssetsChanged;
+            LoadEmblem();
+        };
+        Unloaded += (_, _) => BrandAssets.BrandChanged -= OnBrandAssetsChanged;
         SizeChanged += (_, _) => RedrawGeometry();
         PointerEntered += OnPointerEnteredBar;
         PointerExited += OnPointerExitedBar;
@@ -240,30 +254,31 @@ public sealed class FishProgressBar : UserControl
             Height = 14;
             _trackCanvas.Height = 14;
             _bgTrack.Height = _bufferedTrack.Height = _playedTrack.Height = 3;
-            _fishImage.Visibility = Visibility.Collapsed;
+            _emblem.Visibility = Visibility.Collapsed;
         }
         else if (_isDock)
         {
             Height = 24;
             _trackCanvas.Height = 24;
             _bgTrack.Height = _bufferedTrack.Height = _playedTrack.Height = 2.5;
-            _fishImage.Width = 46;
-            _fishImage.Height = 32;
+            _emblem.Width = 46;
+            _emblem.Height = 32;
             _fishTransform.CenterX = 23;
             _fishTransform.CenterY = 16;
-            _fishImage.Visibility = Visibility.Visible;
+            _emblem.Visibility = Visibility.Visible;
         }
         else
         {
             Height = 44;
             _trackCanvas.Height = 44;
             _bgTrack.Height = _bufferedTrack.Height = _playedTrack.Height = 4;
-            _fishImage.Width = 54;
-            _fishImage.Height = 38;
+            _emblem.Width = 54;
+            _emblem.Height = 38;
             _fishTransform.CenterX = 28;
             _fishTransform.CenterY = 20;
-            _fishImage.Visibility = Visibility.Visible;
+            _emblem.Visibility = Visibility.Visible;
         }
+        PlaceCell(0, resize: true);
         RedrawGeometry();
     }
 
@@ -273,6 +288,30 @@ public sealed class FishProgressBar : UserControl
         set
         {
             _themePreset = value;
+            ApplyThemeColors();
+        }
+    }
+
+    /// <summary>在强制深色浮层（如 MV）里不跟着外面的浅色面板底走，悬停时间气泡也保持深底浅字。</summary>
+    public bool IsolatedSurface
+    {
+        get => _isolatedSurface;
+        set
+        {
+            if (_isolatedSurface == value) return;
+            _isolatedSurface = value;
+            ApplyThemeColors();
+        }
+    }
+
+    /// <summary>高对比度模式下改用系统高亮色与边框色，确保轨道清晰可见。</summary>
+    public bool HighContrast
+    {
+        get => _highContrast;
+        set
+        {
+            if (_highContrast == value) return;
+            _highContrast = value;
             ApplyThemeColors();
         }
     }
@@ -302,6 +341,13 @@ public sealed class FishProgressBar : UserControl
         var seconds = Math.Min(0.1, System.Diagnostics.Stopwatch.GetElapsedTime(_lastUpdate, stamp).TotalSeconds);
         _lastUpdate = stamp;
         var animate = MotionEnabled && _ui.AnimationsEnabled;
+        if (_hasAtlas && !_isCompact)
+        {
+            var moving = animate && (isPlaying || _isWaiting || _isDragging);
+            if (!moving) _animationStart = stamp;
+            var elapsed = (long)System.Diagnostics.Stopwatch.GetElapsedTime(_animationStart, stamp).TotalMilliseconds;
+            PlaceCell(BrandAnimation.FrameAt(BrandAssets.ActiveBrandPreset, elapsed, moving, _isDragging));
+        }
         _shimmer.Visibility = _isWaiting && animate ? Visibility.Visible : Visibility.Collapsed;
         if (_isWaiting && animate)
         {
@@ -331,6 +377,23 @@ public sealed class FishProgressBar : UserControl
 
     private void ApplyThemeColors()
     {
+        if (_highContrast)
+        {
+            var win = _ui.UIElementColor(global::Windows.UI.ViewManagement.UIElementType.Window);
+            var text = _ui.UIElementColor(global::Windows.UI.ViewManagement.UIElementType.WindowText);
+            var gray = _ui.UIElementColor(global::Windows.UI.ViewManagement.UIElementType.GrayText);
+            var hi = _ui.UIElementColor(global::Windows.UI.ViewManagement.UIElementType.Highlight);
+            _bgTrack.Fill = new SolidColorBrush(gray);
+            _bufferedTrack.Fill = new SolidColorBrush(text);
+            _playedTrack.Fill = new SolidColorBrush(hi);
+            _shimmer.Fill = new SolidColorBrush(hi);
+            _hoverTooltip.Background = new SolidColorBrush(win);
+            _hoverTooltip.BorderBrush = new SolidColorBrush(text);
+            _hoverTooltip.BorderThickness = new Thickness(1);
+            _hoverTimeText.Foreground = new SolidColorBrush(text);
+            return;
+        }
+
         var p = DesignTokens.ForPreset(_themePreset);
         UpdateTrackTone(p);
 
@@ -353,14 +416,17 @@ public sealed class FishProgressBar : UserControl
         shine.GradientStops.Add(new GradientStop { Color = Color.FromArgb(0, 255, 255, 255), Offset = 1.0 });
         _shimmer.Fill = shine;
 
-        _hoverTooltip.Background = Application.Current?.Resources["TfSheetBrush"] as Brush ?? new SolidColorBrush(p.Elevated);
-        _hoverTooltip.BorderBrush = new SolidColorBrush(Color.FromArgb(p.IsDark ? (byte)20 : (byte)12, p.Ink.R, p.Ink.G, p.Ink.B));
+        _hoverTooltip.Background = _isolatedSurface
+            ? new SolidColorBrush(Color.FromArgb(236, p.SheetSolid.R, p.SheetSolid.G, p.SheetSolid.B))
+            : Application.Current?.Resources["TfSheetBrush"] as Brush ?? new SolidColorBrush(p.Elevated);
+        _hoverTooltip.BorderBrush = new SolidColorBrush(Color.FromArgb(p.IsDark ? (byte)28 : (byte)12, p.Ink.R, p.Ink.G, p.Ink.B));
         _hoverTooltip.BorderThickness = new Thickness(1);
         _hoverTimeText.Foreground = new SolidColorBrush(p.Ink);
     }
 
     private void UpdateTrackTone(TrackFerryPalette p)
     {
+        if (_highContrast) return;
         var active = _isHovered || _isDragging;
         byte bgAlpha = _isDock
             ? (active ? (p.IsDark ? (byte)42 : (byte)36) : (p.IsDark ? (byte)20 : (byte)14))
@@ -422,10 +488,11 @@ public sealed class FishProgressBar : UserControl
         if (!_isCompact)
         {
             // 对齐 Web transform: translate(-72%, -50%)，让鱼头精准领游在进度末端；底栏模式起点不裁出左侧
-            var rawLeft = playedW - _fishImage.Width * (_isDock ? 0.68 : 0.72);
-            var fishLeft = _isDock ? Math.Clamp(rawLeft, -4, Math.Max(-4, w - _fishImage.Width + 4)) : rawLeft;
-            Canvas.SetLeft(_fishImage, fishLeft);
-            Canvas.SetTop(_fishImage, (h - _fishImage.Height) * 0.5);
+            var anchor = BrandAssets.ActiveBrandPreset == "koi" ? (_isDock ? 0.68 : 0.72) : 0.5;
+            var rawLeft = playedW - _emblem.Width * anchor;
+            var fishLeft = _isDock ? Math.Clamp(rawLeft, -4, Math.Max(-4, w - _emblem.Width + 4)) : rawLeft;
+            Canvas.SetLeft(_emblem, fishLeft);
+            Canvas.SetTop(_emblem, (h - _emblem.Height) * 0.5);
         }
     }
 
@@ -520,5 +587,34 @@ public sealed class FishProgressBar : UserControl
         UpdateTrackTone(DesignTokens.ForPreset(_themePreset));
         RedrawGeometry();
         SeekCommitted?.Invoke(this, _dragPreviewSeconds);
+    }
+
+    private void OnBrandAssetsChanged(object? sender, EventArgs e)
+        => DispatcherQueue.TryEnqueue(LoadEmblem);
+
+    private void LoadEmblem()
+    {
+        var atlas = BrandAssets.ProgressAtlas();
+        _hasAtlas = atlas is not null;
+        _sprite.Source = atlas ?? BrandAssets.FishFull();
+        _animationStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        PlaceCell(0, resize: true);
+        RedrawGeometry();
+    }
+
+    // 视口只露出正方形的一格。换帧时只移动同一张位图，不重复解码。
+    private void PlaceCell(int index, bool resize = false)
+    {
+        if (!resize && _cell == index) return;
+        _cell = index;
+        var side = _emblem.Height;
+        var left = (_emblem.Width - side) / 2;
+        if (resize)
+        {
+            _cellClip.Rect = new Rect(left, 0, side, side);
+            _sprite.Width = _sprite.Height = _hasAtlas ? side * 2 : side;
+        }
+        Canvas.SetLeft(_sprite, left - index % 2 * side);
+        Canvas.SetTop(_sprite, -(index / 2) * side);
     }
 }

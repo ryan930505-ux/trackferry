@@ -41,6 +41,3 @@ data/
 /windows-native/**/bin/
 /windows-native/**/obj/
 /windows-native/**/TestResults/
-
-# Gradle 的批处理脚本带 CRLF，与上面的空白检查冲突；Windows 上用 gradle wrapper 现生成即可。
-android-twa/gradlew.bat

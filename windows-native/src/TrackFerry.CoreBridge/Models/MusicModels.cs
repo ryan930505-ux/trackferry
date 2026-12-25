@@ -106,9 +106,20 @@ public sealed record TrackItem(
     bool IsMissing = false,
     string EntryRef = "",
     string SourceKey = "",
-    string Origin = ""
+    string Origin = "",
+    string Also = "",
+    bool Restricted = false,
+    string Dead = ""
 )
 {
+    public bool CanPlay => !IsMissing && !Restricted && string.IsNullOrEmpty(Dead);
+
+    /// <summary>显示用的歌名：外文歌带中文译名，原名（译名）。</summary>
+    public string DisplayTitle => Also.Length == 0 ? Title : $"{Title}（{Also}）";
+
+    /// <summary>只知道歌名、放的时候才按歌名去找的在线歌（键是 name:歌名）。</summary>
+    public bool IsByName => (Id.StartsWith("online:", StringComparison.OrdinalIgnoreCase) ? Id[7..] : Id).StartsWith("name:", StringComparison.Ordinal);
+
     /// <summary>
     /// 用于渲染来源图标的标准音源键（优先 SourceKey；否则从在线 ID 前缀推导；纯数字曲库 ID 为 library）。
     /// </summary>
@@ -116,7 +127,7 @@ public sealed record TrackItem(
     {
         get
         {
-            if (IsMissing) return "";
+            if (IsMissing || IsByName) return "";
             if (!string.IsNullOrWhiteSpace(SourceKey)) return SourceKey.Trim().ToLowerInvariant();
             if (long.TryParse(Id, out var numId) && numId > 0) return "library";
             var raw = Id.StartsWith("online:", StringComparison.OrdinalIgnoreCase) ? Id[7..] : Id;
@@ -135,7 +146,7 @@ public sealed record TrackItem(
     public string QualityBadge => IsMissing ? "暂不可播" : string.IsNullOrWhiteSpace(Format) ? "音质未知" :
         SampleRateHz > 0 ? $"{Format.ToUpperInvariant()} {SampleRateHz / 1000.0:0.#}k" : Format.ToUpperInvariant();
 
-    public string AudioSpecLabel => IsMissing ? "暂不可播" :
+    public string AudioSpecLabel => !string.IsNullOrEmpty(Dead) ? "放不了" : Restricted ? "要会员" : IsMissing ? "暂不可播" :
         BitDepth > 0 && SampleRateHz > 0 && Format.Length > 0
             ? $"{Format.ToUpperInvariant()} · {SampleRateHz / 1000.0:0.#}kHz/{BitDepth}bit"
             : BitrateKbps > 0 ? $"{QualityBadge} · {BitrateKbps}kbps" : QualityBadge;
@@ -279,7 +290,9 @@ public sealed record CommentPage(
     int TotalCount,
     bool HasMore,
     IReadOnlyList<TrackComment> Items,
-    int? NextOffset = null
+    int? NextOffset = null,
+    bool Enabled = true,
+    bool Failed = false
 );
 
 /// <summary>
@@ -322,7 +335,9 @@ public sealed record SearchResultBundle(
     IReadOnlyList<TrackItem> OnlineTracks,
     IReadOnlyList<AlbumItem> Albums,
     IReadOnlyList<ArtistItem> Artists,
-    IReadOnlyList<PlaylistItem> Playlists
+    IReadOnlyList<PlaylistItem> Playlists,
+    string? OnlineError = null,
+    string? LibraryError = null
 );
 
 /// <summary>
@@ -435,6 +450,24 @@ public sealed record OnlineShelfResult(IReadOnlyList<OnlineShelfItem> Items, int
     public static readonly OnlineShelfResult Empty = new(Array.Empty<OnlineShelfItem>(), 0, false, 1);
 }
 
+/// <summary>列表的来历：怎么来的、歌从哪来、为什么这么排。文字由服务端统一写好，各端照着显示。</summary>
+public sealed record ListAboutModel(string Summary, IReadOnlyList<string> Points)
+{
+    /// <summary>从带 about 字段的 JSON 读；没有就是 null。</summary>
+    public static ListAboutModel? From(System.Text.Json.JsonElement root)
+    {
+        if (root.ValueKind != System.Text.Json.JsonValueKind.Object || !root.TryGetProperty("about", out var a) || a.ValueKind != System.Text.Json.JsonValueKind.Object)
+            return null;
+        var summary = a.TryGetProperty("summary", out var s) && s.ValueKind == System.Text.Json.JsonValueKind.String ? s.GetString() ?? "" : "";
+        if (string.IsNullOrWhiteSpace(summary)) return null;
+        var points = new List<string>();
+        if (a.TryGetProperty("points", out var p) && p.ValueKind == System.Text.Json.JsonValueKind.Array)
+            foreach (var x in p.EnumerateArray())
+                if (x.ValueKind == System.Text.Json.JsonValueKind.String && !string.IsNullOrWhiteSpace(x.GetString())) points.Add(x.GetString()!);
+        return new ListAboutModel(summary, points);
+    }
+}
+
 /// <summary>只读列表（在线专辑、歌手、榜单）里的一首：State 为 library / online / missing，Why 是刚试过放不了的原因。</summary>
 public sealed record FixedListEntry(string Ref, TrackItem Track, string State, string? Why);
 
@@ -450,7 +483,8 @@ public sealed record FixedListDetail(
     int Online,
     int ByName,
     int Missing,
-    IReadOnlyList<FixedListEntry> Entries);
+    IReadOnlyList<FixedListEntry> Entries,
+    ListAboutModel? About = null);
 
 /// <summary>
 /// 服务端 GET /api/tech 读到的真实音质（与网页 Quality.tsx、安卓 SongTech 同一份）。

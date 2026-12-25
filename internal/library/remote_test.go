@@ -19,6 +19,7 @@ type fakeRemote struct {
 }
 
 func (f *fakeRemote) Linked() bool { return f.linked }
+func (f *fakeRemote) Ready() bool  { return f.linked }
 func (f *fakeRemote) Songs(_ context.Context, page, size int) ([]feiniu.Song, int, error) {
 	if f.err != nil {
 		return nil, 0, f.err

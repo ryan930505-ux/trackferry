@@ -17,6 +17,14 @@ class PickLanHostTest {
         assertEquals(null, serverAddress("https://user@demo.invalid"))
     }
 
+    @Test fun folderPathEncodedOnce() {
+        val base = requireNotNull(serverAddress("https://demo.invalid/music/"))
+        for (id in listOf("", "fld:files:root", "fld:files:abc123")) {
+            val url = TvClient.folderUrl(base, id).build()
+            assertEquals(listOf("music", "api", "tv", "v1", "folders", id.ifEmpty { "root" }), url.pathSegments)
+        }
+    }
+
     private fun ip(s: String) = InetAddress.getByName(s)
     private val home = listOf(byteArrayOf(192.toByte(), 168.toByte(), 31, 7) to 24)
 

@@ -1,25 +1,14 @@
 package com.trackferry.tv
 
 import android.graphics.Bitmap
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -31,6 +20,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -40,9 +30,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -89,13 +76,34 @@ private fun box(src: IntArray, dst: IntArray, side: Int, r: Int, horizontal: Boo
     }
 }
 
-/** The softened cover, worked out off the main thread. */
+private object SoftenedCache {
+    private val lock = Any()
+    private val entries = LinkedHashMap<Bitmap, ImageBitmap>(12, 0.75f, true)
+
+    fun peek(cover: Bitmap): ImageBitmap? = synchronized(lock) { entries[cover] }
+
+    fun put(cover: Bitmap, image: ImageBitmap) {
+        synchronized(lock) {
+            entries[cover] = image
+            while (entries.size > 8) entries.remove(entries.keys.first())
+        }
+    }
+}
+
+/** The softened cover, worked out off the main thread and cached across focus moves. */
 @Composable
 internal fun rememberSoftened(cover: Bitmap?): ImageBitmap? {
     var soft by remember { mutableStateOf<Pair<Bitmap?, ImageBitmap?>>(null to null) }
     LaunchedEffect(cover) {
         if (cover == null) { soft = null to null; return@LaunchedEffect }
-        val made = withContext(Dispatchers.Default) { runCatching { softened(cover).asImageBitmap() }.getOrNull() }
+        SoftenedCache.peek(cover)?.let { cached ->
+            soft = cover to cached
+            return@LaunchedEffect
+        }
+        val made = withContext(Dispatchers.Default) {
+            runCatching { softened(cover).asImageBitmap() }.getOrNull()
+        }
+        if (made != null) SoftenedCache.put(cover, made)
         soft = cover to made
     }
     return soft.second
@@ -110,14 +118,22 @@ internal fun rememberSoftened(cover: Bitmap?): ImageBitmap? {
 internal object Motion {
     private const val WINDOW = 120
     private const val SLOW_NS = 28_000_000L
+    private const val WARMUP_NS = 4_500_000_000L
     private val state = kotlinx.coroutines.flow.MutableStateFlow(false)
     val calm: kotlinx.coroutines.flow.StateFlow<Boolean> = state
     private var frames = 0
     private var total = 0L
+    private var warmUpUntil = 0L
+
+    /** 标记应用冷启动时间，启动前 4.5 秒内的偶发帧抖动不误判为低端机降级。 */
+    fun markLaunch() {
+        warmUpUntil = System.nanoTime() + WARMUP_NS
+    }
 
     /** One frame drawn [ns] after the one before it. */
     fun frame(ns: Long) {
         if (state.value) return
+        if (warmUpUntil != 0L && System.nanoTime() < warmUpUntil) return
         if (ns > 250_000_000L) { frames = 0; total = 0; return } // hidden or paused, not slow
         frames++; total += ns
         if (frames < WINDOW) return
@@ -125,67 +141,149 @@ internal object Motion {
         frames = 0; total = 0
     }
 
-    internal fun reset() { state.value = false; frames = 0; total = 0 }
+    internal fun reset() { state.value = false; frames = 0; total = 0; warmUpUntil = 0L }
+}
+
+private class CachedStageBrushes {
+    var size: Size = Size.Zero
+    var color: Color = Color.Unspecified
+    var primaryGlow: Brush? = null
+    var secondaryGlow: Brush? = null
+
+    fun ensure(size: Size, primary: Color) {
+        if (this.size == size && this.color == primary && primaryGlow != null) return
+        this.size = size
+        this.color = primary
+        val secondary = shiftHue(primary, 36f)
+        primaryGlow = Brush.radialGradient(
+            listOf(primary.copy(alpha = .78f), primary.copy(alpha = .34f), Color.Transparent),
+            center = Offset(size.width * .84f, size.height * .05f),
+            radius = size.width * .88f,
+        )
+        secondaryGlow = Brush.radialGradient(
+            listOf(secondary.copy(alpha = .50f), secondary.copy(alpha = .18f), Color.Transparent),
+            center = Offset(size.width * .16f, size.height * .96f),
+            radius = size.width * .84f,
+        )
+    }
 }
 
 /**
- * The stage behind the home page and the player: the cover of what plays, blurred into light that
- * drifts slowly while music plays and stands still when it stops; the low end of what is heard
- * lifts the glow a little. Darkened enough that white type always reads on it.
+ * 整屏双色电影舞台背景（全分辨率原生 GPU 矢量渐变，无限清晰、零拉伸色带）：
+ * - 颜色过渡、模糊封面淡入淡出与漂移全部在绘制阶段读取，运行期间 0 Composable 重组；
+ * - 固定左右/底部文字安全暗幕按尺寸缓存，双色光晕仅在色值变化时更新；
+ * - 未播歌时彻底停掉 60fps 空转循环，播歌时按 ~24fps 优雅推进慢速漂移光影。
  */
 @Composable
 internal fun AmbientStage(cover: Bitmap?, tone: Color, playing: Boolean, modifier: Modifier = Modifier, focus: Offset = Offset(.30f, .40f)) {
     val soft = rememberSoftened(cover)
-    val wash by animateColorAsState(tone, tween(900), label = "stage tone")
-    var drift by remember { mutableFloatStateOf(0f) }
-    var pulse by remember { mutableFloatStateOf(0f) }
+    val rich = remember(tone) { enrichStageTone(tone) }
     val calm by Motion.calm.collectAsState()
+    val washState = animateColorAsState(rich, if (calm) androidx.compose.animation.core.snap() else tween(520), label = "stage tone")
+
+    val driftState = remember { mutableFloatStateOf(0f) }
+    val pulseState = remember { mutableFloatStateOf(0f) }
+
+    val prevSoft = remember { mutableStateOf<ImageBitmap?>(null) }
+    val currSoft = remember { mutableStateOf<ImageBitmap?>(null) }
+    val softFade = remember { Animatable(1f) }
+    LaunchedEffect(soft, calm) {
+        if (currSoft.value === soft) return@LaunchedEffect
+        if ((currSoft.value == null && soft == null) || calm) {
+            prevSoft.value = null
+            currSoft.value = soft
+            softFade.snapTo(1f)
+            return@LaunchedEffect
+        }
+        prevSoft.value = currSoft.value
+        currSoft.value = soft
+        softFade.snapTo(0f)
+        softFade.animateTo(1f, tween(700))
+        prevSoft.value = null
+    }
+
+    // 仅在正在播放且未降级时运行漂移与低音呼吸，空闲浏览零后台帧开销
     LaunchedEffect(playing, calm) {
-        if (calm) { pulse = 0f; return@LaunchedEffect }
-        // Paused, the light still drifts, at a third of the pace; the bass only moves it while heard.
-        val pace = if (playing) 1f else .35f
+        if (calm || !playing) {
+            pulseState.floatValue = 0f
+            return@LaunchedEffect
+        }
         val frame = FloatArray(Spectrum.BANDS)
         var last = 0L
+        var lastEmit = 0L
         while (true) {
             withFrameNanos { now ->
                 if (last != 0L) {
                     val step = now - last
                     Motion.frame(step)
-                    // A long gap (the app was hidden) is not drift: the light carries on from where it was.
-                    drift += pace * minOf(step, 50_000_000L) / 1e9f
+                    if (now - lastEmit >= 40_000_000L) {
+                        val dt = minOf(now - lastEmit, 80_000_000L) / 1e9f
+                        driftState.floatValue += dt
+                        val low = if (Spectrum.now(frame)) (frame[0] + frame[1] + frame[2] + frame[3]) / 4f else 0f
+                        val p = pulseState.floatValue
+                        pulseState.floatValue = p + (low - p) * if (low > p) .38f else .10f
+                        lastEmit = now
+                    }
+                } else {
+                    lastEmit = now
                 }
                 last = now
             }
-            val low = if (playing && Spectrum.now(frame)) (frame[0] + frame[1] + frame[2] + frame[3]) / 4f else 0f
-            pulse += (low - pulse) * if (low > pulse) .35f else .06f
         }
     }
-    Box(modifier.fillMaxSize().background(lerp(Backdrop, wash, .18f))) {
-        Crossfade(soft, animationSpec = tween(1100), label = "stage cover") { image ->
-            if (image != null) Canvas(Modifier.fillMaxSize()) { flow(image, drift) }
-            else Image(painterResource(R.drawable.tv_evening), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alpha = .85f)
-        }
-        Canvas(Modifier.fillMaxSize()) {
-            val light = Offset(size.width * focus.x, size.height * focus.y)
-            // The glow behind the cover, lifted by the bass.
-            drawRect(Brush.radialGradient(listOf(wash.copy(alpha = .30f + .22f * pulse), Color.Transparent), light, size.width * (.42f + .05f * pulse)))
-            // Keep type readable: darker towards the bottom and the right, a soft vignette all round.
-            drawRect(Brush.verticalGradient(listOf(Color(0x59060B0F), Color(0x33060B0F), Color(0xC7060B0F))))
-            drawRect(Brush.horizontalGradient(listOf(Color(0x40060B0F), Color.Transparent, Color(0x66060B0F))))
-            drawRect(Brush.radialGradient(listOf(Color.Transparent, Color(0x9E05090C)), center, max(size.width, size.height) * .78f))
-        }
-    }
+
+    val glowCache = remember { CachedStageBrushes() }
+    Box(
+        modifier.fillMaxSize().drawWithCache {
+            val leftScrim = Brush.horizontalGradient(
+                listOf(StageVoid.copy(alpha = .72f), StageVoid.copy(alpha = .32f), Color.Transparent),
+                endX = size.width * .58f,
+            )
+            val bottomScrim = Brush.verticalGradient(
+                listOf(Color.Transparent, StageVoid.copy(alpha = .36f), StageVoid.copy(alpha = .60f)),
+                startY = size.height * .55f,
+            )
+            onDrawBehind {
+                drawRect(StageVoid)
+                val drift = driftState.floatValue
+                val sf = softFade.value
+                val ps = prevSoft.value
+                val cs = currSoft.value
+                if (sf < 1f && ps != null) flow(ps, drift, alpha = .38f * (1f - sf))
+                if (cs != null) flow(cs, drift, alpha = .38f * sf)
+
+                val wash = washState.value
+                glowCache.ensure(size, wash)
+                glowCache.primaryGlow?.let { drawRect(it) }
+                glowCache.secondaryGlow?.let { drawRect(it) }
+
+                val pulse = pulseState.floatValue
+                if (pulse > 0.02f) {
+                    val light = Offset(size.width * focus.x, size.height * focus.y)
+                    val radius = size.width * (.44f + .05f * pulse)
+                    drawCircle(
+                        Brush.radialGradient(listOf(wash.copy(alpha = .20f * pulse), Color.Transparent), light, radius),
+                        radius = radius,
+                        center = light,
+                    )
+                }
+
+                drawRect(leftScrim)
+                drawRect(bottomScrim)
+            }
+        },
+    )
 }
 
 /** Two copies of the soft cover, large and turning slowly against each other. */
-private fun DrawScope.flow(image: ImageBitmap, t: Float) {
+private fun DrawScope.flow(image: ImageBitmap, t: Float, alpha: Float = 1f) {
     val side = max(size.width, size.height) * 1.55f
-    fun layer(angle: Float, dx: Float, dy: Float, zoom: Float, alpha: Float) {
+    fun layer(angle: Float, dx: Float, dy: Float, zoom: Float, layerAlpha: Float) {
         val at = Offset(center.x + dx * size.width - side / 2, center.y + dy * size.height - side / 2)
         rotate(angle, center) {
             scale(zoom, center) {
                 drawImage(image, IntOffset.Zero, IntSize(image.width, image.height),
-                    IntOffset(at.x.toInt(), at.y.toInt()), IntSize(side.toInt(), side.toInt()), alpha = alpha)
+                    IntOffset(at.x.toInt(), at.y.toInt()), IntSize(side.toInt(), side.toInt()), alpha = layerAlpha * alpha)
             }
         }
     }
@@ -207,33 +305,6 @@ internal fun GlowCover(seed: String, bitmap: Bitmap?, tone: Color, modifier: Mod
             Offset(-size.width * .05f, size.height * .72f), Size(size.width * 1.1f, size.height * .5f))
     }) {
         FerryCover(seed, bitmap, Modifier.fillMaxSize(), radius)
-    }
-}
-
-/**
- * The big buttons of the stage: a cream pill for the main action, glass for the rest. Focus warms
- * the fill and lifts the pill a little; it never draws a frame around it.
- */
-@Composable
-internal fun PillButton(label: String, glyph: TvGlyph? = null, modifier: Modifier = Modifier, primary: Boolean = false,
-                        enabled: Boolean = true, short: Boolean = false, onClick: () -> Unit) {
-    val shape = androidx.compose.foundation.shape.RoundedCornerShape(50)
-    var focused by remember { mutableStateOf(false) }
-    androidx.tv.material3.Surface(onClick = onClick, enabled = enabled,
-        modifier = modifier.tapToClick(enabled = enabled, onClick = onClick).height(if (short) 40.dp else 50.dp).onFocusChanged { focused = it.isFocused }
-            .then(if (!primary && !focused) Modifier.border(1.dp, Color.White.copy(alpha = .16f), shape) else Modifier),
-        shape = androidx.tv.material3.ClickableSurfaceDefaults.shape(shape),
-        colors = androidx.tv.material3.ClickableSurfaceDefaults.colors(
-            containerColor = if (primary) Ink else Color.White.copy(alpha = .10f), contentColor = if (primary) Backdrop else Ink,
-            focusedContainerColor = Accent, focusedContentColor = Backdrop,
-            disabledContainerColor = Color.White.copy(alpha = .06f), disabledContentColor = Ink.copy(alpha = .35f)),
-        scale = androidx.tv.material3.ClickableSurfaceDefaults.scale(focusedScale = 1.07f, pressedScale = .97f)) {
-        Row(Modifier.fillMaxHeight().padding(horizontal = if (short) 16.dp else 24.dp), horizontalArrangement = Arrangement.spacedBy(9.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            val ink = if (focused || primary) Backdrop else if (enabled) Ink else Ink.copy(alpha = .35f)
-            glyph?.let { StageIcon(it, Modifier.size(if (short) 14.dp else 17.dp), ink) }
-            androidx.tv.material3.Text(label, color = ink, fontSize = if (short) 14.sp else 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-        }
     }
 }
 

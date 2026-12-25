@@ -8,6 +8,7 @@ import (
 
 // PlaylistProgress locates an episode by identity so an edited order can still resume it.
 type PlaylistProgress struct {
+	TrackPath string `json:"-"`
 	TrackID   int64  `json:"track_id,omitempty"`
 	Online    string `json:"online,omitempty"`
 	Position  int64  `json:"position_ms"`
@@ -17,8 +18,8 @@ type PlaylistProgress struct {
 }
 
 func (s *Store) PlaylistProgress(ctx context.Context, id string) (p PlaylistProgress, err error) {
-	err = s.rd.QueryRowContext(ctx, `SELECT track_id, online, position_ms, finished, session_ms, sampled_ms FROM playlist_progress WHERE playlist = ?`, id).
-		Scan(&p.TrackID, &p.Online, &p.Position, &p.Finished, &p.SessionMS, &p.SampleMS)
+	err = s.rd.QueryRowContext(ctx, `SELECT track_path, track_id, online, position_ms, finished, session_ms, sampled_ms FROM playlist_progress WHERE playlist = ?`, id).
+		Scan(&p.TrackPath, &p.TrackID, &p.Online, &p.Position, &p.Finished, &p.SessionMS, &p.SampleMS)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}
@@ -26,13 +27,13 @@ func (s *Store) PlaylistProgress(ctx context.Context, id string) (p PlaylistProg
 }
 
 func (s *Store) SavePlaylistProgress(ctx context.Context, id string, p PlaylistProgress) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO playlist_progress(playlist, track_id, online, position_ms, finished, session_ms, sampled_ms)
-		VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(playlist) DO UPDATE SET
-		track_id = excluded.track_id, online = excluded.online, position_ms = excluded.position_ms,
+	_, err := s.db.ExecContext(ctx, `INSERT INTO playlist_progress(playlist, track_path, track_id, online, position_ms, finished, session_ms, sampled_ms)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(playlist) DO UPDATE SET
+		track_path = excluded.track_path, track_id = excluded.track_id, online = excluded.online, position_ms = excluded.position_ms,
 		finished = excluded.finished, session_ms = excluded.session_ms, sampled_ms = excluded.sampled_ms
 		WHERE excluded.session_ms > playlist_progress.session_ms OR
 		      excluded.session_ms = playlist_progress.session_ms AND excluded.sampled_ms > playlist_progress.sampled_ms`,
-		id, p.TrackID, p.Online, p.Position, p.Finished, p.SessionMS, p.SampleMS)
+		id, p.TrackPath, p.TrackID, p.Online, p.Position, p.Finished, p.SessionMS, p.SampleMS)
 	return err
 }
 

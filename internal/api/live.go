@@ -20,7 +20,8 @@ func (s *Server) liveEvents(w http.ResponseWriter, r *http.Request) {
 func (s *Server) liveEventsWithUpdates(w http.ResponseWriter, r *http.Request, update func() []byte) {
 	rc := http.NewResponseController(w)
 	rc.SetWriteDeadline(time.Now().Add(liveFor + time.Minute))
-	ch, stop := s.Live.Subscribe()
+	p, _ := principalFromContext(r.Context())
+	ch, stop := s.Live.SubscribeWithDetails(p.IsAdmin())
 	defer stop()
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream; charset=utf-8")

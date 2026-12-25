@@ -47,6 +47,30 @@ public interface IMusicRepository
     Task<LyricDocument> GetLyricsAsync(string trackId, CancellationToken ct = default);
     Task SaveLyricOffsetAsync(string trackId, int offsetMs, CancellationToken ct = default);
 
+    Task<LyricCandidatesBundle> GetLyricsCandidatesAsync(string trackId, string? query = null, CancellationToken ct = default)
+        => Task.FromResult(new LyricCandidatesBundle("", "auto", query ?? "", Array.Empty<LyricCandidateItem>()));
+
+    Task<LyricDocument?> SaveLyricsChoiceAsync(string trackId, string mode, LyricCandidateItem? candidate = null, CancellationToken ct = default)
+        => Task.FromResult<LyricDocument?>(null);
+
+    Task<NonMusicWordsState?> GetNonMusicWordsAsync(CancellationToken ct = default)
+        => Task.FromResult<NonMusicWordsState?>(null);
+
+    Task<(bool Ok, NonMusicWordsState? State, string Error)> SaveNonMusicWordsAsync(IReadOnlyList<string> words, CancellationToken ct = default)
+        => Task.FromResult((false, (NonMusicWordsState?)null, "演示模式不支持保存"));
+
+    Task<IntentExplainState?> ExplainIntentAsync(string text, CancellationToken ct = default)
+        => Task.FromResult<IntentExplainState?>(null);
+
+    Task<(bool Ok, PlaylistImportPreview? Preview, string Error)> PreviewPlaylistImportAsync(string? filename, string content, string? playlistName = null, CancellationToken ct = default)
+        => Task.FromResult((false, (PlaylistImportPreview?)null, "演示模式不支持导入"));
+
+    Task<(bool Ok, PlaylistImportCommitResult? Result, string Error)> CommitPlaylistImportAsync(string conflict, bool includeFallback, IReadOnlyList<PlaylistImportCommitList> playlists, CancellationToken ct = default)
+        => Task.FromResult((false, (PlaylistImportCommitResult?)null, "演示模式不支持导入"));
+
+    Task<(bool Ok, string Content, string Error)> ExportPlaylistTextAsync(string guid, string format = "m3u8", CancellationToken ct = default)
+        => Task.FromResult((false, "", "演示模式不支持导出"));
+
     Task<CommentPage> GetCommentsAsync(string trackId, int page = 1, int pageSize = 10, CancellationToken ct = default);
     Task<CommentPage> GetCommentsAsync(string trackId, string? title, string? artist, string tab = "hot", int offset = 0, CancellationToken ct = default)
         => GetCommentsAsync(trackId, offset / 20 + 1, 20, ct);

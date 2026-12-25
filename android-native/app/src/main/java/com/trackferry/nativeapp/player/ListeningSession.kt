@@ -41,13 +41,19 @@ internal class ListeningArchive(root: File, server: String, user: Long) {
     data class Snapshot(val queue: List<Track>, val index: Int, val positionMs: Long, val mode: PlayMode,
         val quality: QualityTier, val playlist: String?, val recent: List<HeardTrack>)
 
+    private fun isPersistable(track: Track): Boolean =
+        track.id.isNotBlank() && !track.id.contains("://") && !track.id.startsWith("remote-")
+
     private fun encode(track: Track): JSONObject {
-        require(track.id.isNotBlank() && !track.id.contains("://") && !track.id.startsWith("remote-"))
+        require(isPersistable(track))
         val cover = track.coverUrl?.substringAfter("/api/client/v1/cover/", "")?.substringBefore('?')
             ?.takeUnless { it.isBlank() || it.contains("://") || it.contains("..") }
+        val fmt = track.qualityLabel.substringBefore(" · ").trim()
         return JSONObject().put("id", track.id).put("title", track.title).put("artist", track.artist)
             .put("album", track.album).put("album_id", track.albumId).put("duration_ms", track.durationMs)
             .put("source", track.sourceKey).put("origin", track.origin).put("cover", cover)
+            .put("format", fmt).put("sample_rate", track.sampleRateHz).put("bits", track.bitDepth)
+            .put("is_favorite", track.isFavorite)
     }
 
     private fun write(target: File, content: String) {
@@ -65,25 +71,38 @@ internal class ListeningArchive(root: File, server: String, user: Long) {
             lastHistory = recent
         }
         val current = state.currentTrack
-        if (current == null) {
+        if (current == null || state.queue.isEmpty() || !isPersistable(current)) {
             position.delete()
             if (revision.isNotEmpty()) File(directory, "$revision.json").delete()
             lastQueue = null
             revision = ""
             return
         }
-        require(state.queue.size <= ListRules.MAX_QUEUE)
-        val next = if (state.queue === lastQueue) revision else UUID.randomUUID().toString()
+        val persistable = if (state.queue.all(::isPersistable)) {
+            state.queue
+        } else {
+            state.queue.filter(::isPersistable)
+        }
+        val rawIdx = persistable.indexOfFirst { it.id == current.id }.takeIf { it >= 0 } ?: 0
+        val capped = if (persistable.size > ListRules.MAX_QUEUE) {
+            val start = (rawIdx - 30).coerceIn(0, persistable.size - ListRules.MAX_QUEUE)
+            persistable.subList(start, start + ListRules.MAX_QUEUE)
+        } else {
+            persistable
+        }
+        val saveIdx = capped.indexOfFirst { it.id == current.id }.coerceIn(0, capped.lastIndex)
+        val sameQueueRef = state.queue === lastQueue && capped.size == state.queue.size
+        val next = if (sameQueueRef && revision.isNotEmpty()) revision else UUID.randomUUID().toString()
         if (next != revision) {
             val tracks = JSONArray()
-            state.queue.forEach { tracks.put(encode(it)) }
+            capped.forEach { tracks.put(encode(it)) }
             write(File(directory, "$next.json"), tracks.toString())
         }
         write(position, JSONObject().put("schema_version", 1).put("revision", next)
-            .put("id", current.id).put("index", state.currentIndex).put("position_ms", positionMs)
+            .put("id", current.id).put("index", saveIdx).put("position_ms", positionMs.coerceAtLeast(0L))
             .put("mode", state.playMode.name).put("quality", state.qualityTier.name).put("playlist", playlist).toString())
         if (revision.isNotEmpty() && next != revision) File(directory, "$revision.json").delete()
-        lastQueue = state.queue
+        lastQueue = if (capped.size == state.queue.size) state.queue else capped
         revision = next
     }
 
@@ -123,6 +142,7 @@ internal class ListeningSession(private val root: File, private val controller: 
     private val store = controller.store
     private val io = Mutex()
     private var owner = ""
+    private var localOnly = false
     private var archive: ListeningArchive? = null
     private val _recent = MutableStateFlow<List<HeardTrack>>(emptyList())
     val recent = _recent.asStateFlow()
@@ -133,7 +153,7 @@ internal class ListeningSession(private val root: File, private val controller: 
     private var warned = false
     private var lastSave = 0L
     private var lastPlayed = -1L
-    val active get() = archive != null
+    val active get() = archive != null && localOnly
     val partition get() = owner
 
     private data class Write(val archive: ListeningArchive, val state: PlaybackSnapshot, val position: Long,
@@ -158,11 +178,16 @@ internal class ListeningSession(private val root: File, private val controller: 
     }
 
     suspend fun bind(me: ClientMeInfo, base: String, valid: () -> Boolean) {
-        val key = if (me.isLocalPlayer) "${me.serverId}:${me.userId}" else ""
-        if (owner == key) return
+        val key = if (me.serverId.isNotBlank() && me.userId > 0L) "${me.serverId}:${me.userId}" else ""
+        if (owner == key && archive != null) {
+            localOnly = me.isLocalPlayer
+            if (!localOnly) sleep(0)
+            return
+        }
         detach()
         if (key.isBlank()) return
         owner = key
+        localOnly = me.isLocalPlayer
         val file = ListeningArchive(root, me.serverId, me.userId)
         val restored = runCatching { withContext(Dispatchers.IO) { io.withLock { file.read(base) } } }
         if (!valid() || owner != key) return
@@ -205,6 +230,7 @@ internal class ListeningSession(private val root: File, private val controller: 
         observer?.cancel()
         sleep(0)
         owner = ""
+        localOnly = false
         archive = null
         _recent.value = emptyList()
         lastPlayed = -1

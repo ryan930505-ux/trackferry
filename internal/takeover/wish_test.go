@@ -60,3 +60,30 @@ func TestWishAfterSingleSong(t *testing.T) {
 		t.Fatal("a single song and its wish are all")
 	}
 }
+
+// What somebody put in between is not a song the list came to by itself. Going round again, it is.
+func TestInsertedSongsAreNotAutomatic(t *testing.T) {
+	d, sp, q, _ := queueSetup(t)
+	if err := d.SetPlayMode(context.Background(), "d1", ModeLoop); err != nil {
+		t.Fatal(err)
+	}
+	q.ids, q.order = []int64{1, 2}, []int64{1, 2}
+	if ok, err := d.Want("d1", wishOf("甲", nil)); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if !d.QueueTrack("d1", 9, true) {
+		t.Fatal("not queued")
+	}
+	end := d.turn(q)
+	for i, want := range []struct {
+		id   int64 // 0: the online song
+		auto bool
+	}{{0, false}, {9, false}, {2, true}, {1, true}, {9, true}, {2, true}} {
+		end(EndPlayed)
+		r := sp.last()
+		if id := q.ids[q.pos]; q.aside != (want.id == 0) || want.id != 0 && id != want.id || r.Song.Auto != want.auto || !r.Follows {
+			t.Fatal(i, id, q.aside, r.Song.Auto, r.Follows)
+		}
+		end = r.Ended
+	}
+}

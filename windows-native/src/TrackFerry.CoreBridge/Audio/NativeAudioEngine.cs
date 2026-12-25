@@ -441,29 +441,38 @@ public sealed class NativeAudioEngine : IAudioEngine
         if (IsNativeActiveForCurrentTrack &&
             TfAudioNative.tf_audio_desktop_read_clock_snapshot(_nativeHandle!, out var snap) == TfNativeStatus.Ok)
         {
-            var raiseEnded = false;
-            lock (_nativeStateLock)
-            {
-                if (snap.IsPlaying != 0)
-                {
-                    _nativeWasPlaying = true;
-                }
-                else if (_nativeWasPlaying && !_nativeTrackEndedRaised &&
-                         snap.DurationSeconds > 0.5 &&
-                         snap.PositionSeconds >= snap.DurationSeconds - 0.6)
-                {
-                    _nativeWasPlaying = false;
-                    _nativeTrackEndedRaised = true;
-                    raiseEnded = true;
-                }
-            }
-            if (raiseEnded)
+            if (ReachedEnd(snap))
             {
                 ThreadPool.QueueUserWorkItem(_ => TrackEnded?.Invoke(this, EventArgs.Empty));
             }
             return snap;
         }
         return _fallback.ReadClockSnapshot();
+    }
+
+    /// <summary>
+    /// 这次读到的时钟是否说明一首刚放完，每首只答一次“是”。
+    /// 放完时引擎把总长改成实际放到的位置，短片段的总长可以不到半秒；总长为 0 是还没放或没放出来。
+    /// </summary>
+    internal bool ReachedEnd(in TfAudioClockSnapshot snap)
+    {
+        lock (_nativeStateLock)
+        {
+            if (snap.IsPlaying != 0)
+            {
+                _nativeWasPlaying = true;
+                return false;
+            }
+            if (!_nativeWasPlaying || _nativeTrackEndedRaised ||
+                snap.DurationSeconds <= 0 || snap.PositionSeconds <= 0 ||
+                snap.PositionSeconds < snap.DurationSeconds - 0.6)
+            {
+                return false;
+            }
+            _nativeWasPlaying = false;
+            _nativeTrackEndedRaised = true;
+            return true;
+        }
     }
 
     public bool TryCopySpectrum(Span<float> destination32, out float peakLeft, out float peakRight)

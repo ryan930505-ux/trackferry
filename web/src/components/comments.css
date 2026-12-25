@@ -40,7 +40,7 @@
 
 @media (max-width: 760px) {
   /* 手机：只在靠右一侧升起，字小、底色更实，透过模糊还能看到下面的歌词 */
-  .bubbles { height: auto; left: var(--gut); right: var(--gut); width: auto; top: calc(env(safe-area-inset-top) + 150px); bottom: calc(env(safe-area-inset-bottom) + 300px); }
+  .bubbles { height: auto; left: var(--gut); right: var(--gut); width: auto; top: calc(var(--safe-top) + 150px); bottom: calc(env(safe-area-inset-bottom) + 300px); }
   .bub-track { left: calc(38% + var(--x) * .3); max-width: calc(62% - var(--x) * .3); }
   .bub { max-width: 100%; padding: 8px 12px 7px; background: var(--bub-mobile-bg); }
   .bub p { font-size: 13px; -webkit-line-clamp: 2; }

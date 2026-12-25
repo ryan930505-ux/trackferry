@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Data;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using System.Text.Json;
@@ -31,7 +32,48 @@ public sealed partial class TrackTableView : UserControl
         InitializeComponent();
         TracksListView.ItemsSource = ViewModel.DisplayedTracks;
         SizeChanged += OnViewSizeChanged;
+        Loaded += (_, _) =>
+        {
+            _services.MvTracks.Changed -= MarkMvs;
+            _services.MvTracks.Changed += MarkMvs;
+            MarkMvs();
+        };
+        Unloaded += (_, _) => _services.MvTracks.Changed -= MarkMvs;
     }
+
+    private bool _picking;
+
+    /// <summary>选了好几首时是在挑歌，小标先收起来。</summary>
+    private void OnTracksSelectionChanged(object sender, SelectionChangedEventArgs args)
+    {
+        var picking = TracksListView.SelectedItems.Count > 1;
+        if (picking == _picking) return;
+        _picking = picking;
+        MarkMvs();
+    }
+
+    /// <summary>清单变了，把已经在屏幕上的行重新标一遍；其余的滚到时再标。</summary>
+    private void MarkMvs()
+    {
+        if (TracksListView.ItemsPanelRoot is not Panel panel) return;
+        foreach (var child in panel.Children)
+            if (child is ListViewItem { ContentTemplateRoot: { } root } row && TracksListView.ItemFromContainer(row) is TrackItem track) MarkMv(root, track);
+    }
+
+    private void MarkMv(DependencyObject root, TrackItem track)
+    {
+        if (FindDescendant<Button>(root, "RowMvMark") is { } mark)
+            MvMark.Apply(mark, track, !_picking && _services.MvTracks.Has(track.Id));
+    }
+
+    private void OnRowMvClick(object sender, RoutedEventArgs e)
+    {
+        if (!_picking && sender is FrameworkElement { DataContext: TrackItem track } && _services.MvTracks.Has(track.Id))
+            _services.MainWindow?.OpenMv(track);
+    }
+
+    private void OnRowMvTapped(object sender, TappedRoutedEventArgs e) => e.Handled = true;
+    private void OnRowMvDoubleTapped(object sender, DoubleTappedRoutedEventArgs e) => e.Handled = true;
 
     public void BindTracks(IReadOnlyList<TrackItem> tracks, string? playlistId = null, bool ordered = false)
     {
@@ -109,7 +151,7 @@ public sealed partial class TrackTableView : UserControl
     private void OnContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
     {
         if (args.InRecycleQueue || args.Item is not TrackItem track) return;
-        args.ItemContainer.IsEnabled = !track.IsMissing;
+        args.ItemContainer.IsEnabled = track.CanPlay;
         if (_nextPage is not null && args.ItemIndex >= ViewModel.DisplayedTracks.Count - 16)
             _ = LoadPageAsync(_pageGeneration);
         if (args.ItemContainer?.ContentTemplateRoot is DependencyObject root)
@@ -127,6 +169,7 @@ public sealed partial class TrackTableView : UserControl
                 var srcKey = track.EffectiveSourceKey;
                 srcIcon.SetSource(track.IsMissing ? null : srcKey, track.Origin, size: 13);
             }
+            MarkMv(root, track);
         }
     }
 
@@ -177,16 +220,29 @@ public sealed partial class TrackTableView : UserControl
         DurationHeaderText.Text = Mark(TrackSortColumn.Duration, "操作 / 时长");
     }
 
+    private async Task<List<PlaylistItem>> WritablePlaylistsAsync(IReadOnlyList<TrackItem> tracks)
+    {
+        var repository = _services.ActiveRepository;
+        var targets = await PlaylistTargets.ForAsync(repository, tracks);
+        return (await repository.GetPlaylistsAsync()).Where(targets.CanAdd).ToList();
+    }
+
     private async void OnRowAddToPlaylistClick(object sender, RoutedEventArgs e)
     {
-        if (sender is not FrameworkElement fe || fe.DataContext is not TrackItem track || _services.MainWindow is null) return;
-        var playlists = await _services.ActiveRepository.GetPlaylistsAsync();
+        if (sender is not FrameworkElement fe || fe.DataContext is not TrackItem { CanPlay: true } track || _services.MainWindow is not { } window) return;
+        var playlists = await WritablePlaylistsAsync([track]);
+        if (!IsLoaded || fe.XamlRoot is null || !ReferenceEquals(fe.DataContext, track)) return;
+        if (playlists.Count == 0)
+        {
+            await window.OpenAddToPlaylistSheetAsync(track);
+            return;
+        }
         var flyout = new MenuFlyout();
         foreach (var pl in playlists)
         {
             var target = pl;
             var item = new MenuFlyoutItem { Text = $"{target.Name}（{target.DisplayTrackCount} 首）" };
-            item.Click += async (_, _) => await _services.MainWindow.AddTrackToPlaylistWithDownloadAsync(track, target);
+            item.Click += async (_, _) => await window.AddSelectedTracksAsync([track], target);
             flyout.Items.Add(item);
         }
         flyout.ShowAt(fe);
@@ -194,7 +250,7 @@ public sealed partial class TrackTableView : UserControl
 
     private async void OnRowPushSpeakerClick(object sender, RoutedEventArgs e)
     {
-        if (sender is not FrameworkElement fe || fe.DataContext is not TrackItem track) return;
+        if (sender is not FrameworkElement fe || fe.DataContext is not TrackItem { CanPlay: true } track) return;
         var targets = await _services.ActiveRepository.GetOutputTargetsAsync();
         var flyout = new MenuFlyout();
         foreach (var target in targets)
@@ -207,7 +263,7 @@ public sealed partial class TrackTableView : UserControl
                 {
                     await _services.PlaybackStore.SelectOutputTargetAsync(t);
                     var idx = ViewModel.DisplayedTracks.IndexOf(track);
-                    await _services.PlaybackStore.PlayQueueAsync(ViewModel.DisplayedTracks.ToList(), Math.Max(0, idx), SourcePlaylistId, ordered: _sourceOrdered);
+                    if (idx >= 0) await _services.PlaybackStore.PlayQueueAsync(ViewModel.DisplayedTracks.ToList(), idx, SourcePlaylistId, ordered: _sourceOrdered);
                 }
                 else
                 {
@@ -227,7 +283,9 @@ public sealed partial class TrackTableView : UserControl
 
     private async void OnListDoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
     {
-        if (TracksListView.SelectedItem is TrackItem selected)
+        if (MvMark.FromButton(e.OriginalSource, TracksListView)) return;
+        // 禁用行不会改变旧选区，必须以实际双击的行决定播哪一首。
+        if (e.OriginalSource is FrameworkElement { DataContext: TrackItem { CanPlay: true } selected })
         {
             var idx = ViewModel.DisplayedTracks.IndexOf(selected);
             if (idx >= 0)
@@ -239,7 +297,8 @@ public sealed partial class TrackTableView : UserControl
 
     private void OnDragItemsStarting(object sender, DragItemsStartingEventArgs e)
     {
-        var ids = e.Items.OfType<TrackItem>().Select(t => t.Id).ToList();
+        var ids = e.Items.OfType<TrackItem>().Where(t => t.CanPlay).Select(t => t.Id).ToList();
+        if (ids.Count != e.Items.Count) { e.Cancel = true; return; }
         if (ids.Count > 0)
         {
             e.Data.SetText(string.Join(",", ids));
@@ -249,15 +308,15 @@ public sealed partial class TrackTableView : UserControl
 
     private async void OnListRightTapped(object sender, RightTappedRoutedEventArgs e)
     {
-        if (e.OriginalSource is FrameworkElement fe && fe.DataContext is TrackItem clicked)
+        if (e.OriginalSource is not FrameworkElement { DataContext: TrackItem { CanPlay: true } clicked }) return;
+        if (!TracksListView.SelectedItems.Contains(clicked))
         {
-            if (!TracksListView.SelectedItems.Contains(clicked))
-            {
-                TracksListView.SelectedItem = clicked;
-            }
+            TracksListView.SelectedItem = clicked;
         }
 
-        var selected = TracksListView.SelectedItems.OfType<TrackItem>().ToList();
+        var selected = TracksListView.SelectedRanges
+            .SelectMany(range => Enumerable.Range(range.FirstIndex, (int)range.Length))
+            .OrderBy(index => index).Select(index => ViewModel.DisplayedTracks[index]).Where(t => t.CanPlay).ToList();
         if (selected.Count == 0) return;
 
         var primary = selected[0];
@@ -266,6 +325,13 @@ public sealed partial class TrackTableView : UserControl
         var playNow = new MenuFlyoutItem { Text = selected.Count > 1 ? $"立即播放已选 {selected.Count} 首" : "立即播放" };
         playNow.Click += async (_, _) => await _services.PlaybackStore.PlayQueueAsync(selected, 0, SourcePlaylistId, ordered: _sourceOrdered);
         flyout.Items.Add(playNow);
+
+        if (selected.Count == 1 && _services.MvTracks.Has(primary.Id))
+        {
+            var watch = new MenuFlyoutItem { Text = "看 MV" };
+            watch.Click += (_, _) => _services.MainWindow?.OpenMv(primary);
+            flyout.Items.Add(watch);
+        }
 
         var playNext = new MenuFlyoutItem { Text = "下一首播放" };
         playNext.Click += async (_, _) =>
@@ -298,27 +364,44 @@ public sealed partial class TrackTableView : UserControl
         };
         flyout.Items.Add(playLast);
 
-        var playlists = await _services.ActiveRepository.GetPlaylistsAsync();
+        if (!_services.IsSandboxMode && _services.MainWindow is { } window &&
+            selected.All(x => long.TryParse(x.Id, out var id) && id > 0))
+        {
+            var selectLoaded = new MenuFlyoutItem { Text = "全选已加载的歌曲（最多 2,000 首）" };
+            selectLoaded.Click += (_, _) =>
+            {
+                // 按连续的一段一段选，几千首也只通知几次
+                var rows = ViewModel.DisplayedTracks;
+                if (rows.Count == 0) return;
+                TracksListView.DeselectRange(new ItemIndexRange(0, (uint)rows.Count));
+                var picked = 0;
+                for (var i = 0; i < rows.Count && picked < 2000; i++)
+                {
+                    var from = i;
+                    while (i < rows.Count && picked < 2000 && rows[i].CanPlay && long.TryParse(rows[i].Id, out var id) && id > 0) { i++; picked++; }
+                    if (i > from) TracksListView.SelectRange(new ItemIndexRange(from, (uint)(i - from)));
+                }
+                window.ShowToast($"已选 {picked} 首");
+            };
+            flyout.Items.Add(selectLoaded);
+            var choose = new MenuFlyoutItem { Text = $"加入或新建歌单（已选 {selected.Count} 首）" };
+            choose.Click += async (_, _) => await window.ChoosePlaylistForTracksAsync(selected);
+            flyout.Items.Add(choose);
+        }
+        var playlists = await WritablePlaylistsAsync(selected);
         if (playlists.Count > 0 && _services.MainWindow is not null)
         {
             var addSub = new MenuFlyoutSubItem
             {
                 Text = selected.Count > 1
-                    ? $"加入歌单（已选 {selected.Count} 首，在线自动先下载）"
-                    : "加入歌单（在线自动先下载）"
+                    ? $"加入歌单（已选 {selected.Count} 首）"
+                    : "加入歌单"
             };
             foreach (var pl in playlists)
             {
                 var target = pl;
                 var plItem = new MenuFlyoutItem { Text = target.Name };
-                plItem.Click += async (_, _) =>
-                {
-                    // T9：多选时依次提交全部选中曲目，而非只提交第一首
-                    foreach (var track in selected)
-                    {
-                        await _services.MainWindow.AddTrackToPlaylistWithDownloadAsync(track, target);
-                    }
-                };
+                plItem.Click += async (_, _) => await _services.MainWindow.AddSelectedTracksAsync(selected, target);
                 addSub.Items.Add(plItem);
             }
             flyout.Items.Add(addSub);
@@ -342,6 +425,7 @@ public sealed partial class TrackTableView : UserControl
         };
         flyout.Items.Add(downloadItem);
 
+        if (!IsLoaded || TracksListView.XamlRoot is null) return;
         flyout.ShowAt(TracksListView, e.GetPosition(TracksListView));
     }
 }

@@ -3,7 +3,7 @@ import { deviceTitle } from './copy';
 import { choose, connected, HERE, lookAt, useChosen, usePick } from './ear';
 import { hereName, hereSong, useHere } from './here';
 import { onDeck, songOf, useLive } from './live';
-import { alsoPlaying, barOutput, shownOutput, type OutputNow } from './output-rule';
+import { alsoPlaying, barOutput, heardSpeaker, shownOutput, type OutputNow } from './output-rule';
 import { tvTarget, useTVOutputs } from './tv';
 
 export interface Output extends OutputNow {
@@ -60,5 +60,5 @@ export function useEar(devices: Device[], playback = false): [string, (id: strin
   const id = useChosen();
   const target = useTarget(devices);
   if (playback) return target;
-  return [id === HERE || id.startsWith('tv:') || connected(devices).some((d) => d.device_id === id) ? id : '', choose];
+  return [heardSpeaker(id, new Set(connected(devices).map((d) => d.device_id))), choose];
 }

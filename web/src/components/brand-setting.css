@@ -1,0 +1,148 @@
+#set-brand .st-body { container-type: inline-size; }
+
+.brand-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@container (max-width: 560px) {
+  .brand-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+.brand-card.brand-custom {
+  grid-column: 1 / -1;
+  flex-direction: row;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+
+.brand-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 12px 10px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+  color: var(--ink);
+  text-align: center;
+  cursor: pointer;
+  transition: border-color .16s ease, background .16s ease, transform .16s ease;
+}
+
+.brand-card:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--stone) 55%, var(--line));
+}
+
+.brand-card.on {
+  border-color: var(--stone);
+  background: color-mix(in srgb, var(--stone) 12%, transparent);
+  box-shadow: 0 0 0 1px var(--stone);
+}
+
+.brand-thumb {
+  width: 64px;
+  height: 64px;
+  display: grid;
+  place-items: center;
+}
+
+.brand-thumb img, .brand-thumb .fish {
+  width: 60px;
+  height: 60px;
+  object-fit: contain;
+  display: block;
+}
+
+.brand-card b {
+  font-size: 13.5px;
+  font-weight: 560;
+}
+
+.brand-card small {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--ink3);
+}
+
+.brand-upload-row {
+  align-items: center;
+}
+
+.brand-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.brand-crop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.brand-crop-stage {
+  position: relative;
+  border-radius: 16px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  touch-action: none;
+  cursor: grab;
+  background-image:
+    linear-gradient(45deg, color-mix(in srgb, var(--ink) 10%, transparent) 25%, transparent 25%),
+    linear-gradient(-45deg, color-mix(in srgb, var(--ink) 10%, transparent) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, color-mix(in srgb, var(--ink) 10%, transparent) 75%),
+    linear-gradient(-45deg, transparent 75%, color-mix(in srgb, var(--ink) 10%, transparent) 75%);
+  background-size: 18px 18px;
+  background-position: 0 0, 0 9px, 9px -9px, -9px 0;
+}
+
+.brand-crop-stage:active {
+  cursor: grabbing;
+}
+
+.brand-crop-stage canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.brand-crop-safe {
+  position: absolute;
+  inset: 16px;
+  border-radius: 14px;
+  border: 1.5px dashed color-mix(in srgb, var(--stone) 72%, transparent);
+  pointer-events: none;
+}
+
+.brand-crop-zoom {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  max-width: 280px;
+  font-size: 13px;
+  color: var(--ink2);
+}
+
+.brand-crop-zoom input {
+  flex: 1;
+  accent-color: var(--stone);
+}
+
+.brand-crop-zoom em {
+  font-style: normal;
+  min-width: 42px;
+  text-align: right;
+  font-size: 12px;
+}
+
+.brand-crop-acts {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  width: 100%;
+}

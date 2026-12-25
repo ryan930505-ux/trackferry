@@ -35,6 +35,8 @@
                     PlaceholderForeground="{ThemeResource TfInk2Brush}"
                     PlaceholderText="筛选歌名、歌手或拼音首字母"
                     TextChanged="OnFilterTextChanged" />
+                <Button x:Name="ImportPlaylistTopBtn" Style="{StaticResource TfSecondaryButtonStyle}" Content="导入歌单" Click="OnImportPlaylistClick" Visibility="Collapsed" />
+                <Button x:Name="ExportFavoritesTopBtn" Style="{StaticResource TfSecondaryButtonStyle}" Content="导出收藏" Click="OnExportFavoritesClick" Visibility="Collapsed" />
                 <Button x:Name="RandomAllButton" Style="{StaticResource TfSecondaryButtonStyle}" Content="随机播放" Click="OnRandomLibraryClick" Visibility="Collapsed" />
                 <Button x:Name="PlayAllButton" Style="{StaticResource TfPrimaryButtonStyle}" Content="播放全部" Click="OnPlayAllClick" />
             </StackPanel>
@@ -45,6 +47,7 @@
             <StackPanel x:Name="SubTabRow" Orientation="Horizontal" Spacing="2">
                 <Button x:Name="TabWallBtn" Content="曲库" Tag="wall" Click="OnSubTabClick" />
                 <Button x:Name="TabAllBtn" Content="全部歌曲" Tag="tracks" Click="OnSubTabClick" />
+                <Button x:Name="TabFoldersBtn" Content="文件夹" Tag="folders" Click="OnSubTabClick" Visibility="Collapsed" />
                 <Button x:Name="TabAlbumsBtn" Content="专辑" Tag="albums" Click="OnSubTabClick" />
                 <Button x:Name="TabArtistsBtn" Content="歌手" Tag="artists" Click="OnSubTabClick" />
                 <Button x:Name="TabPlaylistsBtn" Content="歌单" Tag="playlists" Click="OnSubTabClick" />
@@ -97,6 +100,7 @@
                                 <TextBlock Text="收藏的" FontSize="18" FontWeight="Bold" Foreground="{ThemeResource TfInkBrush}" VerticalAlignment="Center" />
                                 <TextBlock x:Name="WallFavCountText" FontSize="13" Foreground="{ThemeResource TfInk2Brush}" VerticalAlignment="Center" />
                                 <Button Style="{StaticResource TfSecondaryButtonStyle}" Content="播放收藏" Click="OnWallPlayFavsClick" FontSize="12" />
+                                <Button Style="{StaticResource TfSecondaryButtonStyle}" Content="导出" Click="OnExportFavoritesClick" FontSize="12" />
                             </StackPanel>
                             <Button Style="{StaticResource TfIconButtonStyle}" Content="看全部" Tag="favorites" Click="OnWallJumpTabClick" HorizontalAlignment="Right" FontSize="12.5" Foreground="{ThemeResource TfInk2Brush}" />
                         </Grid>
@@ -117,6 +121,7 @@
                                 <TextBlock Text="歌单" FontSize="18" FontWeight="Bold" Foreground="{ThemeResource TfInkBrush}" VerticalAlignment="Center" />
                                 <TextBlock x:Name="WallPlaylistCountText" FontSize="13" Foreground="{ThemeResource TfInk2Brush}" VerticalAlignment="Center" />
                                 <Button Style="{StaticResource TfSecondaryButtonStyle}" Content="新建歌单" Click="OnWallCreatePlaylistClick" FontSize="12" />
+                                <Button Style="{StaticResource TfSecondaryButtonStyle}" Content="导入歌单" Click="OnImportPlaylistClick" FontSize="12" />
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="4">
                                 <Button Style="{StaticResource TfIconButtonStyle}" Content="看全部" Tag="playlists" Click="OnWallJumpTabClick" FontSize="12.5" Foreground="{ThemeResource TfInk2Brush}" />
@@ -313,6 +318,231 @@
                     <Border Height="116" />
                 </GridView.Footer>
             </GridView>
+
+            <!-- 双栏文件夹视图（左侧可折叠完整目录树 + 右侧目录详情、智能播放、顺序与进度规则、子目录与曲目） -->
+            <Grid x:Name="FoldersView" Visibility="Collapsed" ColumnSpacing="16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition x:Name="FoldersSidebarCol" Width="296" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <!-- 左侧目录树面板 -->
+                <Border
+                    x:Name="FoldersSidebarBorder"
+                    Grid.Column="0"
+                    Margin="0,0,0,108"
+                    Padding="12"
+                    CornerRadius="18"
+                    Background="{ThemeResource TfElevatedBrush}"
+                    BorderBrush="{ThemeResource TfLineBrush}"
+                    BorderThickness="1">
+                    <Grid RowSpacing="10">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <Grid>
+                            <TextBlock x:Name="FolderTreeSummaryText" FontSize="12" Foreground="{ThemeResource TfInk2Brush}" VerticalAlignment="Center" />
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="4">
+                                <Button Style="{StaticResource TfSecondaryButtonStyle}" Content="展开" FontSize="11.5" Padding="8,3" Click="OnExpandAllFoldersClick" />
+                                <Button Style="{StaticResource TfSecondaryButtonStyle}" Content="收起" FontSize="11.5" Padding="8,3" Click="OnCollapseAllFoldersClick" />
+                            </StackPanel>
+                        </Grid>
+                        <TextBox
+                            x:Name="FolderTreeFilterBox"
+                            Grid.Row="1"
+                            PlaceholderText="过滤目录…"
+                            Foreground="{ThemeResource TfInkBrush}"
+                            PlaceholderForeground="{ThemeResource TfInk2Brush}"
+                            TextChanged="OnFolderTreeFilterChanged" />
+                        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+                            <StackPanel x:Name="FolderTreeStack" Spacing="2" />
+                        </ScrollViewer>
+                    </Grid>
+                </Border>
+
+                <!-- 右侧沉浸式目录舞台 -->
+                <ScrollViewer x:Name="FolderDetailScroll" Grid.Column="1" VerticalScrollBarVisibility="Auto" Margin="0,0,-24,0">
+                    <StackPanel Spacing="16" Padding="0,0,24,116">
+                        <!-- 顶栏：返回上级 + 面包屑 + 折叠侧栏按钮 -->
+                        <Grid ColumnSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <ScrollViewer HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
+                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <Button
+                                    x:Name="FolderUpBtn"
+                                    Visibility="Collapsed"
+                                    Style="{StaticResource TfIconButtonStyle}"
+                                    Width="32"
+                                    Height="32"
+                                    Padding="0"
+                                    ToolTipService.ToolTip="回到上一级目录"
+                                    AutomationProperties.Name="回到上一级目录"
+                                    Click="OnFolderUpClick">
+                                    <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE74A;" FontSize="12" />
+                                </Button>
+                                <StackPanel x:Name="FolderBreadcrumbPanel" Orientation="Horizontal" Spacing="3" VerticalAlignment="Center" />
+                            </StackPanel>
+                            </ScrollViewer>
+                            <Button Grid.Column="1"
+                                x:Name="FolderSidebarToggleBtn"
+                                HorizontalAlignment="Right"
+                                Style="{StaticResource TfSecondaryButtonStyle}"
+                                Content="收起目录树"
+                                Click="OnToggleFolderSidebarClick" />
+                        </Grid>
+
+                        <!-- Hero 头部与智能播放 -->
+                        <Border
+                            x:Name="FolderHeroCard"
+                            Padding="20"
+                            CornerRadius="20"
+                            Background="{ThemeResource TfElevatedBrush}"
+                            BorderBrush="{ThemeResource TfLineBrush}"
+                            BorderThickness="1">
+                            <StackPanel Spacing="14">
+                                <Grid ColumnSpacing="20">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="120" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Border
+                                        x:Name="FolderHeroArtHost"
+                                        Width="120"
+                                        Height="132"
+                                        VerticalAlignment="Center" />
+                                    <StackPanel Grid.Column="1" Spacing="6" VerticalAlignment="Center">
+                                        <TextBlock x:Name="FolderHeroTitle" FontSize="24" FontWeight="SemiBold" Foreground="{ThemeResource TfInkBrush}" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock x:Name="FolderHeroMeta" FontSize="13.5" Foreground="{ThemeResource TfInk2Brush}" />
+                                        <TextBlock x:Name="FolderHeroRuleHint" FontSize="12.5" Foreground="{ThemeResource TfStoneBrush}" Visibility="Collapsed" />
+                                        <controls:ListAboutView x:Name="FolderAboutView" />
+                                        <StackPanel x:Name="FolderHeroActions" Orientation="Vertical" HorizontalAlignment="Left" Spacing="6" Margin="0,6,0,0" />
+                                    </StackPanel>
+                                </Grid>
+
+                                <!-- 跨设备续播胶囊 -->
+                                <Border
+                                    x:Name="FolderResumeBanner"
+                                    Visibility="Collapsed"
+                                    Padding="14,12"
+                                    CornerRadius="14"
+                                    Background="{ThemeResource TfGlassFillBrush}"
+                                    BorderBrush="{ThemeResource TfStoneBrush}"
+                                    BorderThickness="1">
+                                    <Grid ColumnSpacing="12">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Spacing="4" VerticalAlignment="Center">
+                                            <TextBlock x:Name="FolderResumeTitle" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TfInkBrush}" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock x:Name="FolderResumeSub" FontSize="12" Foreground="{ThemeResource TfInk2Brush}" />
+                                            <ProgressBar x:Name="FolderResumeBar" Minimum="0" Maximum="100" Value="0" Height="4" MaxWidth="300" HorizontalAlignment="Left" />
+                                        </StackPanel>
+                                        <Button x:Name="FolderResumeBtn" Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource TfPrimaryButtonStyle}" Content="继续播放" Click="OnFolderResumeClick" />
+                                    </Grid>
+                                </Border>
+
+                                <!-- 顺序与进度 / 排除随机规则折叠区 -->
+                                <Expander x:Name="FolderRulesExpander" Header="顺序与进度 · 排除随机" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                                    <StackPanel Spacing="10" Padding="4,8">
+                                        <Border x:Name="FolderInheritBanner" Visibility="Collapsed" Padding="10,8" CornerRadius="10" Background="{ThemeResource TfGlassFillBrush}">
+                                            <Grid>
+                                                <TextBlock x:Name="FolderInheritText" FontSize="12.5" Foreground="{ThemeResource TfInkBrush}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                                <Button x:Name="FolderInheritJumpBtn" HorizontalAlignment="Right" Style="{StaticResource TfSecondaryButtonStyle}" Content="前往上级目录" Click="OnFolderInheritJumpClick" />
+                                            </Grid>
+                                        </Border>
+                                        <ToggleSwitch x:Name="FolderRandomExcludeToggle" Header="此目录及子目录不参与音乐随机（自动向下继承）" Toggled="OnFolderRandomExcludeToggled" />
+                                        <ToggleSwitch x:Name="FolderOrderedToggle" Header="按顺序播放一次（仅作用于当前目录）" Toggled="OnFolderListeningToggled" />
+                                        <ToggleSwitch x:Name="FolderRememberToggle" Header="跨设备记住播放进度（仅作用于当前目录）" Toggled="OnFolderListeningToggled" />
+                                        <ToggleSwitch x:Name="FolderByTitleToggle" Header="默认按歌名排序" Toggled="OnFolderListeningToggled" />
+                                        <TextBlock x:Name="FolderRuleErrorText" FontSize="12" Foreground="{ThemeResource TfBadBrush}" Visibility="Collapsed" />
+                                    </StackPanel>
+                                </Expander>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 子文件夹区 -->
+                        <StackPanel x:Name="FolderChildrenSection" Spacing="12" Visibility="Collapsed">
+                            <Grid>
+                                <TextBlock x:Name="FolderChildrenHeader" FontSize="16.5" FontWeight="SemiBold" Foreground="{ThemeResource TfInkBrush}" VerticalAlignment="Center" />
+                                <StackPanel x:Name="FolderChildSortPanel" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="6">
+                                    <Button x:Name="FolderChildSortNameBtn" Tag="name" Content="名称" FontSize="12" Padding="10,4" Click="OnFolderChildSortClick" />
+                                    <Button x:Name="FolderChildSortAddedBtn" Tag="added" Content="最新" FontSize="12" Padding="10,4" Click="OnFolderChildSortClick" />
+                                    <Button x:Name="FolderChildSortTracksBtn" Tag="tracks" Content="曲目数" FontSize="12" Padding="10,4" Click="OnFolderChildSortClick" />
+                                </StackPanel>
+                            </Grid>
+                            <StackPanel x:Name="FolderChildrenStack" Spacing="16" SizeChanged="OnFolderChildrenSizeChanged" />
+                        </StackPanel>
+
+                        <!-- 本层歌曲 -->
+                        <StackPanel x:Name="FolderTracksSection" Spacing="10" Visibility="Collapsed">
+                            <StackPanel Spacing="8">
+                                <TextBlock x:Name="FolderTracksHeader" FontSize="16.5" FontWeight="SemiBold" Foreground="{ThemeResource TfInkBrush}" VerticalAlignment="Center" />
+                                <TextBox x:Name="FolderTracksFilterBox" PlaceholderText="定位歌曲，按本层顺序连播" TextChanged="OnFolderTracksFilterChanged" />
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button x:Name="FolderPickBtn" Content="多选" Click="OnFolderPickClick" />
+                                    <Button x:Name="FolderPickAllBtn" Content="全选" Visibility="Collapsed" Click="OnFolderPickAllClick" />
+                                    <Button x:Name="FolderAddBtn" Content="加入歌单" Visibility="Collapsed" Click="OnFolderAddClick" />
+                                    <Button x:Name="FolderTrackSortSourceBtn" Tag="source" Content="原序" FontSize="12" Padding="10,4" Click="OnFolderTrackSortClick" />
+                                    <Button x:Name="FolderTrackSortTitleBtn" Tag="title" Content="名称" FontSize="12" Padding="10,4" Click="OnFolderTrackSortClick" />
+                                    <Button x:Name="FolderTrackSortAddedBtn" Tag="added" Content="最新" FontSize="12" Padding="10,4" Click="OnFolderTrackSortClick" />
+                                </StackPanel>
+                            </StackPanel>
+                            <ListView x:Name="FolderTracksList" MaxHeight="540" SelectionMode="None" IsItemClickEnabled="True"
+                                      ItemClick="OnFolderTrackClicked" ContainerContentChanging="OnFolderTrackChanging" RightTapped="OnFolderTrackRightTapped">
+                                <ListView.ItemContainerStyle>
+                                    <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                    </Style>
+                                </ListView.ItemContainerStyle>
+                                <ListView.ItemTemplate>
+                                    <DataTemplate x:DataType="models:TrackItem">
+                                        <Grid Padding="4,6" ColumnSpacing="12">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="46" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <Border CornerRadius="8" Height="46">
+                                                <Image x:Name="FolderTrackCover" Stretch="UniformToFill" />
+                                            </Border>
+                                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                <TextBlock Text="{x:Bind Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="*" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <Button x:Name="FolderMvMark" Style="{StaticResource TfIconButtonStyle}" Visibility="Collapsed" Margin="0,0,6,0" Padding="4,0" MinWidth="0" MinHeight="0" CornerRadius="4" BorderThickness="1" BorderBrush="{ThemeResource TfInk3Brush}" VerticalAlignment="Center" Click="OnFolderMvClick" Tapped="OnFolderMvTapped" DoubleTapped="OnFolderMvDoubleTapped" ToolTipService.ToolTip="看 MV" AutomationProperties.Name="看 MV">
+                                                        <TextBlock Text="MV" FontSize="10" FontWeight="SemiBold" Foreground="{ThemeResource TfInk2Brush}" />
+                                                    </Button>
+                                                    <TextBlock Grid.Column="1" FontSize="12" Foreground="{ThemeResource TfInk2Brush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center">
+                                                        <Run Text="{x:Bind ArtistName}" /><Run Text=" · " /><Run Text="{x:Bind AlbumTitle}" />
+                                                    </TextBlock>
+                                                </Grid>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                                                <TextBlock Text="{x:Bind DurationLabel}" HorizontalAlignment="Right" />
+                                                <TextBlock Text="{x:Bind AudioSpecLabel}" FontSize="11" Foreground="{ThemeResource TfInk2Brush}" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ListView.ItemTemplate>
+                            </ListView>
+                        </StackPanel>
+
+                        <StackPanel x:Name="FolderEmptyPanel" Visibility="Collapsed" Spacing="10" HorizontalAlignment="Center" Margin="0,36,0,0">
+                            <TextBlock x:Name="FolderEmptyHint" FontSize="14" Foreground="{ThemeResource TfInk2Brush}" HorizontalAlignment="Center" />
+                            <Button x:Name="FolderResetRootBtn" Visibility="Collapsed" HorizontalAlignment="Center" Style="{StaticResource TfPrimaryButtonStyle}" Content="回到根目录" Click="OnFolderResetRootClick" />
+                        </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
+            </Grid>
 
             <!-- 缺歌清单面板（对应 Web #/library/missing） -->
             <ScrollViewer x:Name="MissingScrollView" Visibility="Collapsed" Margin="0,0,-24,0">

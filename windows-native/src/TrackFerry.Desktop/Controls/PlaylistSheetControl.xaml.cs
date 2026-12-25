@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using TrackFerry.CoreBridge.Data;
 using TrackFerry.CoreBridge.Models;
 using TrackFerry.Desktop.Services;
 using Windows.System;
@@ -21,6 +22,7 @@ public sealed partial class PlaylistSheetControl : UserControl
     private readonly AppServices _services = AppServices.Instance;
     private readonly List<(PlaylistItem Playlist, string SourceId, string SourceName)> _allPlaylists = new();
     private TrackItem? _pendingTrack;
+    private PlaylistTargets _targets;
     private bool _createOnlyMode;
     private string _filterSource = "all";
     private string _newListDestId = "local";
@@ -38,19 +40,24 @@ public sealed partial class PlaylistSheetControl : UserControl
 
     public async Task OpenAddToAsync(TrackItem track)
     {
+        if (!track.CanPlay) return;
         var request = ++_request;
+        Visibility = Visibility.Collapsed;
         _pendingTrack = track;
         _createOnlyMode = false;
         _filterSource = "all";
         _newListDestId = "local";
 
         SheetTitleText.Text = $"把《{track.Title}》加入";
-        OnlineNoteText.Visibility = _services.CanUseHomeControl && IsOnlineTrack(track) ? Visibility.Visible : Visibility.Collapsed;
-
+        var targets = await PlaylistTargets.ForAsync(_services.ActiveRepository, [track]);
+        if (request != _request) return;
         var list = await _services.ActiveRepository.GetPlaylistsAsync();
         if (request != _request) return;
+        _targets = targets;
+        OnlineNoteText.Visibility = track.IsOnlineSource ? Visibility.Visible : Visibility.Collapsed;
+        OnlineNoteText.Text = targets.Server ? "选曲库服务器的歌单时，先经曲库服务器转存再加入。" : "在线歌曲可加入 TrackFerry 本地歌单。";
         _allPlaylists.Clear();
-        foreach (var playlist in list.Where(item => !item.IsReadOnly && item.CanManage))
+        foreach (var playlist in list.Where(targets.CanAdd))
         {
             var id = ResolvePlaylistSourceId(playlist);
             _allPlaylists.Add((playlist, id, id == "local" ? Local.Name : SourceNames.Of(id)));
@@ -62,6 +69,7 @@ public sealed partial class PlaylistSheetControl : UserControl
     public async Task OpenNewPlaylistAsync(string initialDestId = "local")
     {
         _pendingTrack = null;
+        _targets = new(true, true);
         _createOnlyMode = true;
         SheetTitleText.Text = "新建歌单";
         Visibility = Visibility.Visible;
@@ -84,8 +92,6 @@ public sealed partial class PlaylistSheetControl : UserControl
             RenderPickList();
         }
     }
-
-    private static bool IsOnlineTrack(TrackItem track) => track.IsOnlineSource;
 
     private static string ResolvePlaylistSourceId(PlaylistItem pl)
     {
@@ -125,7 +131,7 @@ public sealed partial class PlaylistSheetControl : UserControl
         NewListDestBar.Children.Clear();
         NewListDestHint.Text = "正在读取可用曲库…";
         NewListNameBox.Focus(FocusState.Programmatic);
-        IReadOnlyList<(string Id, string Name)> sources = _services.IsSandboxMode
+        IReadOnlyList<(string Id, string Name)> sources = !_targets.Server ? [(Local.Id, Local.Name)] : _services.IsSandboxMode
             ? [("local", Local.Name), ("feiniu", "飞牛音乐"), ("navidrome", "Navidrome")]
             : await _services.CoreRepository.GetPlaylistDestinationsAsync();
         if (request != _request) return;
@@ -133,6 +139,7 @@ public sealed partial class PlaylistSheetControl : UserControl
         _destinations.Clear();
         foreach (var (id, name) in sources)
         {
+            if (!_targets.CanCreateAt(id)) continue;
             _destinations.Add(id switch
             {
                 "local" => Local,
@@ -272,7 +279,7 @@ public sealed partial class PlaylistSheetControl : UserControl
             };
             card.PointerEntered += (_, _) => card.BorderBrush = new SolidColorBrush(p.Stone);
             card.PointerExited += (_, _) => card.BorderBrush = new SolidColorBrush(p.Line);
-            card.Tapped += async (_, _) => await CommitAddToPlaylistAsync(entry.Playlist, entry.SourceId);
+            card.Tapped += async (_, _) => await CommitAddToPlaylistAsync(entry.Playlist);
             PickListStack.Children.Add(card);
         }
     }
@@ -326,27 +333,13 @@ public sealed partial class PlaylistSheetControl : UserControl
         NewListDestHint.Text = current.Hint;
     }
 
-    private async Task CommitAddToPlaylistAsync(PlaylistItem playlist, string destSourceId)
+    private async Task CommitAddToPlaylistAsync(PlaylistItem playlist)
     {
         var track = _pendingTrack;
-        if (track is null) return;
+        if (track is null || !_targets.CanAdd(playlist) || _services.MainWindow is not { } window) return;
 
         Close();
-        if (_services.CanUseHomeControl && IsOnlineTrack(track) && destSourceId != "local")
-        {
-            _services.MainWindow?.ShowToast($"正在提交转存《{track.Title}》，入库后将自动写入「{playlist.Name}」…");
-            var res = await _services.ApiClient.AcquireTrackForPlaylistsAsync(track, new[] { playlist.Id });
-            _services.MainWindow?.ShowToast(res.Message);
-        }
-        else
-        {
-            var res = await _services.ApiClient.AddTrackToServerPlaylistsAsync(new[] { playlist.Id }, track);
-            if (_services.IsSandboxMode)
-            {
-                await _services.ActiveRepository.AddTrackToPlaylistAsync(playlist.Id, track.Id);
-            }
-            _services.MainWindow?.ShowToast(res.Message);
-        }
+        await window.AddSelectedTracksAsync([track], playlist);
         PlaylistsMutated?.Invoke(this, EventArgs.Empty);
     }
 
@@ -365,6 +358,17 @@ public sealed partial class PlaylistSheetControl : UserControl
         var request = _request;
         CreateListSubmitBtn.IsEnabled = false;
         NewListDestBar.IsHitTestVisible = false;
+        if (dest.Id != Local.Id && _pendingTrack is { IsOnlineSource: true } pending)
+        {
+            var targets = await PlaylistTargets.ForAsync(_services.ActiveRepository, [pending]);
+            if (request != _request) return;
+            if (!targets.CanCreateAt(dest.Id))
+            {
+                _services.MainWindow?.ShowToast("自动转存不可用，请选择本地歌单");
+                await OpenAddToAsync(pending);
+                return;
+            }
+        }
         PlaylistItem? created;
         if (_services.IsSandboxMode)
         {
@@ -388,7 +392,7 @@ public sealed partial class PlaylistSheetControl : UserControl
 
         if (_pendingTrack is not null)
         {
-            await CommitAddToPlaylistAsync(created, dest.Id);
+            await CommitAddToPlaylistAsync(created);
         }
         else
         {

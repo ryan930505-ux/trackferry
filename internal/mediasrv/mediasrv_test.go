@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"trackferry/internal/stream"
 )
 
 const secret = "s3cret-pass"
@@ -311,5 +313,53 @@ func TestJellyfinKey(t *testing.T) {
 	f.solo = true
 	if rep := j.LoginKey(ctx, srv.URL, "", "key999"); !rep.OK || rep.View.User != "me" {
 		t.Fatalf("the one enabled user: %+v", rep)
+	}
+}
+
+// The servers' 416 tells the player that the song ends there. Other refusals stay errors.
+func TestServersTellWhereTheSongEnds(t *testing.T) {
+	code := http.StatusRequestedRangeNotSatisfiable
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		w.Header().Set("Content-Range", "bytes */980")
+		w.WriteHeader(code)
+		io.WriteString(w, "not satisfiable")
+	}))
+	defer srv.Close()
+	a := &Account{URL: srv.URL, User: "me", Token: "fake"}
+	for name, open := range map[string]stream.Opener{
+		"Navidrome": func(ctx context.Context, rng string) (*http.Response, error) {
+			return (&Navidrome{base: base{acct: a}, http: srv.Client()}).Open(ctx, "a", rng)
+		},
+		"Jellyfin": func(ctx context.Context, rng string) (*http.Response, error) {
+			return (&Jellyfin{base: base{acct: a}, http: srv.Client()}).Open(ctx, "a", rng)
+		},
+		"Emby": func(ctx context.Context, rng string) (*http.Response, error) {
+			return (&Jellyfin{base: base{acct: a}, emby: true, http: srv.Client()}).Open(ctx, "a", rng)
+		},
+	} {
+		code = http.StatusRequestedRangeNotSatisfiable
+		s := stream.New("", t.TempDir())
+		s.RemotePrefixes = []string{"srv/"}
+		s.Remote = func(string) (stream.Opener, string) { return open, ".mp3" }
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Set("Range", "bytes=980-")
+		if err := s.SongHere(w, r, "srv/a.mp3", "x", false); err != nil {
+			t.Fatal(name, err)
+		}
+		if w.Code != code || w.Header().Get("Content-Range") != "bytes */980" || w.Body.Len() != 0 {
+			t.Errorf("%s: the player got %d %q %q", name, w.Code, w.Header().Get("Content-Range"), w.Body)
+		}
+		for _, rng := range []string{"", "bytes=0-"} {
+			if _, err := open(t.Context(), rng); err != ErrRefused {
+				t.Errorf("%s: 416 to a whole song (%q): %v", name, rng, err)
+			}
+		}
+		for _, code = range []int{http.StatusUnauthorized, http.StatusServiceUnavailable} {
+			if _, err := open(t.Context(), "bytes=980-"); err != ErrRefused {
+				t.Errorf("%s: %d: %v", name, code, err)
+			}
+		}
 	}
 }

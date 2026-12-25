@@ -1,3 +1,6 @@
 #!/usr/bin/env bash
-# The message: Chinese, detailed, real line breaks, no tool attribution.
-exec node "$(git rev-parse --show-toplevel)/scripts/check-commits.mjs" --file "$1"
+# The message: Chinese, detailed, real line breaks, no tool attribution, nothing private.
+set -euo pipefail
+root="$(git rev-parse --show-toplevel)"
+"$root/scripts/check-private.sh" "$1"
+exec node "$root/scripts/check-commits.mjs" --file "$1"

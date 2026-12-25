@@ -159,7 +159,7 @@ func (s *Server) trackTech(t store.TrackRow) techView {
 		if !filepath.IsLocal(filepath.FromSlash(t.Path)) {
 			return viewOf(tt, false)
 		}
-		if m, err := audio.ReadFile(filepath.Join(s.Config.MusicDir, filepath.FromSlash(t.Path)), ext); err == nil {
+		if m, err := audio.ReadFile(s.Library.File(t.Path), ext); err == nil {
 			tt.Kbps = m.Kbps
 			if m.SampleRate > 0 {
 				tt.SampleRate = m.SampleRate

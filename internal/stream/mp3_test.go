@@ -295,3 +295,156 @@ func TestMP3SetDir(t *testing.T) {
 		t.Error("a file that is not a copy went too")
 	}
 }
+
+// 上游只发响应头后卡死时，共享转码任务超时必须主动关闭输入流并立刻释放唯一槽位，
+// 紧接着下一首可及时拿到槽位；且同曲并发请求只打开一次上游。
+func TestMP3ConvertOpenAtReleasesSlotWhenUpstreamStalls(t *testing.T) {
+	m := NewMP3(fakeFFmpeg(t), t.TempDir(), 1<<20)
+	m.Limit = 180 * time.Millisecond
+
+	releaseUpstream := make(chan struct{})
+	defer close(releaseUpstream)
+	var openCount int
+	var mu sync.Mutex
+
+	stallSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		openCount++
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		select {
+		case <-releaseUpstream:
+		case <-r.Context().Done():
+		}
+	}))
+	defer stallSrv.Close()
+
+	var wg sync.WaitGroup
+	errs := make([]error, 3)
+	for i := range errs {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_, errs[idx] = m.ConvertOpenAt(context.Background(), "stall-song", func(ctx context.Context) (io.ReadCloser, error) {
+				req, err := http.NewRequestWithContext(ctx, http.MethodGet, stallSrv.URL, nil)
+				if err != nil {
+					return nil, err
+				}
+				resp, err := stallSrv.Client().Do(req)
+				if err != nil {
+					return nil, err
+				}
+				return resp.Body, nil
+			}, 320)
+		}(i)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err == nil {
+			t.Fatalf("caller %d expected timeout error, got nil", i)
+		}
+	}
+	mu.Lock()
+	opens := openCount
+	mu.Unlock()
+	if opens != 1 {
+		t.Fatalf("concurrent requests for same stalled song should open upstream once, got %d", opens)
+	}
+
+	// 紧接着下一首必须能在很短时间内拿到唯一槽位并完成转码（证明卡死上游没有占住槽位）
+	m.Limit = 2 * time.Second
+	nextCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := m.ConvertOpenAt(nextCtx, "healthy-next", func(context.Context) (io.ReadCloser, error) {
+		return io.NopCloser(strings.NewReader("ok-song")), nil
+	}, 320)
+	if err != nil || out == "" {
+		t.Fatalf("next song could not acquire slot promptly after stalled upstream timed out: out=%q err=%v", out, err)
+	}
+}
+
+// 本地 HLS 分片内容改变后缓存键必须变化；无 #EXT-X-ENDLIST 的直播流必须立即拒绝。
+func TestLocalHLSFingerprintDetectsSegmentChangeAndRejectsLive(t *testing.T) {
+	dir := t.TempDir()
+	seg := filepath.Join(dir, "seg0.ts")
+	vod := filepath.Join(dir, "vod.m3u8")
+	live := filepath.Join(dir, "live.m3u8")
+
+	if err := os.WriteFile(seg, []byte("aaaa"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	vodText := "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\nseg0.ts\n#EXT-X-ENDLIST\n"
+	if err := os.WriteFile(vod, []byte(vodText), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	liveText := "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\nseg0.ts\n"
+	if err := os.WriteFile(live, []byte(liveText), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	s := New("http://nas:1", dir)
+	s.MP3 = NewMP3(fakeFFmpeg(t), t.TempDir(), 1<<20)
+
+	k1, err := s.localKey("vod.m3u8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 仅替换分片（长度变了），清单本身不动
+	if err := os.WriteFile(seg, []byte("bbbbbbbb"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	k2, err := s.localKey("vod.m3u8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k1 == k2 {
+		t.Fatalf("localKey did not change after HLS segment changed: %s", k1)
+	}
+
+	// 无 #EXT-X-ENDLIST 的直播清单在转码前即被拒绝
+	_, err = s.mp3At(context.Background(), "live.m3u8", 320, false, false)
+	if err == nil || !strings.Contains(err.Error(), "直播") {
+		t.Fatalf("expected live HLS playlist rejected immediately, got err=%v", err)
+	}
+
+	// 多层主清单 → 子清单 → 分片：仅替换子清单下的分片，主清单 localKey 必须变化
+	subSeg := filepath.Join(dir, "sub0.ts")
+	subVod := filepath.Join(dir, "sub.m3u8")
+	master := filepath.Join(dir, "master.m3u8")
+	if err := os.WriteFile(subSeg, []byte("1111"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(subVod, []byte("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\nsub0.ts\n#EXT-X-ENDLIST\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(master, []byte("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000\nsub.m3u8\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mk1, err := s.localKey("master.m3u8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(subSeg, []byte("22222222"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mk2, err := s.localKey("master.m3u8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mk1 == mk2 {
+		t.Fatalf("master localKey did not change after child playlist segment updated: %s", mk1)
+	}
+
+	// 主清单指向无 #EXT-X-ENDLIST 的直播子清单也必须立即拒绝
+	liveMaster := filepath.Join(dir, "live-master.m3u8")
+	if err := os.WriteFile(liveMaster, []byte("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000\nlive.m3u8\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.mp3At(context.Background(), "live-master.m3u8", 320, false, false)
+	if err == nil || !strings.Contains(err.Error(), "直播") {
+		t.Fatalf("expected master playlist pointing to live child rejected immediately, got err=%v", err)
+	}
+}

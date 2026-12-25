@@ -42,6 +42,59 @@ public sealed partial class PlaybackStore
         return state;
     }
 
+    /// <summary>
+    /// 同步截取本机待播会话快照（最多保留围绕当前曲目的 maxTracks 首），用于正常退出后冷启动恢复关闭前那首歌与进度。
+    /// </summary>
+    public PlaybackUpdateState? CaptureSessionSnapshot(int maxTracks = 300)
+    {
+        var showRemote = ActiveOutputTarget.Kind != OutputTargetKind.LocalDesktop && _savedLocalQueue is not null;
+        var currentTrack = showRemote ? _savedLocalTrack : CurrentTrack;
+        IReadOnlyList<TrackItem>? sourceList = showRemote ? _savedLocalQueue : _queue;
+        if (currentTrack is null && (sourceList is null || sourceList.Count == 0)) return null;
+
+        var rawList = sourceList is { Count: > 0 } ? sourceList.ToList() : new List<TrackItem>();
+        var rawIndex = showRemote ? _savedLocalQueueIndex : CurrentQueueIndex;
+
+        if (currentTrack is not null)
+        {
+            if (rawIndex < 0 || rawIndex >= rawList.Count || rawList[rawIndex].Id != currentTrack.Id)
+            {
+                var found = rawList.FindIndex(t => t.Id == currentTrack.Id);
+                if (found >= 0) rawIndex = found;
+                else
+                {
+                    rawList.Insert(0, currentTrack);
+                    rawIndex = 0;
+                }
+            }
+        }
+        if (rawList.Count == 0) return null;
+        rawIndex = Math.Clamp(rawIndex, 0, rawList.Count - 1);
+
+        var cap = Math.Max(1, maxTracks);
+        var start = 0;
+        if (rawList.Count > cap)
+        {
+            start = Math.Clamp(rawIndex - 30, 0, rawList.Count - cap);
+            rawList = rawList.Skip(start).Take(cap).ToList();
+            rawIndex -= start;
+        }
+
+        var pos = showRemote ? _audioEngine.ReadClockSnapshot().PositionSeconds : DisplayedPositionSeconds;
+        if (double.IsNaN(pos) || double.IsInfinity(pos) || pos < 0) pos = 0;
+
+        return new PlaybackUpdateState(
+            Tracks: rawList,
+            Index: rawIndex,
+            PlaylistId: ActivePlaylistId,
+            AllLibrary: false,
+            TrackId: rawList[rawIndex].Id,
+            Playing: false,
+            Position: pos,
+            Mode: PlaybackMode,
+            ShuffleSeed: showRemote ? _savedShuffleSeed : _shuffleSeed);
+    }
+
     public async Task RestoreAfterUpdateAsync(PlaybackUpdateState state, string? savedOrder = null, CancellationToken ct = default)
     {
         PlaybackMode = state.Mode;
@@ -49,12 +102,17 @@ public sealed partial class PlaybackStore
         if (!state.AllLibrary)
         {
             if (state.Tracks.Count == 0) return;
+            var requested = state.Tracks[QueueRules.Start(state.Tracks.Count, state.Index)];
+            var sameTrack = requested.CanPlay && requested.Id == state.TrackId;
             if (state.Playing)
-                await PlayQueueAsync(state.Tracks, state.Index, state.PlaylistId, position, ct).ConfigureAwait(false);
+                await PlayQueueAsync(state.Tracks, state.Index, state.PlaylistId, sameTrack ? position : null, ct).ConfigureAwait(false);
             else
             {
                 await PrepareQueueAsync(state.Tracks, state.Index, state.PlaylistId, ct).ConfigureAwait(false);
-                await RunOnUiAsync(() => PositionSeconds = Math.Min(position.TotalSeconds, DurationSeconds));
+                await RunOnUiAsync(() =>
+                {
+                    if (sameTrack && CurrentTrack?.Id == state.TrackId) PositionSeconds = Math.Min(position.TotalSeconds, DurationSeconds);
+                });
             }
             return;
         }

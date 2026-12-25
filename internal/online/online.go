@@ -42,7 +42,10 @@ type Candidate struct {
 	Key        string        `json:"key,omitempty"` // names it to Take
 	ref        string        // second platform ID, when resolving needs one
 	Title      string        `json:"title"`
+	Also       string        `json:"also,omitempty"` // 首要译名，供展示（如 Hotel California（加州旅馆））
+	also       []string      // 全部译名与别名，用于歌名匹配
 	Artist     string        `json:"artist"`
+	singers    []string      // 平台给的歌手译名（如 Eagles 的“老鹰乐队”），用于歌手匹配
 	Duration   time.Duration `json:"-"`
 	DurationMS int64         `json:"duration_ms"`
 	Restricted bool          `json:"restricted"` // members only or paid
@@ -89,6 +92,12 @@ type Badged interface {
 // SlowSource 表示异地或实时聚合型音源，可声明比默认平台更宽裕的搜索超时预算。
 type SlowSource interface {
 	SearchBudget() time.Duration
+}
+
+// Preferred 表示音源当前处于优先状态（如已登录会员且开启优先的网易云）。
+// 只在内置平台之间生效，不压过用户自己添加的服务器（Labeled）。
+type Preferred interface {
+	Preferred() bool
 }
 
 // Kinds of failure.
@@ -158,6 +167,7 @@ type entry struct {
 const (
 	searchTimeout  = 2200 * time.Millisecond
 	totalBudget    = 5 * time.Second
+	preferWait     = time.Second
 	breakAfter     = 4
 	breakFor       = time.Minute
 	minFullShare   = 0.85
@@ -168,11 +178,12 @@ const (
 
 // Service asks all platforms. It is safe for concurrent use.
 type Service struct {
-	log   *slog.Logger
-	probe *http.Client
-	mu    sync.Mutex
-	srcs  []*entry
-	sem   chan struct{}
+	log        *slog.Logger
+	probe      *http.Client
+	preferWait time.Duration // 为 0 时使用 preferWait，便于测试调整
+	mu         sync.Mutex
+	srcs       []*entry
+	sem        chan struct{}
 
 	paceMu  sync.Mutex
 	pace    map[string]*pacer
@@ -505,9 +516,24 @@ func (s *Service) Find(ctx context.Context, readings []Reading, request string) 
 		}
 	}
 
+	// 排定本次核对顺序：用户自建服务器优先，其次是处于优先状态的内置平台，再是其余内置平台。
+	order := resolveOrder(srcs)
+	prefIdx := -1
+	if !split {
+		for _, i := range order {
+			if isPreferredSource(srcs[i].src) && len(hits[i]) > 0 && !hits[i][0].near && hasPlayable(hits[i]) {
+				prefIdx = i
+				break
+			}
+		}
+	}
+
 	type result struct {
-		i int
-		f *Found
+		i      int
+		f      *Found
+		state  string
+		detail string
+		ms     int64
 	}
 	rctx, stop := context.WithCancel(ctx)
 	defer stop()
@@ -515,10 +541,11 @@ func (s *Service) Find(ctx context.Context, readings []Reading, request string) 
 	turn := make(chan struct{}) // closed when the next platform may go, if they take turns
 	close(turn)
 	n := 0
-	for i, e := range srcs {
+	for _, i := range order {
 		if len(hits[i]) == 0 {
 			continue
 		}
+		e := srcs[i]
 		n++
 		mine, next := turn, make(chan struct{})
 		if split {
@@ -529,30 +556,133 @@ func (s *Service) Find(ctx context.Context, readings []Reading, request string) 
 			<-mine
 			start := time.Now()
 			f, state, detail := s.resolve(rctx, e, hits[i])
-			outs[i].State, outs[i].Detail = state, detail
-			outs[i].MS += time.Since(start).Milliseconds()
-			if f != nil && f.Near {
-				outs[i].Detail = "按听错一个字找到《" + f.Candidate.Title + "》"
-			}
 			if split && f != nil {
-				outs[i].Detail = "没说歌手，原唱说法不一，先放这家的首选"
 				stop()
 			}
-			if f != nil || rctx.Err() == nil {
-				tell(outs[i])
-			}
-			ch <- result{i, f}
+			ch <- result{i: i, f: f, state: state, detail: detail, ms: time.Since(start).Milliseconds()}
 		}()
 	}
+
 	var found *Found
-	for range n {
-		r := <-ch // every worker ends by the budget
-		if r.f != nil && found == nil {
+	var fallback *result
+	var waitTimer *time.Timer
+	var waitCh <-chan time.Time
+	defer func() {
+		if waitTimer != nil {
+			waitTimer.Stop()
+		}
+	}()
+	prefPending := prefIdx >= 0
+	waitTimedOut := false
+	for remaining := n; remaining > 0; {
+		select {
+		case <-waitCh:
+			waitCh = nil
+			waitTimedOut = true
+			if found == nil && fallback != nil {
+				found = fallback.f
+				outs[fallback.i].State = StateHit
+				outs[fallback.i].Detail = "网易云没来得及，放先到的"
+				if fallback.f.Near {
+					outs[fallback.i].Detail = "网易云没来得及，按听错一个字找到《" + fallback.f.Candidate.Title + "》"
+				}
+				tell(outs[fallback.i])
+				fallback = nil
+				stop()
+			}
+		case r := <-ch:
+			remaining--
+			outs[r.i].State, outs[r.i].Detail = r.state, r.detail
+			outs[r.i].MS += r.ms
+			if r.f != nil && r.f.Near {
+				outs[r.i].Detail = "按听错一个字找到《" + r.f.Candidate.Title + "》"
+			}
+			if split && r.f != nil {
+				outs[r.i].Detail = "没说歌手，原唱说法不一，先放这家的首选"
+			}
+
+			if r.i == prefIdx {
+				prefPending = false
+				if waitTimer != nil {
+					waitTimer.Stop()
+					waitCh = nil
+				}
+				if r.f != nil && found == nil {
+					found = r.f
+					if fallback != nil {
+						outs[r.i].Detail = "网易云会员优先"
+						outs[fallback.i].State, outs[fallback.i].Detail = StateSkipped, "先到了，等网易云会员版"
+						tell(outs[fallback.i])
+						fallback = nil
+					}
+					tell(outs[r.i])
+					stop()
+					continue
+				}
+				if found != nil {
+					if waitTimedOut && outs[r.i].State == StateSkipped {
+						outs[r.i].Detail = "没来得及，放了先到的"
+					} else if outs[r.i].State != StateRestricted && outs[r.i].State != StateTimeout && outs[r.i].State != StateError {
+						outs[r.i].State, outs[r.i].Detail = StateSkipped, "另一家先给出了完整音频"
+					}
+					tell(outs[r.i])
+					continue
+				}
+				tell(outs[r.i])
+				if fallback != nil {
+					found = fallback.f
+					outs[fallback.i].State = StateHit
+					outs[fallback.i].Detail = fallback.detail
+					if fallback.f.Near {
+						outs[fallback.i].Detail = "按听错一个字找到《" + fallback.f.Candidate.Title + "》"
+					}
+					tell(outs[fallback.i])
+					fallback = nil
+					stop()
+				}
+				continue
+			}
+
+			if found != nil {
+				if outs[r.i].State != StateRestricted {
+					outs[r.i].State, outs[r.i].Detail = StateSkipped, "另一家先给出了完整音频"
+				}
+				tell(outs[r.i])
+				continue
+			}
+
+			if r.f == nil {
+				tell(outs[r.i])
+				continue
+			}
+
+			if prefPending && !isOwnSource(srcs[r.i].src) {
+				if fallback == nil {
+					rc := r
+					fallback = &rc
+					outs[r.i].State, outs[r.i].Detail = StateAsking, "先到了，等网易云会员版"
+					tell(outs[r.i])
+					waitTimer = time.NewTimer(s.preferWaitDuration())
+					waitCh = waitTimer.C
+				} else {
+					outs[r.i].State, outs[r.i].Detail = StateSkipped, "另一家先给出了完整音频"
+					tell(outs[r.i])
+				}
+				continue
+			}
+
 			found = r.f
-			stop()
-		} else if found != nil && outs[r.i].State != StateRestricted {
-			outs[r.i].State, outs[r.i].Detail = StateSkipped, "另一家先给出了完整音频"
+			if fallback != nil {
+				outs[fallback.i].State, outs[fallback.i].Detail = StateSkipped, "另一家先给出了完整音频"
+				tell(outs[fallback.i])
+				fallback = nil
+			}
+			if waitTimer != nil {
+				waitTimer.Stop()
+				waitCh = nil
+			}
 			tell(outs[r.i])
+			stop()
 		}
 	}
 	if found != nil {
@@ -563,8 +693,104 @@ func (s *Service) Find(ctx context.Context, readings []Reading, request string) 
 	return found, outs
 }
 
+func (s *Service) preferWaitDuration() time.Duration {
+	if s.preferWait > 0 {
+		return s.preferWait
+	}
+	return preferWait
+}
+
+func isOwnSource(src Source) bool {
+	_, own := src.(Labeled)
+	return own
+}
+
+func isPreferredSource(src Source) bool {
+	if isOwnSource(src) {
+		return false
+	}
+	p, ok := src.(Preferred)
+	return ok && p.Preferred()
+}
+
+func resolveOrder(srcs []*entry) []int {
+	var own, pref, rest []int
+	for i, e := range srcs {
+		switch {
+		case isOwnSource(e.src):
+			own = append(own, i)
+		case isPreferredSource(e.src):
+			pref = append(pref, i)
+		default:
+			rest = append(rest, i)
+		}
+	}
+	out := make([]int, 0, len(srcs))
+	out = append(out, own...)
+	out = append(out, pref...)
+	out = append(out, rest...)
+	return out
+}
+
+func hasPlayable(hs []hit) bool {
+	for i, h := range hs {
+		if i == maxPerSource {
+			break
+		}
+		if !h.c.Restricted {
+			return true
+		}
+	}
+	return false
+}
+
 func shareArtist(a, b string) bool {
 	return names.SameArtist(a, b)
+}
+
+// ArtistTier 报告候选的歌手与 want 的匹配层级，平台给的译名也算。译名的英文简称不算，免得误认。
+func (c Candidate) ArtistTier(want string) names.MatchTier {
+	best := names.ArtistMatchTier(c.Artist, want)
+	for _, a := range c.singers {
+		if t := names.ArtistMatchTier(a, want); t >= names.MatchHanAlias {
+			best = max(best, t)
+		}
+	}
+	return best
+}
+
+func candidateTitles(c Candidate) []string {
+	var out []string
+	add := func(s string, split bool) {
+		if n := names.Norm(s); n != "" && !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+		if !split {
+			return
+		}
+		if p, _ := names.SplitTitle(s); p != "" {
+			if n := names.Norm(p); n != "" && !slices.Contains(out, n) {
+				out = append(out, n)
+			}
+		}
+	}
+	// 只拆主歌名的括号；译名、别名按原样比，免得“电影《X》主题曲”拆出“电影主题曲”去对歌名。
+	add(c.Title, true)
+	if c.Also != "" {
+		add(c.Also, false)
+	}
+	for _, a := range c.also {
+		add(a, false)
+	}
+	return out
+}
+
+func singerNames(c Candidate) []string {
+	var out []string
+	for _, a := range c.singers {
+		out = append(out, names.Artists(a)...)
+	}
+	return out
 }
 
 // choose keeps the candidates that are the requested song, in the platform's order.
@@ -575,8 +801,7 @@ func choose(cands []Candidate, readings []Reading, request string) []hit {
 		if names.VersionPenalty(c.Title, request) > 0 || strings.Contains(c.Title, "免费试听") {
 			continue
 		}
-		t, _ := names.SplitTitle(c.Title)
-		titles := []string{names.Norm(c.Title), names.Norm(t)}
+		titles := candidateTitles(c)
 		ok, withArtist, withLatin, near, nearArtist := false, false, false, false, false
 		for _, r := range readings {
 			want := names.Norm(r.Title)
@@ -585,7 +810,7 @@ func choose(cands []Candidate, readings []Reading, request string) []hit {
 					continue
 				}
 				if r.Artist != "" {
-					tier := names.ArtistMatchTier(c.Artist, r.Artist)
+					tier := c.ArtistTier(r.Artist)
 					switch {
 					case tier >= names.MatchHanAlias:
 						withArtist = withArtist || title == want
@@ -600,7 +825,7 @@ func choose(cands []Candidate, readings []Reading, request string) []hit {
 				}
 				ok = ok || title == want
 				near = near || names.NearTitle(title, want, false) || names.LooseTitle(title, want)
-				for _, a := range names.Artists(c.Artist) {
+				for _, a := range append(names.Artists(c.Artist), singerNames(c)...) {
 					withArtist = withArtist || a+title == want || title+a == want
 					if rest, cut := strings.CutPrefix(want, a); cut {
 						nearArtist = nearArtist || names.NearTitle(title, rest, true)
@@ -667,10 +892,14 @@ next:
 				continue next
 			}
 		}
-		t, _ := names.SplitTitle(c.Title)
+		titles := candidateTitles(*c)
 		same := false
 		for _, r := range readings {
-			same = same || names.Norm(r.Title) == names.Norm(c.Title) || names.Norm(r.Title) == names.Norm(t)
+			want := names.Norm(r.Title)
+			if want != "" && slices.Contains(titles, want) {
+				same = true
+				break
+			}
 		}
 		switch {
 		case names.VersionPenalty(c.Title, request) > 0 || strings.Contains(c.Title, "免费试听"):
@@ -689,11 +918,12 @@ func (s *Service) resolve(ctx context.Context, e *entry, hs []hit) (*Found, stri
 		if i == maxPerSource {
 			break
 		}
-		if ctx.Err() != nil {
-			return nil, StateSkipped, ""
-		}
+		// Known from the search: no request is made, so having been stopped changes nothing.
 		if h.c.Restricted {
 			continue
+		}
+		if ctx.Err() != nil {
+			return nil, StateSkipped, ""
 		}
 		st, err := s.resolveOne(ctx, e.src, h.c)
 		if err == nil {
@@ -1363,12 +1593,22 @@ const maxOffered = 600
 // Search lists what the enabled platforms offer for a free text, interleaved, and the
 // platforms that did not answer.
 func (s *Service) Search(ctx context.Context, q string) ([]Candidate, []Outcome) {
+	return s.SearchOnly(ctx, q, nil)
+}
+
+// SearchOnly 仅向指定集合内的已启用音源发起搜索（only 为 nil 时搜索全部已启用音源）。
+func (s *Service) SearchOnly(ctx context.Context, q string, only map[string]bool) ([]Candidate, []Outcome) {
 	srcs := s.all()
 	lists := make([][]Candidate, len(srcs))
 	outs := make([]Outcome, len(srcs))
 	var wg sync.WaitGroup
 	for i, e := range srcs {
-		outs[i] = Outcome{Source: e.src.Name(), Candidates: []Candidate{}}
+		name := e.src.Name()
+		outs[i] = Outcome{Source: name, Candidates: []Candidate{}}
+		if only != nil && !only[name] {
+			outs[i].State = StateDisabled
+			continue
+		}
 		s.mu.Lock()
 		on, open := e.enabled, time.Now().Before(e.open)
 		s.mu.Unlock()
@@ -1483,6 +1723,21 @@ func (s *Service) candidate(key string) (Candidate, bool) {
 
 // ErrGone is a song that was not shown, or too long ago.
 var ErrGone = errors.New("找不到这首在线歌了，请重新搜索")
+
+// SourceUnavailable distinguishes a failed connection from a bad song after TakeOr.
+func SourceUnavailable(key string, err error) bool {
+	if err == nil {
+		return false
+	}
+	if _, _, byName := ByName(key); byName {
+		// 按歌名找时，只有各家都答复了仍没找到，TakeOr 才会给 ErrUnplayable。
+		return !errors.Is(err, ErrUnplayable)
+	}
+	var ne net.Error
+	var status httpError
+	return errors.As(err, &ne) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.As(err, &status) && (status == 408 || status == 502 || status == 503 || status == 504)
+}
 
 // Take gets a song ready that Search has shown. The error is for people.
 func (s *Service) Take(ctx context.Context, key string) (*Found, error) {

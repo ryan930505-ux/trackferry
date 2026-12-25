@@ -33,6 +33,12 @@ components:
       description: 已登录的网页用户会话。
 
   parameters:
+    MVTrack:
+      name: track
+      in: path
+      required: true
+      description: 曲库里的歌曲编号
+      schema: { type: integer, format: int64 }
     UpdatePlatform:
       name: platform
       in: query
@@ -45,6 +51,140 @@ components:
       description: 安卓用 universal，Windows 用 x64。
       schema: { type: string, enum: [universal, x64] }
   schemas:
+    PlaySong:
+      type: object
+      description: 曲库的歌只给 id；在线歌给 online 和自己的资料。
+      properties:
+        id: { type: integer, format: int64 }
+        online: { type: string, maxLength: 512 }
+        source: { type: string }
+        origin: { type: string }
+        title: { type: string }
+        artist: { type: string }
+        album: { type: string }
+        cover: { type: string }
+        duration_ms: { type: integer, format: int64 }
+    PlaySource:
+      type: object
+      required: [type]
+      properties:
+        type: { type: string, enum: [songs, library, album, artist, folder, favorites, playlist, chart, search, shelf, random, output] }
+        id: { type: string, description: 专辑、文件夹、歌单、榜单的编号，或歌手名 }
+        sort: { type: string, description: library 用 added、name；album 用 title；folder 用 source、title、added }
+        recursive: { type: boolean, description: folder 是否含子文件夹，省略时本层没有歌才含 }
+        only: { type: string, enum: [library], description: favorites、playlist、chart 只要曲库有的 }
+        source: { type: string, description: favorites 只看一处的收藏 }
+        q: { type: string, maxLength: 100, description: search 必填 }
+        seed: { type: integer, minimum: 0, description: shelf 必填，同一个数是同一轮 }
+        pool: { type: string, enum: [library, favorites], description: random 从哪里挑 }
+        songs:
+          type: array
+          items: { $ref: '#/components/schemas/PlaySong' }
+        dealt: { type: boolean, description: songs 已是打乱好的顺序，随机模式下这一轮照着放 }
+        output: { type: string, description: 'output 必填，要接过来的输出：音箱编号，或 tv:设备编号' }
+        run_id: { type: integer, format: int64, description: output 是音箱时，它那次播放的编号 }
+        revision: { type: string, description: output 是投放设备时，它的列表版本 }
+        entry: { type: string, description: output 是投放设备时，它正在放的条目 }
+        swap: { type: object, additionalProperties: true, description: output 接过来时换掉正在放的那首 }
+    PlayEntry:
+      allOf:
+        - $ref: '#/components/schemas/PlaySong'
+        - type: object
+          required: [slot, index, round, kind, playable]
+          properties:
+            slot: { type: integer, description: 固定条目号，不变也不重用 }
+            index: { type: integer, description: 这一轮的第几首，从 0 数 }
+            round: { type: integer, description: 比会话的 round 大 1 的是下一轮 }
+            kind: { type: string, enum: [listed, queued, auto] }
+            playable: { type: boolean }
+            why: { type: string, description: 放不了的原因 }
+            album_id: { type: string, description: 曲库里的专辑编号，没有就省略 }
+    MV:
+      type: object
+      required: [id, name, container, video, audio, width, height, duration_ms, size, auto]
+      properties:
+        id: { type: integer, format: int64 }
+        name: { type: string, description: 文件名，不含目录和后缀 }
+        container: { type: string, enum: [mp4, mov, mkv, webm, avi, ts, mpeg, wmv, flv] }
+        video: { type: string, description: 画面编码，如 h264、hevc、vp9、av1。空表示不知道，要试了才知道能不能放 }
+        audio: { type: string, description: 声音编码，如 aac、ac3、eac3、dts。空表示没有声音或不知道 }
+        width: { type: integer, description: 0 表示不知道 }
+        height: { type: integer }
+        duration_ms: { type: integer, format: int64, description: 0 表示不知道 }
+        size: { type: integer, format: int64, description: 字节 }
+        auto: { type: boolean, description: 自动配上的；管理员指定的为 false }
+    PlaySession:
+      type: object
+      required: [id, rev, total, mode, at, index, round, position_ms, seq, saved, used_at]
+      properties:
+        id: { type: string }
+        rev: { type: integer, format: int64, description: 歌或顺序每改一次就变大 }
+        total: { type: integer }
+        mode: { type: string, enum: [order, loop, shuffle, one] }
+        at: { type: integer, description: 当前条目号，列表空了是 -1 }
+        index: { type: integer }
+        round: { type: integer }
+        position_ms: { type: integer, format: int64 }
+        seq: { type: integer, format: int64, description: 收到过的最大位置序号 }
+        saved: { type: boolean, description: 最近一次写进数据库是否成功 }
+        used_at: { type: string, format: date-time }
+        step: { type: string, enum: [keep, play, stop], description: 只在操作的返回里，只说这一次请求。play 换到 at 这首从头放，原来暂停着就仍然暂停，已经在放 at 这首时不用重来；stop 停下；其余都是 keep。同一个 key 重发时和第一次一样 }
+        window:
+          type: array
+          items: { $ref: '#/components/schemas/PlayEntry' }
+        check: { type: string, description: 有 window 就有。哪些歌能放的版本号，只比较是否相同，下次操作时原样带上 }
+        current: { $ref: '#/components/schemas/PlayEntry' }
+        gone:
+          type: array
+          description: 已经不在、或不是这一轮的条目号；按 entry 找不到的记 -2
+          items: { type: integer }
+        playing:
+          type: array
+          description: 只含正在放的那首、没有动的插入的 key
+          items: { type: string }
+        skipped: { type: integer, description: 曲库里没有、没带上的歌数 }
+        list: { type: string, description: 列表叫什么 }
+        playlist_id: { type: string, description: 有它就按它上报歌单进度 }
+        resumed: { type: boolean, description: 创建时接上了上次放到的地方 }
+        source:
+          description: 只在放回的返回里，照它能重建整份。手选的和改过的是 songs，按现在的顺序给出全部歌
+          allOf: [{ $ref: '#/components/schemas/PlaySource' }]
+        follow: { type: boolean, description: 只在放回的返回里，重建时原样带上 }
+    PlayOp:
+      type: object
+      required: [op]
+      description: 除 at 外都要带 key，同一个 key 只做一次。
+      properties:
+        op: { type: string, enum: [at, insert, remove, move, swap, mode, clear_upcoming] }
+        key: { type: string, maxLength: 64 }
+        slot: { type: integer, description: at、remove、move、swap 必填，或改给 entry }
+        entry:
+          description: 不知道 slot 时说是哪首，只给 id 或 online
+          allOf: [{ $ref: '#/components/schemas/PlaySong' }]
+        round: { type: integer, description: at 必填 }
+        position_ms: { type: integer, format: int64 }
+        seq: { type: integer, format: int64, minimum: 1, description: at 必填，不大于已收到的就丢掉 }
+        paused: { type: boolean }
+        where: { type: string, enum: [next, end] }
+        source: { $ref: '#/components/schemas/PlaySource' }
+        song: { $ref: '#/components/schemas/PlaySong' }
+        after: { type: integer, description: move 必填，-1 是最前，或改给 after_entry }
+        after_entry:
+          description: 不知道 after 时说是哪首，写法同 entry
+          allOf: [{ $ref: '#/components/schemas/PlaySong' }]
+        mode: { type: string, enum: [order, loop, shuffle, one] }
+    ListAbout:
+      type: object
+      required: [summary]
+      properties:
+        summary:
+          type: string
+          description: 一句话，放在列表标题下。
+        points:
+          type: array
+          items:
+            type: string
+          description: 点「怎么来的」展开后的细节，一条一行。
     AnnounceSpeaker:
       type: object
       required: [id, name, hardware, playing, stereo]
@@ -368,6 +508,23 @@ components:
           type: integer
         disc_no:
           type: integer
+        source_kind:
+          type: string
+          description: 曲目所属主曲库来源（files/feiniu/navidrome/jellyfin/emby）
+        folder_rel:
+          type: string
+          description: 剥离宿主机公共前缀后的脱敏相对目录路径与文件名，供客户端离线构建文件夹树
+        alt_folders:
+          type: array
+          description: 多来源孪生副本的脱敏相对路径列表（仅多来源共存时返回）
+          items:
+            type: object
+            required: [source_kind, folder_rel]
+            properties:
+              source_kind:
+                type: string
+              folder_rel:
+                type: string
 
     AlbumSummary:
       type: object
@@ -1314,11 +1471,100 @@ paths:
         '404':
           description: 封面不存在
 
+  /api/client/v1/mv:
+    get:
+      summary: 有 MV 的歌曲编号清单
+      description: capabilities 里有 mv 才有。没有时把它当作空清单。界面按编号在不在清单里决定显示按钮，不必逐首查询。带 If-None-Match，没变时返回 304。
+      tags: [Library]
+      security:
+        - DeviceBearer: []
+      parameters:
+        - name: If-None-Match
+          in: header
+          schema: { type: string }
+      responses:
+        '200':
+          description: 没有 MV 时 tracks 是空数组
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [rev, tracks]
+                properties:
+                  rev: { type: string, description: 清单的版本，也是 ETag }
+                  tracks:
+                    type: array
+                    items: { type: integer, format: int64 }
+        '304':
+          description: 清单没有变
+
+  /api/client/v1/mv/{track}:
+    get:
+      summary: 一首歌的 MV，第一个是默认的
+      tags: [Library]
+      security:
+        - DeviceBearer: []
+      parameters:
+        - $ref: '#/components/parameters/MVTrack'
+      responses:
+        '200':
+          description: 没有 MV 时 items 是空数组
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/MV' }
+        '404':
+          description: 曲库里没有这首歌
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /api/client/v1/mv/{track}/stream:
+    get:
+      summary: 视频原文件，边读边发，不转码
+      description: 支持 Range、If-Range、HEAD 和 ETag。只给配给这首歌的视频。传输中途登录失效，十几秒内断开。
+      tags: [Media]
+      security:
+        - DeviceBearer: []
+      parameters:
+        - $ref: '#/components/parameters/MVTrack'
+        - name: v
+          in: query
+          description: 视频编号，省略时给默认那个
+          schema: { type: integer, format: int64, minimum: 1 }
+        - name: Range
+          in: header
+          schema: { type: string, example: bytes=0-65535 }
+      responses:
+        '200':
+          description: 整个文件
+        '206':
+          description: 一段
+        '304':
+          description: ETag 未变更
+        '400':
+          description: v 不是有效的视频编号（bad_video）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '404':
+          description: 没有这首歌（no_track）；没有这个 MV 或文件已不在（no_mv）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '416':
+          description: 分段超出文件
+
   /api/client/v1/live:
     get:
       summary: 订阅实时事件流（SSE）
       tags: [Live]
-      description: 带平台和架构参数时还会推送 update 事件，数据结构与 GET /api/client/v1/update 一致。
+      description: hello 和 flow 只向管理员提供口令和查找经过。普通成员从 run.song 和 player 读取歌曲和进度。带平台和架构参数时还会推送 update 事件，数据结构与 GET /api/client/v1/update 一致。
       parameters:
         - { name: platform, in: query, schema: { type: string, enum: [android, windows] } }
         - { name: arch, in: query, schema: { type: string, enum: [universal, x64] } }
@@ -1394,6 +1640,74 @@ paths:
       responses:
         '200':
           description: 歌词和偏移量
+
+  /api/client/v1/tracks/{id}/lyrics/candidates:
+    get:
+      summary: 获取曲库曲目的多条歌词候选（内置与各在线平台）
+      tags: [Music]
+      security:
+        - DeviceBearer: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+        - name: q
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 候选歌词列表及当前选择
+
+  /api/client/v1/tracks/{id}/lyrics/choice:
+    put:
+      summary: 保存曲库曲目的手动歌词来源选择或恢复自动匹配
+      tags: [Music]
+      security:
+        - DeviceBearer: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 生效后的歌词与来源信息
+
+  /api/client/v1/online/lyrics/candidates:
+    get:
+      summary: 获取线上曲目的多条歌词候选
+      tags: [Music]
+      security:
+        - DeviceBearer: []
+      parameters:
+        - name: key
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: q
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 候选歌词列表
+
+  /api/client/v1/online/lyrics/choice:
+    put:
+      summary: 为线上曲目保存手动选中的歌词
+      tags: [Music]
+      security:
+        - DeviceBearer: []
+      responses:
+        '200':
+          description: 生效后的歌词与来源信息
 
   /api/client/v1/tracks/{id}/lyrics/offset:
     put:
@@ -1528,6 +1842,81 @@ paths:
         '200':
           description: 歌单列表
 
+  /api/client/v1/playlists/export.zip:
+    get:
+      summary: 一键导出全部歌单与收藏（ZIP，含无损 JSON 与独立 M3U8）
+      tags: [Music]
+      security:
+        - DeviceBearer: []
+      responses:
+        '200':
+          description: ZIP 压缩包
+
+  /api/client/v1/playlists/{guid}/export:
+    get:
+      summary: 导出单个歌单或我的收藏（M3U8 或 JSON）
+      tags: [Music]
+      security:
+        - DeviceBearer: []
+      parameters:
+        - name: guid
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: format
+          in: query
+          schema:
+            type: string
+            enum: [m3u8, json]
+      responses:
+        '200':
+          description: 歌单文件流
+
+  /api/client/v1/playlists/import/preview:
+    post:
+      summary: 解析上传或粘贴的歌单并执行四级匹配预检（不写库）
+      tags: [Music]
+      security:
+        - DeviceBearer: []
+      responses:
+        '200':
+          description: 预检报告与匹配明细
+
+  /api/client/v1/playlists/import/commit:
+    post:
+      summary: 按确认后的策略与明细原子落库导入歌单
+      tags: [Music]
+      security:
+        - DeviceBearer: []
+      responses:
+        '200':
+          description: 导入落库汇总
+
+  /api/client/v1/lists/{id}/about:
+    get:
+      summary: 列表的来历说明
+      description: 歌单、收藏、专辑、文件夹、网易云同步歌单、榜单的来历：怎么来的、歌从哪来、为什么这么排。文字由服务端写好，各端照着显示。
+      tags: [Music]
+      security:
+        - DeviceBearer: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 来历说明。summary 放在标题下，points 是展开后的细节。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [about]
+                properties:
+                  about:
+                    $ref: '#/components/schemas/ListAbout'
   /api/client/v1/playlists/{id}:
     get:
       summary: 获取歌单详情与共享进度
@@ -1602,6 +1991,324 @@ paths:
       responses:
         '200':
           description: 进度已记录
+
+  /api/client/v1/lists/{id}/listening:
+    put:
+      summary: 更新歌单、专辑或文件夹的顺序与进度规则
+      tags: [Music]
+      security:
+        - DeviceBearer: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ordered:
+                  type: boolean
+                remember:
+                  type: boolean
+                by_title:
+                  type: boolean
+      responses:
+        '200':
+          description: 规则已保存
+
+  /api/client/v1/lists/{id}/random-exclusion:
+    put:
+      summary: 设置歌单、专辑或文件夹是否不参与音乐随机（文件夹自动向下继承）
+      tags: [Music]
+      security:
+        - DeviceBearer: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [exclude]
+              properties:
+                exclude:
+                  type: boolean
+      responses:
+        '200':
+          description: 设置已保存
+
+  /api/client/v1/play-sessions:
+    get:
+      summary: 这台设备留着的播放列表，最近用的在前
+      tags: [PlaySessions]
+      security:
+        - DeviceBearer: []
+        - WebSession: []
+      responses:
+        '200':
+          description: 最多 3 张，每张带 current
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sessions:
+                    type: array
+                    items: { $ref: '#/components/schemas/PlaySession' }
+    post:
+      summary: 建一份播放列表，成为当前这张
+      description: capabilities 里有 play_sessions 才能用。来源不限首数。请求体最多 16 MB。
+      tags: [PlaySessions]
+      security:
+        - DeviceBearer: []
+        - WebSession: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [key, source, mode]
+              properties:
+                key: { type: string, maxLength: 64, description: 重发时返回同一份；那份已经不在了返回 410 }
+                source: { $ref: '#/components/schemas/PlaySource' }
+                start: { type: integer, minimum: 0, description: 来源里的第几首。它和下面三个给一种就行，都省略时接上次或由模式决定 }
+                track_id: { type: integer, format: int64 }
+                ref: { type: string, description: 歌单或文件夹里那首的 ref }
+                online: { type: string }
+                from_start: { type: boolean, description: folder 不接上次，按顺序从头放 }
+                mode: { type: string, enum: [order, loop, shuffle, one], description: 列表设了按顺序放的以列表为准 }
+                position_ms: { type: integer, format: int64, minimum: 0, description: 给了就不接上次，0 也算 }
+                follow: { type: boolean, description: 放完按设置接一整轮随机的 }
+                list: { type: string, maxLength: 300, description: 给手选的歌起的名字 }
+      responses:
+        '201':
+          description: 建好了，带当前这首前 50 后 200 的窗口
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PlaySession' }
+        '400':
+          description: unsupported_source、bad_list、bad_mode、bad_order、bad_scope、bad_query、bad_seed、bad_pool、bad_request 或 bad_json
+        '404':
+          description: 里面没有能放的歌（empty），或找不到这个来源（no_list、no_folder、no_charts）
+        '409':
+          description: 要开始的那首已不在曲库或列表里（track_moved），或几处有同一个编号的歌单（ambiguous_list）
+        '410':
+          description: 这个 key 建过的那份已经不在了（stale_create）。是晚到的重发，丢掉这个请求，不重试也不换 key 重建
+        '502':
+          description: 歌单、收藏或榜单没读到
+        '413':
+          description: 请求体过大
+    delete:
+      summary: 清掉这台设备的全部播放列表
+      tags: [PlaySessions]
+      security:
+        - DeviceBearer: []
+        - WebSession: []
+      responses:
+        '204':
+          description: 已清掉
+  /api/client/v1/play-sessions/{id}:
+    delete:
+      summary: 删掉一份播放列表
+      tags: [PlaySessions]
+      security:
+        - DeviceBearer: []
+        - WebSession: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '204':
+          description: 已删掉，或本来就没有
+  /api/client/v1/play-sessions/{id}/restore:
+    post:
+      summary: 放回一份播放列表，停在原来的歌和进度
+      tags: [PlaySessions]
+      security:
+        - DeviceBearer: []
+        - WebSession: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 已成为当前列表
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PlaySession' }
+        '404':
+          description: 没有这份会话，或者不是这台设备的
+  /api/client/v1/play-sessions/{id}/window:
+    get:
+      summary: 取一段，按条目号（around）或按第几首（from）
+      tags: [PlaySessions]
+      security:
+        - DeviceBearer: []
+        - WebSession: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: around, in: query, description: 条目号，省略时以当前这首为准, schema: { type: integer } }
+        - { name: before, in: query, description: 前面几首，默认 50, schema: { type: integer } }
+        - { name: after, in: query, description: 后面几首，默认 200, schema: { type: integer } }
+        - { name: from, in: query, description: 从第几首起，从 0 数；不能和 around 一起给, schema: { type: integer } }
+        - { name: limit, in: query, description: 取几首，默认 100，最多 500, schema: { type: integer } }
+      responses:
+        '200':
+          description: 这一段。around 那条不在时以当前这首为准，并写进 gone
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PlaySession' }
+        '400':
+          description: 参数不是数字，或 from 和 around 一起给了（bad_window）
+        '404':
+          description: 没有这份会话，或者不是这台设备的（no_session）
+  /api/client/v1/play-sessions/{id}/find:
+    get:
+      summary: 在整份列表里按歌名、歌手和专辑找
+      tags: [PlaySessions]
+      security:
+        - DeviceBearer: []
+        - WebSession: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: q, in: query, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 前 100 个和总数
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  rev: { type: integer, format: int64 }
+                  total: { type: integer }
+                  songs:
+                    type: array
+                    items: { $ref: '#/components/schemas/PlayEntry' }
+        '400':
+          description: 没给要找的词，或太长（bad_query）
+        '404':
+          description: 没有这份会话，或者不是这台设备的（no_session）
+  /api/client/v1/play-sessions/{id}/order:
+    get:
+      summary: 整份顺序，供断网后接着放；格式见 docs/api.md 的播放会话
+      tags: [PlaySessions]
+      security:
+        - DeviceBearer: []
+        - WebSession: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: TFPL 第 1 版
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '404':
+          description: 没有这份会话，或者不是这台设备的（no_session）
+  /api/client/v1/play-sessions/{id}/ops:
+    post:
+      summary: 按顺序做一批操作
+      description: rev 对不上也照做，返回里带新窗口。有一个操作写错就一个都不做。
+      tags: [PlaySessions]
+      security:
+        - DeviceBearer: []
+        - WebSession: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [rev, ops]
+              properties:
+                rev: { type: integer, format: int64, description: 设备手里列表的 rev }
+                check: { type: string, description: 设备手里窗口的 check；和现在的不同就返回新窗口 }
+                ops:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items: { $ref: '#/components/schemas/PlayOp' }
+      responses:
+        '200':
+          description: 做完之后的样子。没带 window 表示手里的还能用
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PlaySession' }
+        '400':
+          description: bad_ops、bad_mode、too_many_songs 或 bad_json；插入的来源不对时是 bad_list、unsupported_source、bad_order、bad_scope、bad_query、bad_seed 或 bad_pool
+        '404':
+          description: >-
+            按 error 区分。no_session 是没有这份会话，或者不是这台设备的，这时才用新的 key 重建；
+            no_list、no_folder、no_charts、empty 是要插入的来源找不到或没有歌，会话还在，这一批没做
+        '409':
+          description: 要插入的歌单在几处有同一个编号（ambiguous_list）
+        '413':
+          description: 请求体过大（too_large）
+        '502':
+          description: 要插入的歌单、收藏或榜单没读到（lists）
+
+  /api/client/v1/folders/tree:
+    get:
+      summary: 获取脱敏后的曲库目录树或入口状态
+      tags: [Library]
+      parameters:
+        - name: summary
+          in: query
+          description: 传 1 时只返回 enabled、available 和 missing_sources，省去目录节点
+          schema:
+            type: integer
+            enum: [1]
+      security:
+        - DeviceBearer: []
+      responses:
+        '200':
+          description: 目录树节点与启用状态
+
+  /api/client/v1/folders/{id}:
+    get:
+      summary: 获取指定文件夹详情、面包屑、子目录、直属曲目与顺序进度规则
+      tags: [Library]
+      security:
+        - DeviceBearer: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: only
+          in: query
+          description: 省略时返回浏览详情和最近会话。direct 和 recursive 分别只返回本层或含子目录的队列与对应断点。playback_id 用于上报进度，list_id 用于规则。按 resume.track_id 定位。
+          schema:
+            type: string
+            enum: [direct, recursive]
+        - name: child_sort
+          in: query
+          schema:
+            type: string
+            enum: [name, added, tracks]
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [source, title, added]
+      responses:
+        '200':
+          description: 文件夹详情或所选范围的播放队列
+        '400':
+          description: 范围无效或所选播放队列超过 20000 首
 
   /api/client/v1/charts:
     get:
@@ -1721,9 +2428,22 @@ paths:
           required: true
           schema:
             type: string
+        - name: from
+          in: query
+          description: 只取列表里从这个位置（0 起）开始的 60 首，返回 playback、from 和 items
+          schema:
+            type: integer
+        - name: relay
+          in: query
+          description: 传 1 时，超过 20000 首的列表只返回正在放的那首，并带 whole=false
+          schema:
+            type: string
+            enum: ['1']
       responses:
         '200':
-          description: 电视播放状态和当前队列
+          description: |
+            电视播放状态和当前队列。投屏的列表超过 20000 首、又没有传 from 或 relay 时，只给正在放的那首附近 200 首，
+            count 和 index 按这一段算，并带 whole=false，表示不能当整份接到别处。发 jump、remove 时把 revision、entry 原样带回，index 用这一段里的位置。
         '403':
           description: 纯听模式禁止读取快照，错误码 local_only
         '409':
@@ -1733,6 +2453,11 @@ paths:
     post:
       summary: 向电视或投放设备发送播放控制指令
       tags: [Outputs]
+      description: |
+        action 为 load 时，可用 items 直接给出列表，也可用 source 让服务端展开。source 为 library 时放整个曲库，
+        order 为 added 或 name。投放设备的列表留在服务端，不限首数；配对的电视最多 20000 首。
+        from 用来接过另一台输出正在放的列表，含 output，以及音箱的 run_id 或投放设备的 revision 和 entry。
+        接本设备自己的播放会话时改给 session（会话编号），接到配对的电视时超过 20000 首的部分从当前这首起截取。
       security:
         - DeviceBearer: []
       parameters:

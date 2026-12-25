@@ -45,7 +45,7 @@ function ModeSwitch({ device, onChange }: { device: Device; onChange: (d: Device
               aria-checked={device.mode === m}
               className={`seg seg-${m} ${device.mode === m ? 'on' : ''}`}
               disabled={locked || !device.in_account}
-              title={locked ? '未在 config.yaml 的 takeover_speakers 中放行' : modeHint[m]}
+              title={locked ? '未在 config.yaml 的 takeover_speakers 中放行' : m === 'takeover' && !device.takeover_allowed ? '当前模式未生效，语音点歌只会记录' : modeHint[m]}
               onClick={() => set(m)}
             >
               {busy === m && <span className="spinner spinner-tiny" />}
@@ -213,14 +213,33 @@ function Body({ mode, state }: { mode: Mode; state?: WatchStatus['state'] }) {
 function rowStatus(device: Device, watch: WatchStatus | undefined, song: string | undefined): { text: string; bad?: boolean } | null {
   if (!device.in_account) return { text: '已不在账号中' };
   if (device.mode === 'off') return null;
+  if (device.mode === 'takeover' && !device.takeover_allowed) return { text: '接管未放行，语音点歌只记录', bad: true };
   if (watch?.state === 'error') return { text: `读不到音箱，会自动重试${watch.error ? `：${watch.error}` : ''}`, bad: true };
   if (song) return { text: `在放 ${song}` };
   if (watch?.state === 'listening' && watch.idle) return { text: '正在听 · 一阵没人说话，读得慢些' };
   return watch ? { text: watchText[watch.state] } : null;
 }
 
+function TakeoverGuide({ device }: { device: Device }) {
+  if (!device.in_account || device.takeover_allowed) return null;
+  const primary = device.name || device.alias || '这台音箱';
+  const secondary = device.alias && device.alias !== primary ? device.alias : '';
+  return (
+    <div className="spk-guide" role="alert">
+      <strong>{device.mode === 'takeover' ? '语音接管还没有生效' : '还不能打开语音接管'}</strong>
+      <p>{device.mode === 'takeover' ? '模式已经记住了，但当前配置没有放行。语音点歌会被记录，小爱不会被打断。' : '这台音箱还没有在部署配置中放行，接管按钮暂时不能使用。'}</p>
+      <ol>
+        <li>在 <code>config.yaml</code> 的 <code>takeover_speakers</code> 中加入 <code>{primary}</code>{secondary && <> 或 <code>{secondary}</code></>}。</li>
+        <li>保存配置并重启 TrackFerry。</li>
+        <li>回来确认音箱显示“接管”，再说“随机播放”验证。</li>
+      </ol>
+      <small>下面的接管测试只检查音箱能否播放测试音频，不检查语音放行。</small>
+    </div>
+  );
+}
+
 /** One speaker as one row of the list; its settings open over the page. */
-export function SpeakerRow({ device, watch, onChange, tests, onAI, stereoBadge }: { device: Device; watch?: WatchStatus; onChange: (d: Device) => void; tests: boolean; onAI?: () => void; stereoBadge?: { text: string; active: boolean } | null }) {
+export function SpeakerRow({ device, watch, onChange, onDeleted, tests, onAI, stereoBadge }: { device: Device; watch?: WatchStatus; onChange: (d: Device) => void; onDeleted: () => void; tests: boolean; onAI?: () => void; stereoBadge?: { text: string; active: boolean } | null }) {
   const [open, setOpen] = useState(false);
   const f = onDeck(useLive().flows, device.device_id);
   const song = f?.player?.phase === 'playing' ? songOf(f)?.title : undefined;
@@ -241,23 +260,50 @@ export function SpeakerRow({ device, watch, onChange, tests, onAI, stereoBadge }
         <span className={`spk-mode spk-mode-${mode}`}>{device.in_account ? modeLabel[device.mode] : '设置'}</span>
         <svg className="spk-go" viewBox="0 0 8 12" width="8" height="12" aria-hidden="true"><path d="M1.5 1l5 5-5 5" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /></svg>
       </button>
-      {open && <SpeakerSettings device={device} watch={watch} onChange={onChange} tests={tests} onAI={onAI && (() => { setOpen(false); onAI(); })} onClose={() => setOpen(false)} />}
+      {open && <SpeakerSettings device={device} watch={watch} onChange={onChange} onDeleted={onDeleted} tests={tests} onAI={onAI && (() => { setOpen(false); onAI(); })} onClose={() => setOpen(false)} />}
     </li>
   );
 }
 
+/** What is left to do with a speaker that left the account, or whose account is empty now: keep it, or delete it for good. */
+function DeleteSpeaker({ device, onDeleted }: { device: Device; onDeleted: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const remove = async () => {
+    if (!confirm(`删除「${deviceTitle(device)}」？它的设置、闹钟和立体声组合会一起删除，点歌记录保留。以后再回到账号里，按新音箱处理。`)) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.deleteDevice(device.device_id);
+      onDeleted();
+    } catch (e) {
+      setError((e as ApiError).message);
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <p className="spk-hint">{device.in_account ? '小米说这个账号里没有音箱。已经解绑的可以删除；登录错了账号就先换回来，设置都还在。' : '设置会保留，回到账号里就恢复。重新绑定后多出一台新的，这台就可以删除。'}</p>
+      <p className="spk-hint"><button className="btn btn-small btn-danger" type="button" disabled={busy} onClick={remove}>{busy ? '正在删除…' : '删除这台音箱'}</button></p>
+      {error && <p className="spk-hint" role="alert">{error}</p>}
+    </>
+  );
+}
+
 /** Everything that is set on one speaker. */
-function SpeakerSettings({ device, watch, onChange, tests, onClose, onAI }: { device: Device; watch?: WatchStatus; onChange: (d: Device) => void; tests: boolean; onClose: () => void; onAI?: () => void }) {
+function SpeakerSettings({ device, watch, onChange, onDeleted, tests, onClose, onAI }: { device: Device; watch?: WatchStatus; onChange: (d: Device) => void; onDeleted: () => void; tests: boolean; onClose: () => void; onAI?: () => void }) {
   const on = device.in_account && device.mode !== 'off';
   const noFLAC = device.notes?.some((n) => n.kind === 'flac') ?? false; // converted unless switched off
   return (
     <Sheet title={deviceTitle(device)} onClose={onClose} className="spk-sheet">
       <p className="spk-meta">{deviceSubtitle(device)}{on && watch ? <span className={watch.state === 'error' ? 'bad' : ''}>{watchText[watch.state]}{watch.error ? `：${watch.error}` : watch.recorded > 0 ? `，启动后听到 ${watch.recorded} 次点歌` : ''}</span> : null}</p>
       <section className="spk-part">
-        <ModeSwitch device={device} onChange={onChange} />
-        <p className="spk-hint">{device.in_account ? modeHint[device.mode] : '设置会保留，重新绑定后恢复。'}{device.in_account && !device.takeover_allowed && device.mode !== 'takeover' && <> 接管要先在 config.yaml 的 <code>takeover_speakers</code> 里写上它的名字。</>}</p>
+        {device.in_account && <ModeSwitch device={device} onChange={onChange} />}
+        {device.in_account && device.takeover_allowed && <p className="spk-hint">{modeHint[device.mode]}</p>}
+        {(!device.in_account || device.deletable) && <DeleteSpeaker device={device} onDeleted={onDeleted} />}
+        <TakeoverGuide device={device} />
       </section>
-      {on && device.mode === 'takeover' && <section className="spk-part"><HushPick device={device} onChange={onChange} /></section>}
+      {on && device.mode === 'takeover' && device.takeover_allowed && <section className="spk-part"><HushPick device={device} onChange={onChange} /></section>}
       {on && device.has_both_routes && <section className="spk-part"><RoutePinPick device={device} onChange={onChange} /></section>}
       {on && (device.can_mp3 || device.server_mp3 || device.mp3 || noFLAC) && <section className="spk-part"><MP3Switch device={device} noFLAC={noFLAC} onChange={onChange} /></section>}
       {on && device.uses_music_api && <section className="spk-part"><CoverAudioPick device={device} onChange={onChange} /></section>}
@@ -341,7 +387,7 @@ export function HereButtons({ foot, tail }: { foot?: ReactNode; tail?: ReactNode
   </button>;
   return (
     <>
-      <Deck name={hereName} state={h.on ? 'playing' : 'paused'} waiting={h.waiting} off={!h.songs.length} alone={h.songs.length < 2} mode={h.mode} count={h.songs.length}
+      <Deck name={hereName} state={h.on ? 'playing' : 'paused'} waiting={h.waiting} off={!h.count} alone={h.count < 2} mode={h.mode} count={h.count}
         onMode={(m) => { here.mode(m); say({ tone: 'ok', text: playModes[m].name }); }} onToggle={here.toggle} onPrevious={here.previous} onNext={here.next} onList={() => setOpen(true)}
         vol={h.canVolume ? { value: h.volume, live: here.volume, set: here.volume } : null} foot={foot} tail={<>{eq}{tail}</>} />
       {open && <HereQueue onClose={() => setOpen(false)} />}

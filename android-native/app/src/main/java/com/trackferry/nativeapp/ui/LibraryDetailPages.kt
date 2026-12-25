@@ -65,6 +65,7 @@ import com.trackferry.nativeapp.TrackFerryApp
 import com.trackferry.nativeapp.data.NetworkRepository
 import com.trackferry.nativeapp.network.AdminApiHelper
 import com.trackferry.nativeapp.network.ClientApiService
+import com.trackferry.nativeapp.network.ListAbout
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -302,29 +303,69 @@ internal fun PlaylistsCatalogScreenV2(
             }
         }
         item(key = "pls_head") {
-            FlowRow(
+            var importOpen by remember { mutableStateOf(false) }
+            val ctxApp = LocalContext.current.applicationContext as? TrackFerryApp
+            val importScope = rememberCoroutineScope()
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.gutterDp),
-                verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
-                itemVerticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = "歌单",
-                    color = palette.inkBright,
-                    fontSize = DesignTokens.TypeSize.displayLarge,
-                    lineHeight = DesignTokens.TypeSize.displayLargeLineHeight,
-                    fontWeight = FontWeight(520),
-                )
-                Text(
-                    text = "${sourceFiltered.size} 个",
-                    color = palette.ink2,
-                    fontSize = DesignTokens.TypeSize.body,
-                )
-                PwaButton(
-                    text = if (hasRemoteSources) "新建歌单" else "新建本地歌单",
-                    kind = PwaBtnKind.Quiet,
-                    small = true,
-                    onClick = onOpenCreatePlaylist,
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockBottomMarginDp),
+                ) {
+                    Text(
+                        text = "歌单",
+                        color = palette.inkBright,
+                        fontSize = DesignTokens.TypeSize.displayLarge,
+                        lineHeight = DesignTokens.TypeSize.displayLargeLineHeight,
+                        fontWeight = FontWeight(520),
+                    )
+                    Text(
+                        text = "${sourceFiltered.size} 个",
+                        color = palette.ink2,
+                        fontSize = DesignTokens.TypeSize.body,
+                        modifier = Modifier.padding(bottom = DesignTokens.Layout.dockCapsulePaddingDp / 2),
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockCapsulePaddingDp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(DesignTokens.Layout.sheetHandleWidthDp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onOpenCreatePlaylist),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        TfVectorIcon(
+                            icon = TfIcon.Plus,
+                            tint = palette.ink2,
+                            size = DesignTokens.Layout.gutterDp + DesignTokens.Layout.dockCapsulePaddingDp / 2,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(DesignTokens.Layout.sheetHandleWidthDp)
+                            .clip(CircleShape)
+                            .clickable { importOpen = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        TfVectorIcon(
+                            icon = TfIcon.MoreDots,
+                            tint = palette.ink2,
+                            size = DesignTokens.Layout.gutterDp + DesignTokens.Layout.dockCapsulePaddingDp / 2,
+                        )
+                    }
+                }
+            }
+            if (importOpen) {
+                PlaylistImportDialog(
+                    app = ctxApp,
+                    onImported = { importScope.launch { ctxApp?.networkRepository?.refreshPlaylists() } },
+                    onDismiss = { importOpen = false },
                 )
             }
         }
@@ -845,6 +886,7 @@ internal fun NeteasePlaylistDetailScreen(
     var remoteEntries by remember(playlist.id) { mutableStateOf<List<SyncedPlaylistEntry>?>(null) }
     var remoteSummary by remember(playlist.id) { mutableStateOf<SyncedPlaylistSummary?>(null) }
     var remoteSyncedAtMs by remember(playlist.id) { mutableStateOf(playlist.syncedAtMs) }
+    var canManage by remember(playlist.id, isLive) { mutableStateOf(!isLive) }
     var randomExcluded by remember(playlist.id) { mutableStateOf(false) }
     var orderedOnce by remember(playlist.id) { mutableStateOf(false) }
     var rememberProgress by remember(playlist.id) { mutableStateOf(false) }
@@ -854,11 +896,14 @@ internal fun NeteasePlaylistDetailScreen(
     var shownFrom by remember(playlist.id) { mutableStateOf(online?.from.orEmpty()) }
     var shownCover by remember(playlist.id) { mutableStateOf(playlist.coverUrl) }
     var shownSource by remember(playlist.id) { mutableStateOf(online?.source.orEmpty()) }
+    var about by remember(playlist.id) { mutableStateOf<ListAbout?>(null) }
 
     LaunchedEffect(playlist.id, isLive, syncNonce) {
         if (!isLive || app == null) return@LaunchedEffect
         val encId = URLEncoder.encode(playlist.id, "UTF-8").replace("+", "%20")
         AdminApiHelper.requestJson(app, "GET", "/api/lists/$encId").onSuccess { root ->
+            about = ListAbout.from(root)
+            canManage = root.optBoolean("can_manage", false)
             randomExcluded = root.optBoolean("random_excluded", false)
             root.optJSONObject("listening")?.let { l ->
                 orderedOnce = l.optBoolean("ordered", false)
@@ -937,9 +982,10 @@ internal fun NeteasePlaylistDetailScreen(
                                     durationMs = onlineObj?.optLong("duration_ms", durMs)?.coerceAtLeast(1_000L) ?: durMs,
                                     coverUrl = if (cov.isNotBlank() && baseUrl.isNotBlank()) app.apiService.coverUrl(baseUrl, cov) else null,
                                     artwork = ClientApiService.paletteForSeed(cleanKey + title),
-                                    streamUrl = if (baseUrl.isNotBlank()) app.apiService.streamUrl(baseUrl, "online:$cleanKey", qualityKey) else null,
+                                    streamUrl = if (baseUrl.isNotBlank()) app.apiService.streamUrl(baseUrl, "online:$cleanKey", qualityKey,
+                                        onlineObj?.optString("title").orEmpty().ifBlank { title }, onlineObj?.optString("artist").orEmpty().ifBlank { artist }) else null,
                                     sourcePlatform = srcLabel ?: "在线",
-                                    sourceKey = srcKey.ifBlank { ClientApiService.normalizeSourceKey(srcRaw) },
+                                    sourceKey = if (byName) "online" else srcKey.ifBlank { ClientApiService.normalizeSourceKey(cleanKey.substringBefore(':')) },
                                     origin = originRaw,
                                 )
                             }
@@ -1082,11 +1128,15 @@ internal fun NeteasePlaylistDetailScreen(
                         color = palette.ink3,
                         fontSize = DesignTokens.TypeSize.caption,
                     )
+                    ListAboutBlock(about)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.sheetHandleHeightDp + DesignTokens.Layout.dockCapsulePaddingDp / 2),
                         verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
                         itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
+                        if (online != null && !onlyLibrary) {
+                            AcquireAll(effectiveEntries.filter { it.state == "online" && it.why.isNullOrBlank() }.mapNotNull { it.track })
+                        }
                         val playCount = if (onlyLibrary) effectiveSummary.library else (effectiveSummary.library + effectiveSummary.online)
                         if (playCount > 0 && playableTracks.isNotEmpty()) {
                             PwaButton(
@@ -1193,7 +1243,7 @@ internal fun NeteasePlaylistDetailScreen(
                 }
             }
 
-            if (online == null) item(key = "ne_random_rule") {
+            if (online == null && canManage) item(key = "ne_random_rule") {
                 LibraryRandomRuleSection(
                     noun = "歌单",
                     listeningEnabled = true,
@@ -1204,11 +1254,19 @@ internal fun NeteasePlaylistDetailScreen(
                     },
                     randomExcluded = randomExcluded,
                     onRandomExcludedChange = { ex ->
+                        val prev = randomExcluded
                         randomExcluded = ex
                         if (isLive && app != null) {
                             scope.launch {
                                 val encId = URLEncoder.encode(playlist.id, "UTF-8").replace("+", "%20")
                                 AdminApiHelper.requestJson(app, "PUT", "/api/lists/$encId/random-exclusion", JSONObject().put("exclude", ex))
+                                    .onFailure { err ->
+                                        rollbackIfCurrent(randomExcluded, ex) {
+                                            randomExcluded = prev
+                                            app.playbackStore.setErrorMessage(err.message ?: "随机规则没有保存")
+                                            syncNonce += 1
+                                        }
+                                    }
                             }
                         }
                     },
@@ -1466,13 +1524,15 @@ private fun SyncedEntryRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    text = entry.artist,
-                    color = palette.ink3,
-                    fontSize = DesignTokens.TypeSize.caption,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                MvLine(entry.track.takeIf { entry.state == "library" }) {
+                    Text(
+                        text = entry.artist,
+                        color = palette.ink3,
+                        fontSize = DesignTokens.TypeSize.caption,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             Row(
                 modifier = Modifier.widthIn(max = DesignTokens.Layout.updateGateRingInnerDp),
@@ -1914,6 +1974,7 @@ internal fun PlaylistDetailScreen(
     val bottomClearance = DesignTokens.Layout.dockHeightDp + DesignTokens.Layout.nowBarHeightDp + DesignTokens.Layout.sheetHandleWidthDp + navBarBottom()
     var query by remember(playlist.id) { mutableStateOf("") }
     var displayName by remember(playlist.id, playlist.name) { mutableStateOf(playlist.name) }
+    var canManage by remember(playlist.id, playlist.canManage) { mutableStateOf(playlist.canManage) }
     var editingMode by remember { mutableStateOf<String?>(null) }
     var draftName by remember { mutableStateOf(playlist.name) }
     var sortByTitle by remember(playlist.id) { mutableStateOf(false) }
@@ -1926,6 +1987,7 @@ internal fun PlaylistDetailScreen(
     var resumeTrackId by remember(playlist.id) { mutableStateOf("") }
     // remoteTracks 到手时服务端是否已按标题排好：排好的直接用，进度里的序号才对得上
     var remoteByTitle by remember(playlist.id) { mutableStateOf(false) }
+    var about by remember(playlist.id) { mutableStateOf<ListAbout?>(null) }
 
     val listGuid = playlist.guid.ifBlank { playlist.id }
     val actions = LocalTrackFerryActions.current
@@ -1936,8 +1998,10 @@ internal fun PlaylistDetailScreen(
         if (!isLive || app == null) return
         val encId = URLEncoder.encode(listGuid, "UTF-8").replace("+", "%20")
         AdminApiHelper.requestJson(app, "GET", "/api/library/playlists/$encId").onSuccess { root ->
+            about = ListAbout.from(root)
             val listName = root.optJSONObject("list")?.optString("name").orEmpty().ifBlank { root.optString("name") }
             listName.takeIf { it.isNotBlank() }?.let { displayName = it }
+            if (root.has("can_manage")) canManage = root.optBoolean("can_manage", canManage)
             randomExcluded = root.optBoolean("random_excluded", false)
             root.optJSONObject("listening")?.let { l ->
                 orderedOnce = l.optBoolean("ordered", false)
@@ -2124,18 +2188,28 @@ internal fun PlaylistDetailScreen(
                             )
                         }
                     }
-                    if (playlist.managersLabel.isNotBlank()) {
+                    if (about != null) {
+                        ListAboutBlock(about)
+                    } else if (playlist.managersLabel.isNotBlank()) {
                         Text(
                             text = "由 ${playlist.managersLabel} 管理",
                             color = palette.ink3,
                             fontSize = DesignTokens.TypeSize.caption,
                         )
                     }
-                    if ((playlist.isLocal || playlist.deletable) && playlist.canManage) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.sheetHandleHeightDp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
+                    var exportOpen by remember { mutableStateOf(false) }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.sheetHandleHeightDp),
+                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.sheetHandleHeightDp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PwaButton(
+                            text = "导出",
+                            kind = PwaBtnKind.Quiet,
+                            small = true,
+                            onClick = { exportOpen = true },
+                        )
+                        if ((playlist.isLocal || playlist.deletable) && canManage) {
                             if (playlist.isLocal) {
                                 PwaButton(
                                     text = "重命名",
@@ -2155,39 +2229,57 @@ internal fun PlaylistDetailScreen(
                             )
                         }
                     }
+                    if (exportOpen) {
+                        PlaylistExportDialog(
+                            app = app,
+                            guid = playlist.id,
+                            name = displayName,
+                            onDismiss = { exportOpen = false },
+                        )
+                    }
                 }
             }
 
-            item(key = "pl_random_rule") {
-                LibraryRandomRuleSection(
-                    noun = "歌单",
-                    listeningEnabled = true,
-                    sortByTitle = sortByTitle,
-                    onSortByTitleChange = {
-                        sortByTitle = it
-                        syncListening(byTitle = it)
-                    },
-                    randomExcluded = randomExcluded,
-                    onRandomExcludedChange = { ex ->
-                        randomExcluded = ex
-                        if (isLive && app != null) {
-                            scope.launch {
-                                val encId = URLEncoder.encode(listGuid, "UTF-8").replace("+", "%20")
-                                AdminApiHelper.requestJson(app, "PUT", "/api/lists/$encId/random-exclusion", JSONObject().put("exclude", ex))
+            if (canManage) {
+                item(key = "pl_random_rule") {
+                    LibraryRandomRuleSection(
+                        noun = "歌单",
+                        listeningEnabled = true,
+                        sortByTitle = sortByTitle,
+                        onSortByTitleChange = {
+                            sortByTitle = it
+                            syncListening(byTitle = it)
+                        },
+                        randomExcluded = randomExcluded,
+                        onRandomExcludedChange = { ex ->
+                            val prev = randomExcluded
+                            randomExcluded = ex
+                            if (isLive && app != null) {
+                                scope.launch {
+                                    val encId = URLEncoder.encode(listGuid, "UTF-8").replace("+", "%20")
+                                    AdminApiHelper.requestJson(app, "PUT", "/api/lists/$encId/random-exclusion", JSONObject().put("exclude", ex))
+                                        .onFailure { err ->
+                                            rollbackIfCurrent(randomExcluded, ex) {
+                                                randomExcluded = prev
+                                                app.playbackStore.setErrorMessage(err.message ?: "随机规则没有保存")
+                                                refreshPlaylist()
+                                            }
+                                        }
+                                }
                             }
-                        }
-                    },
-                    orderedOnce = orderedOnce,
-                    onOrderedOnceChange = {
-                        orderedOnce = it
-                        syncListening(ordered = it)
-                    },
-                    rememberProgress = rememberProgress,
-                    onRememberProgressChange = {
-                        rememberProgress = it
-                        syncListening(rememberProg = it)
-                    },
-                )
+                        },
+                        orderedOnce = orderedOnce,
+                        onOrderedOnceChange = {
+                            orderedOnce = it
+                            syncListening(ordered = it)
+                        },
+                        rememberProgress = rememberProgress,
+                        onRememberProgressChange = {
+                            rememberProgress = it
+                            syncListening(rememberProg = it)
+                        },
+                    )
+                }
             }
 
             if (effectiveTracks.size > 30) {
@@ -2357,6 +2449,14 @@ internal fun FavoritesDetailScreen(
 ) {
     val palette = LocalPalette.current
     val playable = remember(tracks) { tracks.filterNot { it.sourceKey == "missing" } }
+    val context = LocalContext.current
+    val app = remember(context) { context.applicationContext as? TrackFerryApp }
+    val isLive = AdminApiHelper.rememberIsLive(app)
+    var about by remember { mutableStateOf<ListAbout?>(null) }
+    LaunchedEffect(isLive, tracks.size) {
+        if (!isLive || app == null) return@LaunchedEffect
+        AdminApiHelper.requestJson(app, "GET", "/api/library/favorites?limit=1").onSuccess { about = ListAbout.from(it) }
+    }
     val bottomClearance = DesignTokens.Layout.dockHeightDp + DesignTokens.Layout.nowBarHeightDp + DesignTokens.Layout.sheetHandleWidthDp + navBarBottom()
 
     LazyColumn(
@@ -2418,7 +2518,26 @@ internal fun FavoritesDetailScreen(
                             onClick = { onPlayFromIndex(playable, 0) },
                         )
                     }
+                    if (tracks.isNotEmpty()) {
+                        var favExportOpen by remember { mutableStateOf(false) }
+                        val favApp = LocalContext.current.applicationContext as? TrackFerryApp
+                        PwaButton(
+                            text = "导出",
+                            kind = PwaBtnKind.Quiet,
+                            small = true,
+                            onClick = { favExportOpen = true },
+                        )
+                        if (favExportOpen) {
+                            PlaylistExportDialog(
+                                app = favApp,
+                                guid = "favorites",
+                                name = "我的收藏",
+                                onDismiss = { favExportOpen = false },
+                            )
+                        }
+                    }
                 }
+                ListAboutBlock(about)
             }
         }
         if (status != null) {
@@ -2491,11 +2610,13 @@ internal fun AlbumDetailScreen(
     var resumeIdx by remember(album.id) { mutableStateOf(-1) }
     var resumePosMs by remember(album.id) { mutableStateOf(0L) }
     val albumListId = remember(album.id) { "libalbum:${album.id}" }
+    var about by remember(album.id) { mutableStateOf<ListAbout?>(null) }
 
     suspend fun refreshAlbumMeta() {
         if (!isLive || app == null) return
         val encAlbId = URLEncoder.encode(album.id, "UTF-8").replace("+", "%20")
         AdminApiHelper.requestJson(app, "GET", "/api/library/albums/$encAlbId").onSuccess { root ->
+            about = ListAbout.from(root)
             randomExcluded = root.optBoolean("random_excluded", false)
             root.optJSONObject("listening")?.let { l ->
                 orderedOnce = l.optBoolean("ordered", false)
@@ -2649,6 +2770,7 @@ internal fun AlbumDetailScreen(
                     }
                 }
             }
+            ListAboutBlock(about)
             if (resumeTrack != null) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
@@ -2769,6 +2891,7 @@ internal fun AlbumDetailScreen(
                 },
             )
         }
+        item(key = "album_batch") { BatchTracks(orderedTracks) }
         keyedItemsIndexed(
             items = orderedTracks,
             key = { _, t -> "alb_${album.id}_${t.id}" },
@@ -2989,6 +3112,7 @@ internal fun ArtistDetailScreen(
                 )
             }
         } else {
+            item(key = "artist_batch") { BatchTracks(filteredTracks) }
             keyedItemsIndexed(
                 items = filteredTracks,
                 key = { _, t -> "art_${artist.id}_${t.id}" },
@@ -3195,8 +3319,7 @@ private fun DetailTrackRow(
                             TfVectorIcon(
                                 icon = TfIcon.Play,
                                 tint = palette.inkInv,
-                                size = DesignTokens.Layout.dockBottomMarginDp,
-                                modifier = Modifier.offset(x = DesignTokens.Glass.borderWidth),
+                                size = DesignTokens.Layout.dockBottomMarginDp + DesignTokens.Layout.dockCapsulePaddingDp / 2,
                             )
                         }
                     }
@@ -3237,8 +3360,7 @@ private fun DetailTrackRow(
                         TfVectorIcon(
                             icon = TfIcon.Play,
                             tint = palette.inkInv,
-                            size = DesignTokens.Layout.playerCoverRadiusDp,
-                            modifier = Modifier.offset(x = DesignTokens.Glass.borderWidth),
+                            size = DesignTokens.Layout.playerCoverRadiusDp + DesignTokens.Layout.dockCapsulePaddingDp / 2,
                         )
                     }
                 }
@@ -3259,13 +3381,15 @@ private fun DetailTrackRow(
                     if (showAlbum && track.album.isNotBlank()) append(" · ${track.album}")
                     append(" · ${formatDuration(track.durationMs)}")
                 }
-                Text(
-                    text = meta,
-                    color = palette.ink3,
-                    fontSize = DesignTokens.TypeSize.caption,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                MvLine(track) {
+                    Text(
+                        text = meta,
+                        color = palette.ink3,
+                        fontSize = DesignTokens.TypeSize.caption,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             Box(
                 modifier = Modifier

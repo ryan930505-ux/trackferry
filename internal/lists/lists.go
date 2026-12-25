@@ -182,16 +182,21 @@ type Service struct {
 	DefaultCover []byte
 	Event        func(kind string, data map[string]any) // tells of what happened (event push); nil: nobody
 
-	mu          sync.Mutex
-	home        string
-	favoriteMu  sync.Mutex
-	createMu    sync.Mutex
-	randomMu    sync.Mutex
-	randomRules map[string][]string // canonical playlist id → last known member paths
-	syncing     map[int64]bool      // the mirrors being read now
+	mu             sync.Mutex
+	home           string
+	favoriteMu     sync.Mutex
+	createMu       sync.Mutex
+	playlistWrites sync.Map // canonical server playlist ID → channel closed when the writer leaves
+	randomMu       sync.Mutex
+	randomRules    map[string][]string // canonical playlist id → last known member paths
+	syncing        map[int64]bool      // the mirrors being read now
 
 	prepared sync.Map // chart id → the AtMS of the reading whose online songs are kept known
 	shelves  shelfCache
+
+	matcherMu      sync.Mutex
+	matcherBuildMu sync.Mutex
+	matcherCache   *cachedTrackMatcher
 }
 
 // remote is the server that provides the library now, nil when none does.
@@ -269,6 +274,11 @@ func (s *Service) Start(ctx context.Context) error {
 	s.mu.Lock()
 	s.home = h
 	s.mu.Unlock()
+	if s.Lib != nil {
+		s.Lib.SetLoadHook(func(ctx context.Context) {
+			_ = s.favoriteMarks(ctx)
+		})
+	}
 	return s.useLocal(ctx)
 }
 
@@ -334,7 +344,7 @@ func (s *Service) useLocal(ctx context.Context) error {
 			if !s.local() && t.GUID != "" {
 				continue // already represented by the remote collection
 			}
-			items = append(items, store.ListItem{Ref: refLibrary + t.Path, Title: t.Title, Artist: t.Artist, Album: t.Album, DurationMS: t.DurationMS})
+			items = append(items, store.ListItem{Ref: refLibrary + t.ListPath(), Title: t.Title, Artist: t.Artist, Album: t.Album, DurationMS: t.DurationMS})
 		}
 		if _, err := s.St.AddListItems(ctx, fav.ID, items); err != nil && !errors.Is(err, store.ErrListFull) {
 			return err
@@ -348,6 +358,9 @@ func (s *Service) useLocal(ctx context.Context) error {
 
 // mark puts the favourites kept here on the library.
 func (s *Service) markLocal(ctx context.Context) error {
+	if s.Lib == nil {
+		return nil
+	}
 	fav, err := s.St.Favorites(ctx)
 	if err != nil {
 		return err
@@ -361,6 +374,9 @@ func (s *Service) markLocal(ctx context.Context) error {
 		if p, ok := strings.CutPrefix(it.Ref, refLibrary); ok {
 			marks[p] = true
 		}
+		if e := s.resolveLocalFavorite(it); e.Track != nil {
+			marks[e.Track.ListPath()] = true
+		}
 	}
 	s.Lib.SetCombinedMarks(marks)
 	return nil
@@ -371,8 +387,14 @@ func (s *Service) markLocal(ctx context.Context) error {
 func (s *Service) resolve(it store.ListItem) Entry {
 	e := Entry{Ref: it.Ref, Title: it.Title, Artist: it.Artist, Album: it.Album, DurationMS: it.DurationMS, State: StateMissing, saved: it.Song}
 	if p, ok := strings.CutPrefix(it.Ref, refLibrary); ok {
-		if t, ok := s.Lib.ByPath(p); ok {
+		if t, ok := s.Lib.ByListPath(p); ok {
 			e.State, e.Track = StateLibrary, &t
+			return e
+		}
+		// A previous root may contain a different recording with identical tags.
+		// Preserve the original entry instead of silently choosing a namesake.
+		if s.Lib.OtherMusicRoot(p) {
+			e.Why = "来自移除或换掉的音乐文件夹，加回来后可播放"
 			return e
 		}
 	}
@@ -443,7 +465,7 @@ func (s *Service) item(ctx context.Context, sg Song) (store.ListItem, error) {
 		if !ok {
 			return store.ListItem{}, ErrGoneSong
 		}
-		return store.ListItem{Ref: refLibrary + t.Path, Title: t.Title, Artist: t.Artist, Album: t.Album, DurationMS: t.DurationMS}, nil
+		return store.ListItem{Ref: refLibrary + t.ListPath(), Title: t.Title, Artist: t.Artist, Album: t.Album, DurationMS: t.DurationMS}, nil
 	case sg.Key != "":
 		// 榜单、歌单里本平台放不了的歌，前端给的是按歌名找的键：按歌名、歌手记下即可。
 		if title, artist, byName := online.ByName(sg.Key); byName {
@@ -499,23 +521,35 @@ func localID(id string) (int64, bool) {
 	return n, err == nil && n > 0
 }
 
-// Playlists are the playlists, the oldest first, then the 网易云 ones copied here.
+// Playlists are the playlists, the oldest first, then the 网易云 ones copied here, then folder M3U playlists.
 func (s *Service) Playlists(ctx context.Context) ([]List, error) {
-	out, err := s.writable(ctx)
+	out, _, err := s.PlaylistsWithWarnings(ctx)
+	return out, err
+}
+
+// PlaylistsWithWarnings 在返回全部歌单的同时，保留多台音乐服务器中部分离线/枚举失败的告警明细。
+func (s *Service) PlaylistsWithWarnings(ctx context.Context) ([]List, []string, error) {
+	out, warnings, err := s.writableWithWarnings(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	ms, err := s.Mirrors(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return append(out, ms...), nil
+	out = append(out, ms...)
+	return append(out, s.filePlaylists()...), warnings, nil
 }
 
 // writable are the playlists that can be changed: those kept here or on the library server.
 func (s *Service) writable(ctx context.Context) ([]List, error) {
+	out, _, err := s.writableWithWarnings(ctx)
+	return out, err
+}
+
+func (s *Service) writableWithWarnings(ctx context.Context) ([]List, []string, error) {
 	if err := s.Ready(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	out := []List{}
 	if !s.local() {
@@ -523,14 +557,16 @@ func (s *Service) writable(ctx context.Context) ([]List, error) {
 		// they had while it was the only one); the others' carry the server's kind.
 		on := s.Lib.On(ctx)
 		if len(on) == 0 {
-			return nil, ErrNotLinked
+			return nil, nil, ErrNotLinked
 		}
 		read := 0
 		var failed error
+		var warnings []string
 		for i, r := range on {
 			all, err := r.Playlists(ctx)
 			if err != nil {
 				failed = fmt.Errorf("没能读到%s的歌单：%w", r.Name(), err)
+				warnings = append(warnings, fmt.Sprintf("%s（读取歌单列表失败）", r.Name()))
 				continue
 			}
 			read++
@@ -547,11 +583,12 @@ func (s *Service) writable(ctx context.Context) ([]List, error) {
 			}
 		}
 		if read == 0 {
-			return nil, failed
+			return nil, nil, failed
 		}
-		return out, nil
+		return out, warnings, nil
 	}
-	return s.localPlaylists(ctx)
+	local, err := s.localPlaylists(ctx)
+	return local, nil, err
 }
 
 func (s *Service) localPlaylists(ctx context.Context) ([]List, error) {
@@ -585,7 +622,11 @@ func (s *Service) PlaylistSources(ctx context.Context) []PlaylistSource {
 // BrowsePlaylists reads just the collection the user selected.
 func (s *Service) BrowsePlaylists(ctx context.Context, source string) ([]List, error) {
 	if source == HomeLocal {
-		return s.localPlaylists(ctx)
+		out, err := s.localPlaylists(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return append(out, s.filePlaylists()...), nil
 	}
 	for _, r := range s.Lib.On(ctx) {
 		if r.Kind() == source {
@@ -613,6 +654,9 @@ func (s *Service) Playlist(ctx context.Context, id string) (List, []Entry, error
 	if aid, ok := strings.CutPrefix(id, libAlbumPrefix); ok {
 		return s.libraryAlbum(ctx, aid)
 	}
+	if fid, ok := strings.CutPrefix(id, libFolderPrefix); ok {
+		return s.libraryFolder(ctx, fid)
+	}
 	l, es, err := s.playlist(ctx, id)
 	if err == nil && s.PlaylistListening(ctx, id).ByTitle {
 		sortPlaylist(es)
@@ -624,8 +668,35 @@ func (s *Service) Playlist(ctx context.Context, id string) (List, []Entry, error
 // 按这个键记。
 const libAlbumPrefix = "libalbum:"
 
+// libFolderPrefix 开头的是曲库里的一个文件夹：顺序与进度、不参与随机与歌单/专辑共用一套键空间。
+const libFolderPrefix = "libfolder:"
+
 // AlbumKey 是曲库专辑在顺序与进度、随机排除里用的键。
 func AlbumKey(id string) string { return libAlbumPrefix + id }
+
+// FolderKey 是曲库文件夹在顺序与进度、随机排除里用的键。
+func FolderKey(id string) string { return libFolderPrefix + id }
+
+// libraryFolder 把曲库里的一个文件夹当成只读列表，供顺序与进度、跨设备断点与随机排除共用。
+func (s *Service) libraryFolder(ctx context.Context, id string) (List, []Entry, error) {
+	if s.Lib == nil || id == "" {
+		return List{}, nil, ErrNoList
+	}
+	sortMode := "source"
+	if s.PlaylistListening(ctx, FolderKey(id)).ByTitle {
+		sortMode = "title"
+	}
+	node, ts, ok := s.Lib.FolderTracks(id, false, sortMode)
+	if !ok {
+		return List{}, nil, ErrNoList
+	}
+	es := make([]Entry, 0, len(ts))
+	for _, t := range ts {
+		track := t
+		es = append(es, Entry{Ref: refLibrary + track.ListPath(), Title: track.Title, Artist: track.Artist, Album: track.Album, DurationMS: track.DurationMS, State: StateLibrary, Track: &track})
+	}
+	return List{ID: FolderKey(id), Name: node.Name, Cover: node.Cover, Tracks: len(es)}, es, nil
+}
 
 // libraryAlbum 把曲库的一张专辑当成一张只读歌单列出来；排序和专辑页一致。
 func (s *Service) libraryAlbum(ctx context.Context, id string) (List, []Entry, error) {
@@ -641,12 +712,15 @@ func (s *Service) libraryAlbum(ctx context.Context, id string) (List, []Entry, e
 	}
 	es := make([]Entry, 0, len(ts))
 	for _, t := range ts {
-		es = append(es, Entry{Ref: refLibrary + t.Path, Title: t.Title, Artist: t.Artist, Album: t.Album, DurationMS: t.DurationMS, State: StateLibrary, Track: &t})
+		es = append(es, Entry{Ref: refLibrary + t.ListPath(), Title: t.Title, Artist: t.Artist, Album: t.Album, DurationMS: t.DurationMS, State: StateLibrary, Track: &t})
 	}
 	return List{ID: AlbumKey(id), Name: a.Name, Tracks: len(es)}, es, nil
 }
 
 func (s *Service) playlist(ctx context.Context, id string) (List, []Entry, error) {
+	if fid, ok := filePlaylistID(id); ok {
+		return s.filePlaylist(fid)
+	}
 	if n, ok := mirrorID(id); ok {
 		return s.mirror(ctx, n)
 	}
@@ -786,6 +860,38 @@ func Names(ps []List) string {
 	return out
 }
 
+// Same playlist, even if named once by its raw ID and once by kind~ID, must
+// have just one read-modify-write in flight. A cancelled waiter never starts a write.
+func (s *Service) lockPlaylist(ctx context.Context, key string) (func(), error) {
+	done := make(chan struct{})
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		active, loaded := s.playlistWrites.LoadOrStore(key, done)
+		if !loaded {
+			return func() {
+				s.playlistWrites.Delete(key)
+				close(done)
+			}, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-active.(chan struct{}):
+		}
+	}
+}
+
+func (s *Service) putRemote(ctx context.Context, r library.Server, raw, guid string, on bool) (bool, error) {
+	unlock, err := s.lockPlaylist(ctx, r.Kind()+"~"+raw)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	return r.PutInPlaylist(ctx, raw, guid, on)
+}
+
 // Put adds a song to a playlist, or takes it out; changed is false when it was that way already.
 func (s *Service) Put(ctx context.Context, id string, sg Song, on bool) (changed bool, err error) {
 	defer func() {
@@ -821,12 +927,22 @@ func (s *Service) Put(ctx context.Context, id string, sg Song, on bool) (changed
 	if err != nil {
 		return false, err
 	}
+	guid, err := s.remoteCopy(ctx, r, raw, sg, on)
+	if err != nil {
+		return false, err
+	}
+	return s.putRemote(ctx, r, raw, guid, on)
+}
+
+// remoteCopy is the ID on r of a song going into, or out of, its playlist raw. A song r does
+// not hold is queued for saving there when it is going in and that is on: ErrQueued.
+func (s *Service) remoteCopy(ctx context.Context, r library.Server, raw string, sg Song, on bool) (string, error) {
 	trackID := sg.Track
 	var onlineItem store.ListItem
 	if trackID == 0 {
-		it, ierr := s.item(ctx, sg)
-		if ierr != nil {
-			return false, ierr
+		it, err := s.item(ctx, sg)
+		if err != nil {
+			return "", err
 		}
 		onlineItem = it
 		if strings.TrimSpace(it.Title) != "" {
@@ -835,26 +951,27 @@ func (s *Service) Put(ctx context.Context, id string, sg Song, on bool) (changed
 			}
 		}
 	}
-	if trackID == 0 {
-		if on && s.Acquire != nil && s.Acquire.CanAutoPlaylist(ctx) {
-			canonicalID := r.Kind() + "~" + raw
-			if qerr := s.Acquire.EnqueueForLists(ctx, sg.Key, onlineItem.Title, onlineItem.Artist, onlineItem.Album, nil, []string{canonicalID}); qerr == nil {
-				return false, ErrQueued
-			}
+	queue := func() bool {
+		if !on || s.Acquire == nil || !s.Acquire.CanAutoPlaylist(ctx) {
+			return false
 		}
-		return false, ErrOnline
+		canonicalID := r.Kind() + "~" + raw
+		return s.Acquire.EnqueueForLists(ctx, sg.Key, onlineItem.Title, onlineItem.Artist, onlineItem.Album, nil, []string{canonicalID}) == nil
+	}
+	if trackID == 0 {
+		if queue() {
+			return "", ErrQueued
+		}
+		return "", ErrOnline
 	}
 	t, ok := s.copyOn(r, trackID)
 	if !ok {
-		if sg.Track == 0 && on && s.Acquire != nil && s.Acquire.CanAutoPlaylist(ctx) {
-			canonicalID := r.Kind() + "~" + raw
-			if qerr := s.Acquire.EnqueueForLists(ctx, sg.Key, onlineItem.Title, onlineItem.Artist, onlineItem.Album, nil, []string{canonicalID}); qerr == nil {
-				return false, ErrQueued
-			}
+		if sg.Track == 0 && queue() {
+			return "", ErrQueued
 		}
-		return false, fmt.Errorf("%s里没有这首歌，进不了那边的歌单", r.Name())
+		return "", fmt.Errorf("%s里没有这首歌，进不了那边的歌单", r.Name())
 	}
-	return r.PutInPlaylist(ctx, raw, t.GUID, on)
+	return t.GUID, nil
 }
 
 // PutNamed is Put for a playlist named aloud; list is the playlist's own name.
@@ -1087,7 +1204,7 @@ func (s *Service) copyFrom(ctx context.Context, r library.Server, c *Copied) err
 		for _, f := range songs {
 			e := s.fromRemote(r, f)
 			if e.Track != nil {
-				e.Ref = refLibrary + e.Track.Path // the copy shown: a song two servers hold is kept once
+				e.Ref = refLibrary + e.Track.ListPath() // the copy shown: a song two servers hold is kept once
 			}
 			out = append(out, store.ListItem{Ref: e.Ref, Title: e.Title, Artist: e.Artist, Album: e.Album, DurationMS: e.DurationMS})
 		}
@@ -1225,8 +1342,10 @@ func (s *Service) Remove(ctx context.Context, id, ref, title, artist string) (re
 			return false, err
 		}
 		changed, err := s.St.RemoveListItem(ctx, fav.ID, it)
-		if p, ok := strings.CutPrefix(ref, refLibrary); ok && changed {
-			s.Lib.Mark(p, false)
+		if changed {
+			if e := s.favoriteMarks(context.WithoutCancel(ctx)); e != nil && err == nil {
+				err = e
+			}
 		}
 		return changed, err
 	}
@@ -1249,9 +1368,9 @@ func (s *Service) Remove(ctx context.Context, id, ref, title, artist string) (re
 	// A song the list shows from this server is named by its ID there already, even when the
 	// library shows another source's copy of it or has none.
 	if guid, ok := strings.CutPrefix(p, r.Prefix()); ok && guid != "" && id != "favorites" {
-		return r.PutInPlaylist(ctx, raw, guid, false)
+		return s.putRemote(ctx, r, raw, guid, false)
 	}
-	shown, ok := s.Lib.ByPath(p)
+	shown, ok := s.Lib.ByListPath(p)
 	if !ok {
 		return false, library.ErrNotRemote
 	}
@@ -1267,7 +1386,7 @@ func (s *Service) Remove(ctx context.Context, id, ref, title, artist string) (re
 	if !ok {
 		return false, library.ErrNotRemote
 	}
-	return r.PutInPlaylist(ctx, raw, t.GUID, false)
+	return s.putRemote(ctx, r, raw, t.GUID, false)
 }
 
 // ErrBadName: a list name that cannot be used (empty, too long, already taken). The error

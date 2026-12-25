@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.union
@@ -41,10 +40,6 @@ fun adaptiveGridColumns(phone: Int, tablet: Int, largeTablet: Int = tablet + 1):
  */
 @Composable
 fun navBarBottom(): Dp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-
-/** 软键盘弹起时的底部高度，用于搜索列表等可滚动输入页避让输入法。 */
-@Composable
-fun imeBottom(): Dp = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
 
 /** 横屏时三键导航栏或刘海/挖孔可能位于屏幕左右侧，自动留出水平安全区（竖屏为 0）。 */
 @Composable

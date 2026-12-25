@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"slices"
-	"sort"
 	"strconv"
 	"sync"
 	"time"
@@ -46,7 +45,7 @@ type player struct {
 	jobs chan job
 
 	mu         sync.Mutex
-	queue      []tv.Ref
+	queue      []tv.Ref  // never changed in place: every report hands out this same slice
 	ranks      []float64 // where each song stood before shuffling; turning shuffle off puts them back
 	shuffled   bool
 	index      int
@@ -190,7 +189,7 @@ func (p *player) observe(st Status) {
 
 // playback is the TV report; called with mu held.
 func (p *player) playback() tv.Playback {
-	pb := tv.Playback{Revision: p.revision, Entry: p.entry, Count: len(p.queue), Mode: p.mode, Queue: append([]tv.Ref{}, p.queue...), Drift: p.drift, List: p.list, PlaylistID: p.playlistID, SessionMS: p.sessionMS}
+	pb := tv.Playback{Revision: p.revision, Entry: p.entry, Count: len(p.queue), Mode: p.mode, Queue: p.queue, Drift: p.drift, List: p.list, PlaylistID: p.playlistID, SessionMS: p.sessionMS}
 	if v := p.last.Volume; v >= 0 {
 		pb.Volume = &v
 	}
@@ -343,10 +342,27 @@ func (p *player) arrange(on int, shuffle bool) {
 		}
 		order = append(order, rest...)
 	} else {
-		for i := range n {
-			order = append(order, i)
+		// sorted by value, not through an index: the whole library comes back in a moment
+		type ranked struct {
+			rank float64
+			i    int
 		}
-		sort.SliceStable(order, func(a, b int) bool { return p.ranks[order[a]] < p.ranks[order[b]] })
+		by := make([]ranked, n)
+		for i, r := range p.ranks {
+			by[i] = ranked{r, i}
+		}
+		slices.SortFunc(by, func(a, b ranked) int {
+			if a.rank != b.rank {
+				if a.rank < b.rank {
+					return -1
+				}
+				return 1
+			}
+			return a.i - b.i
+		})
+		for _, x := range by {
+			order = append(order, x.i)
+		}
 	}
 	queue, ranks, was := make([]tv.Ref, n), make([]float64, n), p.index
 	for k, i := range order {
@@ -431,15 +447,18 @@ func (p *player) start(ctx context.Context, i int, pos time.Duration) error {
 
 func (p *player) do(ctx context.Context, c tv.Command) error {
 	p.mu.Lock()
-	n, index, state := len(p.queue), p.index, p.last.State
+	n, index, state, revision := len(p.queue), p.index, p.last.State, p.revision
 	p.mu.Unlock()
+	if (c.Action == "jump" || c.Action == "remove") && c.Revision != "" && c.Revision != revision {
+		return tv.ErrMoved // the list changed since the command was taken: that place is another song's now
+	}
 	switch c.Action {
 	case "load":
 		if c.Index < 0 || c.Index >= len(c.Items) {
 			return errors.New("选中的曲目不在队列里")
 		}
 		p.mu.Lock()
-		p.queue, p.revision = append([]tv.Ref{}, c.Items...), token()
+		p.queue, p.revision = slices.Clip(c.Items), token()
 		p.ranks, p.shuffled, p.index = nil, false, c.Index
 		p.mode = c.Mode
 		p.drift, p.list = c.Drift, c.List
@@ -460,7 +479,7 @@ func (p *player) do(ctx context.Context, c tv.Command) error {
 		}
 		if n == 0 {
 			p.mu.Lock()
-			p.queue, p.revision = append([]tv.Ref{}, c.Items...), token()
+			p.queue, p.revision = slices.Clip(c.Items), token()
 			p.ranks, p.shuffled = nil, false
 			p.mu.Unlock()
 			return p.start(ctx, 0, 0)
@@ -470,12 +489,8 @@ func (p *player) do(ctx context.Context, c tv.Command) error {
 		if c.QueueMode == "next" {
 			at = p.index + 1
 		}
-		if len(p.queue) >= tv.MaxQueue {
-			p.mu.Unlock()
-			return errors.New("播放队列已满")
-		}
 		rank := p.rankAt(at)
-		p.queue = append(p.queue[:at], append([]tv.Ref{c.Items[0]}, p.queue[at:]...)...)
+		p.queue = slices.Concat(p.queue[:at], c.Items, p.queue[at:])
 		if len(p.ranks) == len(p.queue)-1 {
 			p.ranks = slices.Insert(p.ranks, at, rank)
 		}
@@ -534,7 +549,7 @@ func (p *player) do(ctx context.Context, c tv.Command) error {
 			return errors.New("不能移除当前曲目")
 		}
 		p.mu.Lock()
-		p.queue = append(p.queue[:c.Index:c.Index], p.queue[c.Index+1:]...)
+		p.queue = slices.Concat(p.queue[:c.Index], p.queue[c.Index+1:])
 		if len(p.ranks) == len(p.queue)+1 {
 			p.ranks = slices.Delete(p.ranks, c.Index, c.Index+1)
 		}

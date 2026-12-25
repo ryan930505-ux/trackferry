@@ -45,5 +45,6 @@ func (s *Server) tvChart(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, x)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"name": l.Name, "synced_ms": l.SyncedMS, "entries": out, "summary": lists.Count(es)})
+	writeJSON(w, http.StatusOK, map[string]any{"name": l.Name, "synced_ms": l.SyncedMS, "entries": out, "summary": lists.Count(es),
+		"about": s.listAbout(ctx, l, es, nil)})
 }

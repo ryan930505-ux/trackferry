@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"trackferry/internal/intent"
 	"trackferry/internal/routing"
 )
 
@@ -100,5 +101,43 @@ func TestModeChangesKeepTheSong(t *testing.T) {
 	d.SetPlayMode(ctx, "d1", ModeShuffle)
 	if q.ids[q.pos] != 1 || len(q.ids) != 4 || d.Queue("d1").Total != 4 {
 		t.Fatal(q.ids)
+	}
+}
+
+func TestRandomPlayOverridesSingleRepeat(t *testing.T) {
+	d, sp, _, asked := queueSetup(t)
+	ctx := context.Background()
+	if err := d.SetPlayMode(ctx, "d1", ModeOne); err != nil {
+		t.Fatal(err)
+	}
+	// 1. 曲库随机播放（网页/客户端 source=library_random）在音箱残留单曲循环时，仍应按随机连播推进。
+	dev, err := d.Store.Device(ctx, "d1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	*asked = nil
+	if _, err := d.PlayCollection(ctx, dev, "曲库随机播放", []Item{{ID: 1}, {ID: 2}, {ID: 4}}, -1, 0, Continuation{Mode: ModeShuffle}); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.PlayMode(ctx, "d1"); got != ModeShuffle {
+		t.Fatalf("PlayMode = %q, want shuffle", got)
+	}
+	sp.last().Ended(EndPlayed)
+	if !slices.Equal(*asked, []int64{1, 2}) {
+		t.Fatalf("library_random stuck on single repeat: asked=%v", *asked)
+	}
+
+	// 2. 语音「随机播放」经 goesOn 建队列时，即使音箱持久化模式仍是单曲循环，也要按随机模式往下播。
+	req := Request{DeviceID: "d1", Hardware: "LX06"}
+	rt := &routing.Route{List: "随机播放", Shuffled: true}
+	rt.SetQueueForTest([]int64{4, 2, 1})
+	*asked = nil
+	d.goesOn(&req, rt, intent.Spoken("随机播放"), false)
+	if got := d.PlayMode(ctx, "d1"); got != ModeShuffle {
+		t.Fatalf("voice random PlayMode = %q, want shuffle", got)
+	}
+	req.Ended(EndPlayed)
+	if !slices.Equal(*asked, []int64{2}) {
+		t.Fatalf("voice random stuck on single repeat: asked=%v", *asked)
 	}
 }

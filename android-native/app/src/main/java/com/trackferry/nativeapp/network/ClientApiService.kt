@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.Color
 import com.trackferry.nativeapp.BuildConfig
 import com.trackferry.nativeapp.core.SourceCatalog
 import com.trackferry.nativeapp.core.TfCoreBridge
+import com.trackferry.nativeapp.player.MvItem
 import com.trackferry.nativeapp.model.Album
 import com.trackferry.nativeapp.model.Artist
 import com.trackferry.nativeapp.model.ArtworkPalette
@@ -92,6 +93,72 @@ data class PlaylistDetailPayload(
     val lastPlayedPositionMs: Long = 0L,
 )
 
+data class FolderNodePayload(
+    val id: String,
+    val parentId: String = "",
+    val name: String,
+    val source: String = "",
+    val sourceName: String = "",
+    val relPath: String = "",
+    val coverUrl: String? = null,
+    val previewCoverUrls: List<String> = emptyList(),
+    val directTracks: Int = 0,
+    val totalTracks: Int = 0,
+    val childCount: Int = 0,
+    val addedMs: Long = 0L,
+    val randomExcluded: Boolean = false,
+    val inheritedExcluded: Boolean = false,
+)
+
+data class FolderBreadcrumbPayload(
+    val id: String,
+    val name: String,
+)
+
+data class FolderTreePayload(
+    val enabled: Boolean = true,
+    val available: Boolean = false,
+    val rootId: String = "",
+    val multiSource: Boolean = false,
+    val nodes: List<FolderNodePayload> = emptyList(),
+    val missingSources: List<String> = emptyList(),
+)
+
+data class FolderListeningPayload(
+    val ordered: Boolean = false,
+    val remember: Boolean = false,
+    val byTitle: Boolean = false,
+)
+
+data class FolderResumePayload(
+    val ref: String = "",
+    val trackId: String = "",
+    val title: String = "",
+    val positionMs: Long = 0L,
+    val index: Int = 0,
+    val recursive: Boolean = false,
+)
+
+data class FolderDetailPayload(
+    val folder: FolderNodePayload,
+    val breadcrumbs: List<FolderBreadcrumbPayload> = emptyList(),
+    val children: List<FolderNodePayload> = emptyList(),
+    val tracks: List<Track> = emptyList(),
+    val listId: String = "",
+    val listening: FolderListeningPayload = FolderListeningPayload(),
+    val randomExcluded: Boolean = false,
+    val inheritedFrom: FolderBreadcrumbPayload? = null,
+    val resume: FolderResumePayload? = null,
+    val playbackId: String = "",
+    val about: ListAbout? = null,
+) {
+    fun indexFor(saved: FolderResumePayload?): Int = when {
+        saved == null -> if (tracks.isEmpty()) -1 else 0
+        saved.trackId.isBlank() -> -1
+        else -> tracks.indexOfFirst { it.id == saved.trackId }
+    }
+}
+
 data class HandoffRefItem(
     val id: Long = 0L,
     val online: String = "",
@@ -176,6 +243,9 @@ data class SpeakerHandoffSnapshot(
     val playlistId: String?,
     val sessionMs: Long,
 )
+
+/** 有 MV 的歌，曲库编号。 */
+data class MvList(val etag: String, val tracks: Set<Long>)
 
 /**
  * 对接主端口 18561 的 `/api/client/v1` 通用客户端通道：
@@ -376,6 +446,47 @@ class ClientApiService(
             PairingSession(pairId = pairId, status = "error", error = err.message ?: "网络异常")
         }
     }
+
+    /** 哪些歌有 MV。和 [etag] 一样时给 null；旧服务端没有这个接口，当成都没有。 */
+    suspend fun mvList(baseUrl: String, token: String, etag: String): Result<MvList?> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = authorizedBuilder("${baseUrl.trimEnd('/')}/api/client/v1/mv", token)
+                .apply { if (etag.isNotBlank()) header("If-None-Match", etag) }
+                .get().build()
+            baseClient.newCall(req).execute().use { resp ->
+                when {
+                    resp.code == 304 -> null
+                    resp.code == 404 -> MvList("", emptySet())
+                    !resp.isSuccessful -> error("读取 MV 清单失败：HTTP ${resp.code}")
+                    else -> parseMvListJson(resp.body?.string().orEmpty(), resp.header("ETag").orEmpty())
+                }
+            }
+        }
+    }
+
+    /** 一首歌的 MV，第一个是默认的；没有就是空的。 */
+    suspend fun mvOf(baseUrl: String, token: String, track: Long): Result<List<MvItem>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = authorizedBuilder("${baseUrl.trimEnd('/')}/api/client/v1/mv/$track", token).get().build()
+            val resp = try {
+                baseClient.newCall(req).execute()
+            } catch (_: java.io.IOException) {
+                error("连不上 TrackFerry，请检查网络后重试。")
+            }
+            resp.use {
+                val body = resp.body?.string().orEmpty()
+                when {
+                    resp.code == 404 -> emptyList()
+                    !resp.isSuccessful -> error(extractErrorMessage(body, "读取 MV 失败：HTTP ${resp.code}"))
+                    else -> parseMvItemsJson(body)
+                }
+            }
+        }
+    }
+
+    /** 视频地址。登录放在请求头里，不写进地址。 */
+    fun mvStreamUrl(baseUrl: String, track: Long, video: Long): String =
+        "${baseUrl.trimEnd('/')}/api/client/v1/mv/$track/stream?v=$video"
 
     /** 查询当前设备所属用户与权限能力（`GET /api/client/v1/me`）。 */
     suspend fun fetchMe(baseUrl: String, token: String, known: Boolean = false, expectedServer: String = ""): Result<com.trackferry.nativeapp.model.ClientMeInfo> = withContext(Dispatchers.IO) {
@@ -736,6 +847,232 @@ class ClientApiService(
         }
     }
 
+    suspend fun getFoldersTree(baseUrl: String, token: String, summary: Boolean = false): Result<FolderTreePayload> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val req = authorizedBuilder(
+                    "${baseUrl.trimEnd('/')}/api/client/v1/folders/tree" + if (summary) "?summary=1" else "",
+                    token,
+                ).get().build()
+                baseClient.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) error(extractErrorMessage(body, "获取目录树失败：HTTP ${resp.code}"))
+                    parseFolderTreeJson(JSONObject(body), baseUrl)
+                }
+            }
+        }
+
+    suspend fun getFolderDetail(
+        baseUrl: String,
+        token: String,
+        folderId: String,
+        childSort: String = "name",
+        sort: String = "",
+        qualityKey: String = "original",
+        recursive: Boolean? = null,
+    ): Result<FolderDetailPayload> = withContext(Dispatchers.IO) {
+        runCatching {
+            val target = folderId.ifBlank { "root" }
+            val query = buildString {
+                if (childSort.isNotBlank()) append("child_sort=").append(encodeQuery(childSort))
+                if (recursive != null) {
+                    if (isNotEmpty()) append('&')
+                    append(if (recursive) "only=recursive" else "only=direct")
+                }
+                if (sort.isNotBlank()) {
+                    if (isNotEmpty()) append('&')
+                    append("sort=").append(encodeQuery(sort))
+                }
+            }
+            val url = "${baseUrl.trimEnd('/')}/api/client/v1/folders/${encodePath(target)}" +
+                if (query.isNotEmpty()) "?$query" else ""
+            val req = authorizedBuilder(url, token).get().build()
+            baseClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) error(extractErrorMessage(body, "获取文件夹详情失败：HTTP ${resp.code}"))
+                parseFolderDetailJson(JSONObject(body), baseUrl, token, qualityKey)
+            }
+        }
+    }
+
+    suspend fun setListListening(
+        baseUrl: String,
+        token: String,
+        listId: String,
+        listening: FolderListeningPayload,
+    ): Result<FolderListeningPayload> = withContext(Dispatchers.IO) {
+        runCatching {
+            val bodyJson = JSONObject()
+                .put("ordered", listening.ordered)
+                .put("remember", listening.remember)
+                .put("by_title", listening.byTitle)
+                .toString()
+            val req = authorizedBuilder(
+                "${baseUrl.trimEnd('/')}/api/client/v1/lists/${encodePath(listId)}/listening",
+                token,
+            ).put(bodyJson.toRequestBody(jsonMediaType)).build()
+            baseClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) error(extractErrorMessage(body, "更新顺序与进度失败：HTTP ${resp.code}"))
+                val obj = JSONObject(body)
+                FolderListeningPayload(
+                    ordered = obj.optBoolean("ordered", listening.ordered),
+                    remember = obj.optBoolean("remember", listening.remember),
+                    byTitle = obj.optBoolean("by_title", listening.byTitle),
+                )
+            }
+        }
+    }
+
+    suspend fun setListRandomExclusion(
+        baseUrl: String,
+        token: String,
+        listId: String,
+        exclude: Boolean,
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        runCatching {
+            val bodyJson = JSONObject().put("exclude", exclude).toString()
+            val req = authorizedBuilder(
+                "${baseUrl.trimEnd('/')}/api/client/v1/lists/${encodePath(listId)}/random-exclusion",
+                token,
+            ).put(bodyJson.toRequestBody(jsonMediaType)).build()
+            baseClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) error(extractErrorMessage(body, "更新随机排除失败：HTTP ${resp.code}"))
+                JSONObject(body).optBoolean("random_excluded", exclude)
+            }
+        }
+    }
+
+    internal fun parseFolderNodeJson(obj: JSONObject, baseUrl: String): FolderNodePayload {
+        val coverRaw = obj.optString("cover").trim()
+        val coverUrl = if (coverRaw.isNotEmpty() && baseUrl.isNotBlank()) coverUrl(baseUrl, coverRaw) else null
+        val previewsArr = obj.optJSONArray("preview_covers")
+        val previews = buildList<String> {
+            if (previewsArr != null && baseUrl.isNotBlank()) {
+                for (i in 0 until previewsArr.length()) {
+                    val c = previewsArr.optString(i).trim()
+                    if (c.isNotEmpty()) add(coverUrl(baseUrl, c))
+                }
+            }
+        }
+        return FolderNodePayload(
+            id = obj.optString("id"),
+            parentId = obj.optString("parent_id"),
+            name = obj.optString("name"),
+            source = obj.optString("source"),
+            sourceName = obj.optString("source_name"),
+            relPath = obj.optString("rel_path"),
+            coverUrl = coverUrl,
+            previewCoverUrls = previews,
+            directTracks = obj.optInt("direct_tracks", 0),
+            totalTracks = obj.optInt("total_tracks", 0),
+            childCount = obj.optInt("child_count", 0),
+            addedMs = obj.optLong("added_ms", 0L),
+            randomExcluded = obj.optBoolean("random_excluded", false),
+            inheritedExcluded = obj.optBoolean("inherited_excluded", false),
+        )
+    }
+
+    internal fun parseFolderTreeJson(obj: JSONObject, baseUrl: String): FolderTreePayload {
+        val nodesArr = obj.optJSONArray("nodes")
+        val nodes = buildList {
+            if (nodesArr != null) {
+                for (i in 0 until nodesArr.length()) {
+                    val item = nodesArr.optJSONObject(i) ?: continue
+                    add(parseFolderNodeJson(item, baseUrl))
+                }
+            }
+        }
+        val missingArr = obj.optJSONArray("missing_sources")
+        val missing = buildList {
+            if (missingArr != null) {
+                for (i in 0 until missingArr.length()) {
+                    val s = missingArr.optString(i).trim()
+                    if (s.isNotEmpty()) add(s)
+                }
+            }
+        }
+        return FolderTreePayload(
+            enabled = obj.optBoolean("enabled", true),
+            available = obj.optBoolean("available", false),
+            rootId = obj.optString("root_id"),
+            multiSource = obj.optBoolean("multi_source", false),
+            nodes = nodes,
+            missingSources = missing,
+        )
+    }
+
+    internal fun parseFolderDetailJson(
+        obj: JSONObject,
+        baseUrl: String,
+        token: String,
+        qualityKey: String,
+    ): FolderDetailPayload {
+        val folder = parseFolderNodeJson(obj.optJSONObject("folder") ?: JSONObject(), baseUrl)
+        val bcArr = obj.optJSONArray("breadcrumbs")
+        val breadcrumbs = buildList {
+            if (bcArr != null) {
+                for (i in 0 until bcArr.length()) {
+                    val b = bcArr.optJSONObject(i) ?: continue
+                    add(FolderBreadcrumbPayload(b.optString("id"), b.optString("name")))
+                }
+            }
+        }
+        val childArr = obj.optJSONArray("children")
+        val children = buildList {
+            if (childArr != null) {
+                for (i in 0 until childArr.length()) {
+                    val c = childArr.optJSONObject(i) ?: continue
+                    add(parseFolderNodeJson(c, baseUrl))
+                }
+            }
+        }
+        val tracksArr = obj.optJSONArray("tracks")
+        val tracks = buildList {
+            if (tracksArr != null) {
+                for (i in 0 until tracksArr.length()) {
+                    val t = tracksArr.optJSONObject(i) ?: continue
+                    add(parseTrackObject(t, baseUrl, token, qualityKey))
+                }
+            }
+        }
+        val listenObj = obj.optJSONObject("listening")
+        val listening = FolderListeningPayload(
+            ordered = listenObj?.optBoolean("ordered", false) ?: false,
+            remember = listenObj?.optBoolean("remember", false) ?: false,
+            byTitle = listenObj?.optBoolean("by_title", false) ?: false,
+        )
+        val inheritedObj = obj.optJSONObject("inherited_random_excluded_from")
+        val inherited = inheritedObj?.let {
+            FolderBreadcrumbPayload(it.optString("id"), it.optString("name"))
+        }?.takeIf { it.id.isNotBlank() }
+        val resumeObj = obj.optJSONObject("resume")
+        val resume = resumeObj?.let {
+            FolderResumePayload(
+                ref = it.optString("ref"),
+                trackId = it.opt("track_id")?.toString()?.takeIf { v -> v != "0" && v != "null" }.orEmpty(),
+                title = it.optString("title"),
+                positionMs = it.optLong("position_ms", 0L),
+                index = it.optInt("index", 0),
+                recursive = it.optBoolean("recursive"),
+            )
+        }?.takeIf { it.title.isNotBlank() || it.trackId.isNotBlank() }
+        return FolderDetailPayload(
+            folder = folder,
+            breadcrumbs = breadcrumbs,
+            children = children,
+            tracks = tracks,
+            listId = obj.optString("list_id").ifBlank { "libfolder:${folder.id}" },
+            playbackId = obj.optString("playback_id"),
+            listening = listening,
+            randomExcluded = obj.optBoolean("random_excluded", false),
+            inheritedFrom = inherited,
+            resume = resume,
+            about = ListAbout.from(obj),
+        )
+    }
+
     suspend fun getCharts(
         baseUrl: String,
         token: String,
@@ -793,7 +1130,9 @@ class ClientApiService(
         onlineKey: String? = null,
         tab: String = "hot",
         offset: Int = 0,
-    ): Result<List<CommentItem>> = getCommentsPage(baseUrl, token, title, artist, onlineKey, tab, offset).map { it.items }
+    ): Result<List<CommentItem>> = getCommentsPage(baseUrl, token, title, artist, onlineKey, tab, offset).map {
+        if (it.on) it.items else emptyList()
+    }
 
     suspend fun getOutputs(baseUrl: String, token: String): Result<List<OutputTarget>> = withContext(Dispatchers.IO) {
         runCatching {
@@ -1045,19 +1384,16 @@ class ClientApiService(
         return if (token.isNotBlank()) mapOf("Authorization" to "Bearer $token") else emptyMap()
     }
 
-    fun streamUrl(baseUrl: String, trackRef: String, qualityKey: String): String {
-        return streamUrl(baseUrl, trackRef, qualityKey, token = "")
-    }
-
-    fun streamUrl(baseUrl: String, trackRef: String, qualityKey: String, @Suppress("UNUSED_PARAMETER") token: String): String {
+    fun streamUrl(baseUrl: String, trackRef: String, qualityKey: String, title: String = "", artist: String = ""): String {
         val cleanBase = baseUrl.trimEnd('/')
         val quality = qualityKey.ifBlank { "original" }
         // 后端 /api/client/v1/stream 仅认 Authorization: Bearer 请求头，不拼接明文 ?token= 防止日志与 URL 泄露
-        return "$cleanBase/api/client/v1/stream/${encodePath(trackRef)}?quality=${encodeQuery(quality)}"
+        return "$cleanBase/api/client/v1/stream/${encodePath(trackRef)}?quality=${encodeQuery(quality)}${onlineHint(trackRef, title, artist)}"
     }
 
     fun coverUrl(baseUrl: String, coverId: String, size: Int = 600, @Suppress("UNUSED_PARAMETER") token: String = ""): String {
-        if (coverId.isBlank()) return ""
+        // 服务端没有封面时字段是 JSON null，optString 会读成字符串 "null"
+        if (coverId.isBlank() || coverId == "null") return ""
         if (coverId.startsWith("http://") || coverId.startsWith("https://")) return coverId
         val cleanBase = baseUrl.trimEnd('/')
         val validSize = when {
@@ -1072,11 +1408,19 @@ class ClientApiService(
         }
     }
 
-    fun downloadUrl(baseUrl: String, trackRef: String, qualityKey: String, @Suppress("UNUSED_PARAMETER") token: String = ""): String {
+    fun downloadUrl(baseUrl: String, trackRef: String, qualityKey: String, title: String = "", artist: String = ""): String {
         val cleanBase = baseUrl.trimEnd('/')
         val quality = qualityKey.ifBlank { "original" }
-        return "$cleanBase/api/client/v1/download/${encodePath(trackRef)}?quality=${encodeQuery(quality)}"
+        return "$cleanBase/api/client/v1/download/${encodePath(trackRef)}?quality=${encodeQuery(quality)}${onlineHint(trackRef, title, artist)}"
     }
+
+    /**
+     * 在线歌附上歌名和歌手：同步来的歌单里的歌服务端没搜过，原平台那份放不了时，
+     * 要靠歌名去别家找一份，没有就只能回 404。
+     */
+    private fun onlineHint(trackRef: String, title: String, artist: String): String =
+        if (!trackRef.startsWith("online:") || title.isBlank()) "" else
+            "&title=${encodeQuery(title)}" + if (artist.isBlank()) "" else "&artist=${encodeQuery(artist)}"
 
     fun liveEventsUrl(baseUrl: String, token: String = ""): String {
         val base = "${baseUrl.trimEnd('/')}/api/client/v1/live"
@@ -1102,6 +1446,28 @@ class ClientApiService(
     }
 
     companion object {
+        internal fun parseMvListJson(body: String, etag: String): MvList {
+            val tracks = JSONObject(body).optJSONArray("tracks") ?: JSONArray()
+            return MvList(etag, (0 until tracks.length()).mapNotNullTo(HashSet()) { i -> tracks.optLong(i).takeIf { it > 0 } })
+        }
+
+        internal fun parseMvItemsJson(body: String): List<MvItem> {
+            val items = JSONObject(body).optJSONArray("items") ?: JSONArray()
+            return (0 until items.length()).mapNotNull { items.optJSONObject(it) }.map { v ->
+                MvItem(
+                    id = v.optLong("id"),
+                    name = v.optString("name"),
+                    container = v.optString("container"),
+                    video = v.optString("video"),
+                    audio = v.optString("audio"),
+                    width = v.optInt("width"),
+                    height = v.optInt("height"),
+                    durationMs = v.optLong("duration_ms"),
+                    size = v.optLong("size"),
+                )
+            }
+        }
+
         private val fallbackPalettes = listOf(
             ArtworkPalette(Color(0xFF1F4D53), Color(0xFF0E252B), Color(0xFF9AD9D8), styleId = 0),
             ArtworkPalette(Color(0xFF2E6E6C), Color(0xFF163B3D), Color(0xFFE6C5B2), styleId = 1),
@@ -1614,7 +1980,7 @@ class ClientApiService(
         private fun resolveCoverUrl(baseUrl: String, coverRaw: String): String? {
             val cleanBase = baseUrl.trimEnd('/')
             return when {
-                coverRaw.isBlank() -> null
+                coverRaw.isBlank() || coverRaw == "null" -> null
                 coverRaw.startsWith("http://") || coverRaw.startsWith("https://") -> coverRaw
                 cleanBase.isBlank() -> coverRaw
                 coverRaw.startsWith("/") -> "$cleanBase$coverRaw"
@@ -1648,6 +2014,8 @@ class ClientApiService(
             qualityKey: String = "original",
         ): SpeakerHandoffSnapshot {
             val obj = JSONObject(body)
+            // 列表太长时服务端不给整份：说清楚，不能只接过来一首
+            if (!obj.optBoolean("whole", true)) error("列表超过 20,000 首，不能从这里接力，音箱继续播放")
             val itemsArr = obj.optJSONArray("items") ?: JSONArray()
             val items = buildList(itemsArr.length()) {
                 for (i in 0 until itemsArr.length()) {
@@ -1733,7 +2101,8 @@ class ClientApiService(
                 else -> ""
             }
             val resolvedStream = if (cleanBase.isNotBlank() && streamRef.isNotBlank()) {
-                "$cleanBase/api/client/v1/stream/${URLEncoder.encode(streamRef, "UTF-8").replace("+", "%20")}?quality=${qualityKey.ifBlank { "original" }}"
+                "$cleanBase/api/client/v1/stream/${URLEncoder.encode(streamRef, "UTF-8").replace("+", "%20")}?quality=${qualityKey.ifBlank { "original" }}" +
+                    if (streamRef.startsWith("online:") && title.isNotBlank()) "&title=${URLEncoder.encode(title, "UTF-8").replace("+", "%20")}&artist=${URLEncoder.encode(artist, "UTF-8").replace("+", "%20")}" else ""
             } else {
                 obj.optString("stream_url").ifBlank { null }
             }
@@ -1765,6 +2134,7 @@ class ClientApiService(
                 restricted = obj.optBoolean("restricted", false),
                 dead = obj.optString("dead"),
                 note = obj.optString("note"),
+                also = obj.optString("also"),
             )
         }
 
@@ -1911,6 +2281,7 @@ class ClientApiService(
                 items = items,
                 key = key,
                 summary = summary,
+                about = ListAbout.from(obj),
             )
         }
 
@@ -1923,6 +2294,7 @@ class ClientApiService(
             return "$format · ${bits}bit/$khz"
         }
 
+        /** 来源键的统一写法。只有真是曲库的才写 library：认不出的保留原样，不能说成曲库。 */
         fun normalizeSourceKey(raw: String): String {
             val clean = raw.trim().lowercase()
             if (clean.startsWith("subsonic-")) return clean
@@ -1936,10 +2308,11 @@ class ClientApiService(
                 "navidrome" -> "navidrome"
                 "jellyfin" -> "jellyfin"
                 "emby" -> "emby"
-                "folder" -> "folder"
+                "folder", "files" -> "folder"
                 "xiaomi", "xiaoai" -> "xiaomi"
-                "qishui", "bili", "ytm", "apple", "deezer", "qianqian", "xiami" -> clean
-                else -> "library"
+                "", "library", "曲库" -> "library"
+                "name" -> "online" // 只知道歌名的键（name:歌名），放的时候才知道是哪家
+                else -> clean
             }
         }
 

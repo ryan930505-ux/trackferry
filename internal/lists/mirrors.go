@@ -44,6 +44,9 @@ func ChartID(platform, key string) string { return chartPrefix + platform + ":" 
 
 // readOnly is the error for a change to a list that cannot be changed.
 func readOnly(id string) error {
+	if _, ok := filePlaylistID(id); ok {
+		return ErrFilePlaylist
+	}
 	if _, ok := mirrorID(id); ok {
 		return ErrMirror
 	}
@@ -58,7 +61,7 @@ func readOnly(id string) error {
 
 // IsReadOnly reports a list that cannot be changed.
 func IsReadOnly(err error) bool {
-	return errors.Is(err, ErrMirror) || errors.Is(err, ErrChart) || errors.Is(err, ErrShelf)
+	return errors.Is(err, ErrFilePlaylist) || errors.Is(err, ErrMirror) || errors.Is(err, ErrChart) || errors.Is(err, ErrShelf)
 }
 
 func mirrorList(l store.ListRow) List {
@@ -168,12 +171,17 @@ func (s *Service) follow(ctx context.Context, ext, tag string) (List, error) {
 		tag = tagLiked
 	}
 	name := p.Name
-	if p.Liked {
+	if tag == tagLiked {
 		name = "我喜欢的音乐"
 	}
 	row, err := s.St.CreateMirror(ctx, "netease", p.ID, tag, name, p.Cover)
 	if err != nil {
 		return List{}, err
+	}
+	if tag != "" && row.Tag != tag { // followed by its link before the account was linked
+		if err := s.St.TagMirror(ctx, row.ID, tag); err != nil {
+			return List{}, err
+		}
 	}
 	if err := s.keep(ctx, row.ID, p); err != nil {
 		return List{}, err
@@ -194,12 +202,21 @@ func (s *Service) keep(ctx context.Context, n int64, p online.NeteaseList) error
 	if err != nil {
 		return err
 	}
+	if row.Tag == tagLiked && p.OthersLiked { // taken for the account's own by earlier versions
+		if err := s.St.TagMirror(ctx, n, ""); err != nil {
+			return err
+		}
+		row.Tag = ""
+	}
 	name := p.Name
 	if row.Tag == tagLiked {
 		name = "我喜欢的音乐"
 	}
 	if err := s.St.SetMirror(ctx, n, name, p.Cover, items); err != nil {
 		return err
+	}
+	if len(p.Songs) >= online.MaxPlaylist && p.Count > len(p.Songs) && s.Log != nil {
+		s.Log.Warn("列表　网易云歌单太长，只同步了前面的", "歌单", name, "同步", len(p.Songs), "共", p.Count)
 	}
 	if s.Event != nil {
 		if es, err := s.entries(ctx, n); err == nil {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { api, type CommentsPage, type CommentsPrefs, type SongComment } from '../api';
 import { Setting } from './Setting';
 import { Segments } from './Segments';
@@ -60,9 +60,26 @@ export function talkFrom(p: CommentsPage) {
 function Heart() {
   return <svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><path d="M8 14s-5.6-3.4-5.6-7.6A3.1 3.1 0 0 1 8 4.5a3.1 3.1 0 0 1 5.6 1.9C13.6 10.6 8 14 8 14z" fill="currentColor" /></svg>;
 }
-/** Whether hot comments float up on the player; on unless turned off here. */
-export const BUBBLES = 'trackferry.bubbles';
-export const bubblesOn = () => { try { return localStorage.getItem(BUBBLES) !== '0'; } catch { return true; } };
+/** Whether hot comments float up on the player and across an MV; on unless turned off here. One switch for both. */
+const BUBBLES = 'trackferry.bubbles';
+let showing: boolean | undefined;
+const bubblesOn = () => { if (showing === undefined) { try { showing = localStorage.getItem(BUBBLES) !== '0'; } catch { showing = true; } } return showing; };
+const watchers = new Set<() => void>();
+const watchBubbles = (f: () => void) => { watchers.add(f); return () => { watchers.delete(f); }; };
+function setBubbles(on: boolean) {
+  showing = on;
+  try { localStorage.setItem(BUBBLES, on ? '1' : '0'); } catch { /* for this visit only */ }
+  watchers.forEach((f) => f());
+}
+export const useBubbles = () => useSyncExternalStore(watchBubbles, bubblesOn);
+
+/** The switch itself, wherever comments can float. */
+export function TalkButton({ className = '', what = '热评气泡', children }: { className?: string; what?: string; children?: ReactNode }) {
+  const on = useBubbles();
+  return <button type="button" className={`foot-btn foot-talk ${on ? 'on' : ''} ${className}`} aria-pressed={on} onClick={() => setBubbles(!on)} aria-label={on ? `收起${what}` : `飘出${what}`} title={on ? '收起热评' : '热评'}>
+    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 5.5h14a1.5 1.5 0 0 1 1.5 1.5v8.5a1.5 1.5 0 0 1-1.5 1.5h-7.5L7 20.5V17H5a1.5 1.5 0 0 1-1.5-1.5V7A1.5 1.5 0 0 1 5 5.5ZM8 10h8M8 13h5" /></svg>{children}
+  </button>;
+}
 
 /** How many float at once, how often one comes up, and how long one takes to rise. */
 const AT_ONCE = 4;
@@ -71,26 +88,56 @@ const rise = (c: SongComment) => Math.min(14, Math.max(9, 8 + glyphs(c.text) / 1
 /** Where along the water one comes up, as a share of the width: spread, never twice in a row at one place. */
 const SPOTS = [0.04, 0.42, 0.18, 0.56, 0.08, 0.32, 0.5, 0.24];
 
-interface Floating { key: number; c: SongComment; x: number; life: number }
-
-/** Hot comments rising from the water like bubbles: a few at a time, fading as they go.
- *  A tap holds one where it is and opens it out in full; the sheet has all of them. */
-export function Bubbles({ page, paused, onOpen }: { page: CommentsPage; paused?: boolean; onOpen: (id: number) => void }) {
-  // The short ones read in passing go first; the long ones come up later.
-  const list = useMemo(() => [...page.items.filter((c) => glyphs(c.text) <= SHORT), ...page.items.filter((c) => glyphs(c.text) > SHORT)], [page]);
-  const [up, setUp] = useState<Floating[]>([]);
+/** The one opened out, by its key. A tap elsewhere, or Esc, lets it go on. */
+function useLit(onClose?: (kb: boolean) => void) {
   const [lit, setLit] = useState<number | null>(null);
-  const [held, setHeld] = useState(false);
+  const shut = useRef(onClose);
+  shut.current = onClose;
+  useEffect(() => {
+    if (lit === null) return;
+    const away = (e: PointerEvent) => { if (!(e.target as Element).closest?.('.bub.lit')) { shut.current?.(false); setLit(null); } };
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') { shut.current?.(true); setLit(null); } };
+    document.addEventListener('pointerdown', away, true);
+    document.addEventListener('keydown', esc);
+    return () => { document.removeEventListener('pointerdown', away, true); document.removeEventListener('keydown', esc); };
+  }, [lit]);
+  return [lit, setLit] as const;
+}
+function useHidden() {
   const [hidden, setHidden] = useState(document.hidden);
-  const next = useRef(0);
-  const made = useRef(0);
-  const root = useRef<HTMLDivElement>(null);
-  const still = !!paused || held || hidden || lit !== null;
   useEffect(() => {
     const f = () => setHidden(document.hidden);
     document.addEventListener('visibilitychange', f);
     return () => document.removeEventListener('visibilitychange', f);
   }, []);
+  return hidden;
+}
+/** The short ones read in passing go first; the long ones come up later. */
+const inOrder = (page: CommentsPage) => [...page.items.filter((c) => glyphs(c.text) <= SHORT), ...page.items.filter((c) => glyphs(c.text) > SHORT)];
+const nameOf = (c: SongComment) => c.user || '网易云用户';
+/** What a bubble says: the words, who and how liked; opened out, the year and the way to all of them. */
+function BubbleIn({ c, on, total, onAll }: { c: SongComment; on: boolean; total: number; onAll: () => void }) {
+  return <>
+    <p>{c.text}</p>
+    <span className="bub-by"><b>{nameOf(c)}</b>{c.likes > 0 && <span className="talk-likes num"><Heart />{likes(c.likes)}</span>}{on && c.at > 0 && <span className="num">{year(c.at)}</span>}</span>
+    {on && <button type="button" className="bub-all" onClick={(e) => { e.stopPropagation(); onAll(); }}>全部热评 {total > 0 ? <span className="num">{total.toLocaleString('zh-CN')}</span> : null}</button>}
+  </>;
+}
+
+interface Floating { key: number; c: SongComment; x: number; life: number }
+
+/** Hot comments rising from the water like bubbles: a few at a time, fading as they go.
+ *  A tap holds one where it is and opens it out in full; the sheet has all of them. */
+export function Bubbles({ page, paused, apart, onOpen }: { page: CommentsPage; paused?: boolean; /** 地方矮的时候少升几条，不叠在一起 */ apart?: boolean; onOpen: (id: number) => void }) {
+  const list = useMemo(() => inOrder(page), [page]);
+  const [up, setUp] = useState<Floating[]>([]);
+  const [lit, setLit] = useLit();
+  const [held, setHeld] = useState(false);
+  const hidden = useHidden();
+  const next = useRef(0);
+  const made = useRef(0);
+  const root = useRef<HTMLDivElement>(null);
+  const still = !!paused || held || hidden || lit !== null;
   useEffect(() => {
     if (still || !list.length) return;
     const add = () => setUp((u) => {
@@ -101,18 +148,9 @@ export function Bubbles({ page, paused, onOpen }: { page: CommentsPage; paused?:
       return [...u, { key: n, c, x: SPOTS[n % SPOTS.length], life: rise(c) }];
     });
     if (made.current === 0) add(); // the first one at once, not after a wait
-    const t = setInterval(add, EVERY);
+    const t = setInterval(add, apart ? Math.max(EVERY, 1_100_000 / Math.max(120, root.current!.clientHeight)) : EVERY);
     return () => clearInterval(t);
-  }, [still, list]);
-  // A tap elsewhere, or Esc, lets a held one go on rising.
-  useEffect(() => {
-    if (lit === null) return;
-    const away = (e: PointerEvent) => { if (!(e.target as Element).closest?.('.bub.lit')) setLit(null); };
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setLit(null); };
-    document.addEventListener('pointerdown', away, true);
-    document.addEventListener('keydown', esc);
-    return () => { document.removeEventListener('pointerdown', away, true); document.removeEventListener('keydown', esc); };
-  }, [lit]);
+  }, [still, list, apart]);
   const gone = (key: number) => setUp((u) => u.filter((b) => b.key !== key));
   return (
     <div className={`bubbles ${still ? 'still' : ''} ${lit !== null ? 'has-lit' : ''}`} ref={root} aria-label="网易云热评" role="region"
@@ -121,15 +159,119 @@ export function Bubbles({ page, paused, onOpen }: { page: CommentsPage; paused?:
         const on = lit === b.key;
         return (
           <div key={b.key} className="bub-track" style={{ '--x': `${b.x * 100}%`, '--life': `${b.life}s` } as React.CSSProperties} onAnimationEnd={(e) => { if (e.target === e.currentTarget) gone(b.key); }}>
-            <div className={`bub ${on ? 'lit' : ''}`} role="button" tabIndex={0} aria-expanded={on} aria-label={on ? undefined : `${b.c.user || '网易云用户'}：${b.c.text}`}
+            <div className={`bub ${on ? 'lit' : ''}`} role="button" tabIndex={0} aria-expanded={on} aria-label={on ? undefined : `${nameOf(b.c)}：${b.c.text}`}
               onClick={() => setLit(on ? null : b.key)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setLit(on ? null : b.key); } }}>
-              <p>{b.c.text}</p>
-              <span className="bub-by"><b>{b.c.user || '网易云用户'}</b>{b.c.likes > 0 && <span className="talk-likes num"><Heart />{likes(b.c.likes)}</span>}{on && b.c.at > 0 && <span className="num">{year(b.c.at)}</span>}</span>
-              {on && <button type="button" className="bub-all" onClick={(e) => { e.stopPropagation(); setLit(null); onOpen(b.c.id); }}>全部热评 {page.total > 0 ? <span className="num">{page.total.toLocaleString('zh-CN')}</span> : null}</button>}
+              <BubbleIn c={b.c} on={on} total={page.total} onAll={() => { setLit(null); onOpen(b.c.id); }} />
             </div>
           </div>
         );
       })}
+    </div>
+  );
+}
+
+/** 横着看 MV 时的弹幕：几行、多久出一条、飘多快、前后隔多远。各端照这几个数做。 */
+const DRIFT_EVERY = 3200;
+const DRIFT_GAP = 72;
+/** 每秒走多少像素：十五秒左右横穿一屏。一行里都一样快，后面的追不上前面的。 */
+const driftSpeed = (width: number) => Math.min(128, Math.max(56, width / 15));
+/** 减少动态效果时原地淡入淡出，一条留多久 */
+const DRIFT_STAY = 7000;
+
+interface Drifting { key: number; c: SongComment; lane: number }
+
+/** Hot comments drifting right to left along the top of an MV, never one over another.
+ *  A tap holds them all and opens that one out in full, as with the bubbles. */
+export function Drift({ page, paused, onOpen }: { page: CommentsPage; paused?: boolean; onOpen: (id: number) => void }) {
+  const list = useMemo(() => inOrder(page), [page]);
+  const root = useRef<HTMLDivElement>(null);
+  const card = useRef<HTMLDivElement>(null);
+  const mode = useRef<'key' | 'pointer' | 'all'>('pointer');
+  const was = useRef<number | null>(null);
+  const [up, setUp] = useState<Drifting[]>([]);
+  const [lit, setLit] = useLit((kb) => { mode.current = kb ? 'key' : 'pointer'; });
+  const [held, setHeld] = useState(false);
+  const [box, setBox] = useState({ w: 0, h: 0 });
+  const hidden = useHidden();
+  const still = !!paused || held || hidden || lit !== null;
+  const moves = useRef(new Map<number, { anim: Animation; wide: number }>());
+  const next = useRef(0), idle = useRef(DRIFT_EVERY);
+  const calm = useMemo(() => matchMedia('(prefers-reduced-motion: reduce)').matches, []);
+  const speed = driftSpeed(box.w), lanes = box.h >= 560 ? 3 : 2;
+  const gone = useCallback((key: number) => { moves.current.delete(key); setUp((u) => u.filter((x) => x.key !== key)); }, []);
+  // 转屏、进出全屏后宽度变了，算好的路程不能用了，从头再飘。
+  useLayoutEffect(() => {
+    const el = root.current!, fit = () => setBox((b) => (b.w === el.clientWidth && b.h === el.clientHeight ? b : { w: el.clientWidth, h: el.clientHeight }));
+    fit();
+    const see = new ResizeObserver(fit);
+    see.observe(el);
+    return () => see.disconnect();
+  }, []);
+  useEffect(() => { moves.current.clear(); setUp([]); setLit(null); idle.current = DRIFT_EVERY; }, [box, list, setLit]);
+  const latest = useRef(up);
+  latest.current = up;
+  useEffect(() => {
+    if (still || !box.w || !list.length) return;
+    const add = () => {
+      if ((idle.current += 200) < DRIFT_EVERY) return;
+      const free = (lane: number) => {
+        const last = latest.current.filter((x) => x.lane === lane).at(-1);
+        if (!last) return true;
+        const m = moves.current.get(last.key);
+        return !calm && !!m && Number(m.anim.currentTime ?? 0) / 1000 * speed >= m.wide + DRIFT_GAP;
+      };
+      const key = next.current, lane = Array.from({ length: lanes }, (_, i) => (key + i) % lanes).find(free);
+      if (lane === undefined) return;
+      next.current++;
+      idle.current = 0;
+      setUp((u) => [...u, { key, c: list[key % list.length], lane }]);
+    };
+    add();
+    const t = setInterval(add, 200);
+    return () => clearInterval(t);
+  }, [still, box, list, lanes, speed, calm]);
+  // 量好每条有多宽，再让它从右边走到左边；停和走都是同一段动画。
+  useLayoutEffect(() => {
+    for (const x of up) {
+      const had = moves.current.get(x.key);
+      if (had) { if (still) had.anim.pause(); else had.anim.play(); continue; }
+      const el = root.current!.querySelector<HTMLElement>(`[data-fly="${x.key}"]`);
+      if (!el) continue;
+      const wide = el.offsetWidth, far = box.w + wide;
+      const anim = calm ? el.animate([{ opacity: 0 }, { opacity: 1, offset: .1 }, { opacity: 1, offset: .88 }, { opacity: 0 }], { duration: DRIFT_STAY, fill: 'both' })
+        : el.animate([{ transform: 'translate3d(0, 0, 0)' }, { transform: `translate3d(${-far}px, 0, 0)` }], { duration: far / speed * 1000, fill: 'both' });
+      if (still) anim.pause();
+      anim.onfinish = () => gone(x.key);
+      moves.current.set(x.key, { anim, wide });
+    }
+  }, [up, still, box, speed, calm, gone]);
+  // 鼠标还在上面时那张卡片就没了，收不到「移开」，不能一直停着。
+  useEffect(() => { if (lit === null) setHeld(false); }, [lit]);
+  useLayoutEffect(() => {
+    const prev = was.current;
+    was.current = lit;
+    if (lit !== null) {
+      card.current?.focus({ preventScroll: true, ...(mode.current !== 'key' && { focusVisible: false }) });
+      return;
+    }
+    if (prev === null || mode.current !== 'key') return;
+    if (document.activeElement && document.activeElement !== document.body && document.activeElement !== root.current?.closest('dialog')) return;
+    const el = root.current?.querySelector<HTMLElement>(`[data-fly="${prev}"] .fly-in`) ?? root.current?.closest('.mv')?.querySelector<HTMLElement>('.ctl-main');
+    el?.focus({ preventScroll: true });
+  }, [lit]);
+  const open = up.find((x) => x.key === lit);
+  const at = open && (calm ? box.w * (.08 + .3 * open.lane) : box.w - Number(moves.current.get(open.key)?.anim.currentTime ?? 0) / 1000 * speed);
+  return (
+    <div className={`drift ${still ? 'still' : ''} ${lit !== null ? 'has-lit' : ''}`} ref={root} aria-label="网易云热评" role="region" onMouseEnter={() => setHeld(true)} onMouseLeave={() => setHeld(false)}>
+      {up.map((x) => <div key={x.key} data-fly={x.key} className="fly" style={{ '--lane': x.lane, left: calm ? `${8 + 30 * x.lane}%` : '100%' } as React.CSSProperties}>
+        <div className="fly-in" role="button" tabIndex={0} aria-expanded={lit === x.key} aria-label={`${nameOf(x.c)}：${x.c.text}`} onClick={() => { mode.current = 'pointer'; setLit(x.key); }}
+          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); mode.current = 'key'; setLit(x.key); } }}>
+          <span>{x.c.text.replace(/\s+/g, ' ')}</span>{x.c.likes > 0 && <span className="talk-likes num"><Heart />{likes(x.c.likes)}</span>}
+        </div>
+      </div>)}
+      {open && <div ref={card} tabIndex={-1} className="bub lit fly-open" style={{ '--at': `${Math.round(at!)}px` } as React.CSSProperties}>
+        <BubbleIn c={open.c} on total={page.total} onAll={() => { mode.current = 'all'; setLit(null); onOpen(open.c.id); }} />
+      </div>}
     </div>
   );
 }

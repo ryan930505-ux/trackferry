@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 	_ "time/tzdata" // the runtime image has no zoneinfo
@@ -49,6 +50,7 @@ import (
 	"trackferry/internal/privs"
 	"trackferry/internal/relay"
 	"trackferry/internal/routing"
+	"trackferry/internal/sessions"
 	"trackferry/internal/space"
 	"trackferry/internal/store"
 	"trackferry/internal/stream"
@@ -292,6 +294,26 @@ func writable(dir string) error {
 	return errors.New("data directory is not writable: " + d.Error)
 }
 
+// settingDeployMusicDir is the music folder the deployment gave at the last start.
+const settingDeployMusicDir = "library.deploy_dir"
+
+// deployMusicDir lets the page's folder override the deployment's until the deployment's
+// changes: a path newly set in the fnOS app settings is what the user just chose. An empty one
+// says nothing (not set there, or not readable at this start) and changes nothing.
+func deployMusicDir(ctx context.Context, st *store.Store, dir string) {
+	if dir == "" {
+		return
+	}
+	last, err := st.Setting(ctx, settingDeployMusicDir)
+	if err != nil || last == dir {
+		return
+	}
+	if last != "" {
+		_ = st.SetSetting(ctx, library.SettingFolderDir, "")
+	}
+	_ = st.SetSetting(ctx, settingDeployMusicDir, dir)
+}
+
 func serve() error {
 	log := newLog()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -332,15 +354,19 @@ func serve() error {
 	} else if err != nil {
 		return err
 	}
+	var rejoined atomic.Pointer[func(context.Context, map[string]string)] // set once what follows is there
 	sink := func(ctx context.Context, found []xiaomi.Device) error {
 		devs := make([]store.DiscoveredDevice, 0, len(found))
 		for _, d := range found {
 			devs = append(devs, store.DiscoveredDevice{DeviceID: d.DeviceID, Name: d.Name, Alias: d.Alias,
-				Model: d.Model, Hardware: d.Hardware, MiotDID: d.MiotDID, Presence: d.Presence})
+				Model: d.Model, Hardware: d.Hardware, MiotDID: d.MiotDID, Presence: d.Presence, Account: d.Account})
 		}
 		res, err := st.SyncDevices(ctx, devs, time.Now())
 		if err == nil {
-			log.Info("音箱　列表已保存", "新增", res.Added, "更新", res.Updated, "不见了", res.Missing)
+			log.Info("音箱　列表已保存", "新增", res.Added, "更新", res.Updated, "不见了", res.Missing, "重新绑定", len(res.Rejoined))
+			if f := rejoined.Load(); f != nil {
+				(*f)(ctx, res.Rejoined)
+			}
 		}
 		return err
 	}
@@ -356,6 +382,7 @@ func serve() error {
 	if v, err := st.Setting(ctx, api.SettingPublicURL); err == nil && strings.TrimSpace(v) != "" {
 		cfg.PublicBaseURL = strings.TrimRight(strings.TrimSpace(v), "/")
 	}
+	api.LoadNonMusicWords(ctx, st)
 	streams := stream.New(cfg.PublicBaseURL, cfg.MusicDir)
 	streams.Log = log
 	// One limit for everything cached: online songs, converted MP3s, cover pictures, small covers.
@@ -465,7 +492,23 @@ func serve() error {
 		return out
 	})
 	go engine.RecoverVolumes(ctx) // a crash mid-takeover must not leave a speaker muted
-	lib := library.New(cfg.MusicDir, st, log)
+	packaged := os.Getenv("TRACKFERRY_PACKAGED") != ""
+	musicDir := cfg.MusicDir
+	deployMusicDir(ctx, st, cfg.MusicDir)
+	if savedDir, err := st.Setting(ctx, library.SettingFolderDir); err == nil {
+		if clean, verr := library.ValidateFolderDir(savedDir); verr == nil && clean != "" {
+			musicDir = clean
+		}
+	}
+	streams.SetMusicDir(musicDir)
+	lib := library.New(musicDir, st, log)
+	if err := lib.LoadExtraFolders(ctx); err != nil {
+		log.Warn("曲库　另加的音乐文件夹没有读上", "原因", err)
+	}
+	streams.Place, streams.Extra = lib.Place, lib.ExtraDirs
+	if err := lib.BindMusicRoot(ctx); err != nil {
+		return fmt.Errorf("绑定曲库目录: %w", err)
+	}
 	lib.SetFormatPrefs(library.LoadFormatPrefs(ctx, st))
 	lib.SetThumbs(filepath.Join(cfg.DataDir, "thumbs"), budget.Grew) // small covers of the music folder
 	fn, err := feiniu.NewManager(filepath.Join(private, "feiniu.json"))
@@ -485,8 +528,8 @@ func serve() error {
 		log.Warn("曲库　Emby 的登录记录读不出来，按没连接处理")
 	}
 	lib.Servers = []library.Server{library.Feiniu{FeiniuAPI: fn}, navidrome, jellyfin, emby}
-	// 飞牛应用包没有音乐文件夹；容器里只有真挂进来的 /music 才算。
-	lib.FolderBlock = library.FolderCheck(cfg.MusicDir, os.Getenv("TRACKFERRY_PACKAGED") != "")
+	// 容器里校验 /music 是否真挂载；飞牛应用包只要在应用设置或网页设置里配置了有效目录即全面开放。
+	lib.FolderBlock = lib.FolderCheck(packaged)
 	for _, srv := range lib.Servers {
 		streams.RemotePrefixes = append(streams.RemotePrefixes, srv.Prefix())
 	}
@@ -559,6 +602,9 @@ func serve() error {
 	if err := netease.Load(); err != nil {
 		log.Warn("网易云　登录记录读不出来，按没登录处理")
 	}
+	if v, err := st.Setting(ctx, "netease.prefer_vip"); err == nil && v == "off" {
+		netease.SetPreferVIP(false)
+	}
 	go netease.Run(ctx)
 	sources := online.New(log, client, &online.Kuwo{Client: client}, &online.Kugou{Client: client}, &online.Migu{Client: client}, netease)
 	// 洛雪自建音源：连接信息存在 private/lx.json，启动时放行其私网地址并挂到音源列表。
@@ -585,6 +631,10 @@ func serve() error {
 	sources.Recall = func(key string) (online.Saved, bool) {
 		var saved online.Saved
 		row, ok, err := st.RecallOnline(context.Background(), key)
+		if err == nil && !ok {
+			// 同步来的歌单里的歌没搜过，歌单里存着它是哪一首
+			row, ok, err = st.ListedOnline(context.Background(), key)
+		}
 		if err != nil || !ok || json.Unmarshal([]byte(row), &saved) != nil {
 			return online.Saved{}, false
 		}
@@ -602,9 +652,13 @@ func serve() error {
 	acq := acquire.New("", st, lib, sources, servers, log)
 	// 下载存到哪：优先识别应用设置里配置的缓存目录（含飞牛软链）或 Docker 已有挂载；没挂载的不列出来。
 	cacheRoot, cacheLabel, cacheSays := acquireCachePlace(cfg.DataDir)
+	musicReadOnlyFix := "compose.yaml 里这一行挂载末尾是 :ro（只读），去掉 :ro 后重新启动；写进去的文件属主跟 PUID / PGID 走"
+	if packaged {
+		musicReadOnlyFix = "飞牛「应用设置 → 授权目录」里这个目录现在是只读，改成读写后重启应用即可写入"
+	}
 	acq.Places = []acquire.Place{
-		{ID: "music", Label: "音乐文件夹", Root: cfg.MusicDir, Says: "挂成曲库的音乐文件夹，存进去的歌 TrackFerry 自己的曲库也能扫到", Default: true,
-			ReadOnlyFix: "compose.yaml 里这一行挂载末尾是 :ro（只读），去掉 :ro 后重新启动；写进去的文件属主跟 PUID / PGID 走"},
+		{ID: "music", Label: "音乐文件夹", CurrentRoot: lib.Dir, Says: "挂成曲库的音乐文件夹，存进去的歌 TrackFerry 自己的曲库也能扫到", Default: true,
+			ReadOnlyFix: musicReadOnlyFix},
 		{ID: "cache", Label: cacheLabel, Root: cacheRoot, Says: cacheSays, Make: true},
 		{ID: "data", Label: "数据目录", Root: filepath.Join(cfg.DataDir, "downloads"), Says: "data/downloads，和数据库在同一块盘；要让曲库服务器扫到，得把这个文件夹也加进它的媒体库", Make: true},
 	}
@@ -693,8 +747,8 @@ func serve() error {
 			return false
 		},
 		Allowed: func(id string) bool {
-			name := speakerName(id)
-			return name != "" && cfg.TakeoverAllowed(name)
+			d, err := st.Device(context.Background(), id)
+			return err == nil && cfg.TakeoverAllowed(d.Alias, d.Name)
 		},
 		Online: func(ctx context.Context, key string) (*routing.Route, error) {
 			if router.Online == nil {
@@ -828,7 +882,7 @@ func serve() error {
 	alarmSvc := setupAlarms(ctx, cfg.DataDir, cfg.HolidayURL, st, xm, engine, dispatcher, router, lib, shelf, streams, hub, log)
 	obs.Follows = dispatcher.Follows
 	obs.OnCommand(func(ctx context.Context, c store.Command, hardware, mode string) {
-		if in := intent.Parse(c.Query); in.Kind == intent.KindControl && in.Control == "stop" {
+		if in := intent.Spoken(c.Query); in.Kind == intent.KindControl && in.Control == "stop" {
 			alarmSvc.DismissByVoice(c.DeviceID)
 		}
 		dispatcher.OnCommand(ctx, c, hardware, mode)
@@ -859,12 +913,53 @@ func serve() error {
 			}
 		}
 	}
+	// What runs under the id a speaker had before it was linked again ends. Not while the sync that
+	// found out waits: stopping a speaker may renew the login, which the sync holds.
+	leave := func(ctx context.Context, moved map[string]string) {
+		for old, id := range moved {
+			go func() {
+				defer logx.Recover(log, "音箱")
+				c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+				defer cancel()
+				alarmSvc.Forget(c, old, id)
+				dispatcher.Halt(old)
+				dispatcher.Forget(old)
+				engine.Yield(c, old)
+				hub.Forget(old)
+			}()
+		}
+	}
+	rejoined.Store(&leave)
 	voiceAI, err := aimode.New(filepath.Join(private, "ai-mode.json"), xm, streams, st.Device)
 	if err != nil {
 		log.Warn("AI 问答　私有配置无法读取")
 	} else {
+		voiceAI.Store = st
+		voiceAI.Log = log
+		follow := func(ctx context.Context) {
+			moved, err := st.MovedDevices(ctx)
+			if err == nil {
+				err = voiceAI.Follow(moved)
+			}
+			if err != nil {
+				log.Warn("AI 问答　重新绑定的音箱没能换过来", "原因", err)
+			}
+		}
+		both := func(ctx context.Context, moved map[string]string) {
+			follow(ctx)
+			for old := range moved {
+				voiceAI.Stop(old)
+			}
+			leave(ctx, moved)
+		}
+		rejoined.Store(&both)
+		follow(ctx) // a sync may have come first
 		voiceAI.Idle = engine.WhileIdle
 		voiceAI.InterruptVoice = engine.InterruptVoice
+		voiceAI.Yield = func(ctx context.Context, id string) (bool, error) {
+			dispatcher.Halt(id) // the list too, or its next song would start over the conversation
+			return engine.Yield(ctx, id)
+		}
 		engine.BeforeStart = voiceAI.Stop
 		obs.OnDialogue = voiceAI.Accept
 		obs.DialogueListening = voiceAI.Listening
@@ -1001,6 +1096,13 @@ func serve() error {
 		}
 	}
 	go obs.Run(ctx)
+	options.Sessions = sessions.New(st, lib, log)
+	defer func() { // 接口都停了、数据库还开着的时候写完
+		if err := options.Sessions.Close(); err != nil {
+			log.Error("停止　播放列表没存好", "原因", err)
+		}
+	}()
+	go options.Sessions.Run(ctx)
 	srv := api.New(options)
 	srv.SyncStreamBases(ctx)
 	httpSrv := &http.Server{

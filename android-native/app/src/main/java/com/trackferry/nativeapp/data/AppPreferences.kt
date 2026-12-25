@@ -20,6 +20,13 @@ class AppPreferences(private val context: Context) {
         if (server.isNotBlank()) prefs.edit().putBoolean("experience.$server", true).apply()
     }
 
+    /** 在外面看 MV 时同意过用流量，以后不再问。 */
+    fun mvAwayAgreed(): Boolean = prefs.getBoolean("mv_away_ok", false)
+
+    fun saveMvAwayAgreed() {
+        prefs.edit().putBoolean("mv_away_ok", true).apply()
+    }
+
     fun loadThemePreset(): ThemePreset {
         val key = prefs.getString("theme_preset", ThemePreset.Night.key)
         return ThemePreset.entries.firstOrNull { it.key == key } ?: ThemePreset.Night

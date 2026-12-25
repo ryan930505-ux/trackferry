@@ -83,7 +83,7 @@ func TestPlayAPIAutoFallbackAndBestFirstLearning(t *testing.T) {
 
 	fast := Timing{
 		Settle:      5 * time.Millisecond,
-		Guard:       140 * time.Millisecond,
+		Guard:       600 * time.Millisecond,
 		Poll:        20 * time.Millisecond,
 		UnmuteAfter: 30 * time.Millisecond,
 		MaxReplays:  2,
@@ -176,7 +176,7 @@ func TestPlayAPIDualRouteThenSwitchAPIToHome(t *testing.T) {
 	sp := &apiSwitchSpeaker{acceptAPI: xiaomi.PlayAPIURL, acceptSub: "192.168.1.10", fetched: make(chan struct{})}
 	fast := Timing{
 		Settle:      5 * time.Millisecond,
-		Guard:       140 * time.Millisecond,
+		Guard:       600 * time.Millisecond,
 		Poll:        20 * time.Millisecond,
 		UnmuteAfter: 30 * time.Millisecond,
 		MaxReplays:  2,

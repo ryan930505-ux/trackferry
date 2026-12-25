@@ -210,6 +210,8 @@ internal fun ConnectionSetup(app: TrackFerryApp, homeDraft: String, onHomeDraft:
                 note("在外　" + away.substringAfter("://"), palette.ink)
                 if (!awayVerified) note("还没验证", palette.teal)
                 else if (!awayClientOk) note("这个网址只开放了取歌，手机和电脑还用不了", palette.teal)
+                // 服务端只在 IPv4 上监听、在外地址只能走 IPv6 时，服务端给出打开办法和风险。
+                net?.optString("ipv6_hint")?.takeIf { it.isNotBlank() }?.let { note(it, palette.bad) }
                 actions {
                     SubActionPill("修改", enabled = !isOffline) { awayDraft = away; editing = true }
                     SubActionPill("删除在外地址", enabled = !isOffline) { deleting = true }
@@ -266,6 +268,7 @@ internal fun ConnectionSetup(app: TrackFerryApp, homeDraft: String, onHomeDraft:
             val usable = phoneOk || c.optBoolean("can_save")
             val needsHttpOk = c.optBoolean("insecure_http") && !httpOk
             note(if (phoneOk) "手机已经打开，可以用" else c.optString("message"), if (usable) palette.ok else palette.ink)
+            c.optString("ipv6_hint").takeIf { it.isNotBlank() && !phoneOk }?.let { note(it, palette.bad) }
             verify?.takeIf { !phoneOk }?.let { v ->
                 note("关掉手机 Wi-Fi，点「用流量打开」，看到「能打开」后连回 Wi-Fi 回到这里。")
                 actions {

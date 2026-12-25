@@ -2,6 +2,7 @@ using System.Text.Json;
 using TrackFerry.CoreBridge.Audio;
 using TrackFerry.CoreBridge.Data;
 using TrackFerry.CoreBridge.Models;
+using TrackFerry.CoreBridge.Mv;
 using TrackFerry.CoreBridge.Native;
 using TrackFerry.CoreBridge.State;
 using TrackFerry.Desktop.SystemIntegration;
@@ -12,7 +13,7 @@ namespace TrackFerry.Desktop.Services;
 /// <summary>
 /// 应用级服务容器：统一装配单一状态源、同源仓储、双鉴权客户端、音频引擎、频谱读取器、主题管理与持久化偏好。
 /// </summary>
-public sealed class AppServices : IDisposable
+public sealed partial class AppServices : IDisposable
 {
     private sealed class LocalPrefsDto
     {
@@ -43,6 +44,7 @@ public sealed class AppServices : IDisposable
         public string? StageWaveStyle { get; set; }
         public string? LyricsStyle { get; set; }
         public string? StageScene { get; set; }
+        public bool HotCommentsEnabled { get; set; } = true;
     }
 
     private sealed class SavedConnectionDto
@@ -79,6 +81,7 @@ public sealed class AppServices : IDisposable
     public AudioSpectrumReader SpectrumReader { get; }
     public PlaybackStore PlaybackStore { get; }
     public ListeningHistory Recent { get; }
+    public HotCommentsStore HotComments { get; }
     public ThemeManager ThemeManager { get; }
     internal NativeAppUpdater NativeUpdates { get; } = new();
 
@@ -221,6 +224,7 @@ public sealed class AppServices : IDisposable
     }
 
     private bool _waterStageEnabled = true;
+    private bool _hotCommentsEnabled = true;
     private string[]? _libraryKinds;
     private string? _libraryServer;
     public string[]? LastLibraryKinds => _libraryServer == CoreRepository.StreamCacheNamespace ? _libraryKinds : null;
@@ -330,6 +334,12 @@ public sealed class AppServices : IDisposable
         AudioEngine.ApplyDsp(Eq);
         SpectrumReader = new AudioSpectrumReader(AudioEngine);
         PlaybackStore = new PlaybackStore(AudioEngine, ActiveRepository, RouteManager, ApiClient);
+        PlaybackStore.CurrentTrackChanged += (_, _) => SchedulePlaybackSessionSave();
+        PlaybackStore.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName is nameof(PlaybackStore.IsPlaying) or nameof(PlaybackStore.PlaybackMode) or nameof(PlaybackStore.QueueRevision))
+                SchedulePlaybackSessionSave();
+        };
         Recent = new ListeningHistory(Path.Combine(dataDir, "listen"));
         PlaybackStore.LocalPlaybackStarted += track =>
         {
@@ -343,6 +353,14 @@ public sealed class AppServices : IDisposable
         };
         PlaybackStore.SetHomeControlAllowed(false);
         ThemeManager = new ThemeManager();
+        HotComments = new HotCommentsStore(_hotCommentsEnabled);
+        HotComments.EnabledChanged += enabled =>
+        {
+            _hotCommentsEnabled = enabled;
+            SaveLocalPrefs();
+        };
+        RepositoryModeChanged += (_, _) => HotComments.ClearCache();
+        (MvTracks, Mv) = BuildMv();
         RegisterSystemNetworkAndPowerHooks();
     }
 
@@ -361,6 +379,11 @@ public sealed class AppServices : IDisposable
             Microsoft.Win32.SystemEvents.PowerModeChanged += OnSystemPowerModeChanged;
         }
         catch { }
+        try
+        {
+            Microsoft.Win32.SystemEvents.SessionSwitch += OnSessionSwitch;
+        }
+        catch { }
     }
 
     private void OnSystemNetworkOrPowerChanged(object? sender, EventArgs e)
@@ -374,6 +397,7 @@ public sealed class AppServices : IDisposable
         {
             ScheduleRouteRecheck(delayMs: 1200);
         }
+        else if (e.Mode == Microsoft.Win32.PowerModes.Suspend) OnUi(Mv.Halt);
     }
 
     /// <summary>网络变化、睡眠唤醒或换歌顺便探测时重新评估在家/在外线路（去抖约 1 秒，不打断当前播放）。</summary>
@@ -427,13 +451,13 @@ public sealed class AppServices : IDisposable
             if (dq.HasThreadAccess) action();
             else dq.TryEnqueue(() => action());
         });
-        Smtc ??= new SmtcController(PlaybackStore);
+        Smtc ??= new SmtcController(PlaybackStore, this);
         DesktopLyricsWindow ??= new DesktopLyricsWindow(PlaybackStore, ThemeManager, this);
-        Hotkeys ??= new GlobalHotkeyManager(hwnd, PlaybackStore, ToggleDesktopLyrics, ToggleDesktopLyricsLock, BindingFor);
+        Hotkeys ??= new GlobalHotkeyManager(hwnd, this, ToggleDesktopLyrics, ToggleDesktopLyricsLock, BindingFor);
         Hotkeys.SetEnabled(_globalHotkeysEnabled);
         TrayIcon ??= new TrayIconManager(
             hwnd,
-            PlaybackStore,
+            this,
             ShowMainWindow,
             ToggleMiniPlayer,
             ToggleDesktopLyrics,
@@ -451,6 +475,7 @@ public sealed class AppServices : IDisposable
     public async Task EnterSandboxModeAsync()
     {
         StopReconnectLoop();
+        LeaveMv();
         LiveApiClient?.StopLiveStream();
         CoreRepository.AttachApiClient(null);
         ApiClient = SandboxApiClient;
@@ -517,6 +542,7 @@ public sealed class AppServices : IDisposable
         if (epoch != Volatile.Read(ref _connectionEpoch)) return (NetworkRouteKind.Disconnected, "连接已变化", false);
         var previous = CurrentMe;
         NativeUpdates.Attach(null);
+        LeaveMv();
         LiveApiClient?.Dispose();
         CoreRepository.HomeControlAllowed = false;
         PlaybackStore.SetHomeControlAllowed(false);
@@ -535,6 +561,7 @@ public sealed class AppServices : IDisposable
         CoreRepository.AttachApiClient(LiveApiClient);
         SaveServerConfig(finalCfg);
 
+        SavePlaybackSessionNow();
         ActiveRepository = CoreRepository;
         ApiClient = LiveApiClient;
         CurrentMe = ClientMeInfo.Unconfirmed;
@@ -600,6 +627,7 @@ public sealed class AppServices : IDisposable
             return;
         }
         var resume = !client.HomeControlAllowed;
+        if (previous.User.Id != identity.User.Id || previous.IsLocalPlayer != identity.IsLocalPlayer) Mv.Abandon();
         CurrentMe = identity;
         Recent.Bind(identity);
         if (identity.User.Id > 0) SyncServerNetworkUrls(client, AddressesOf(identity));
@@ -617,7 +645,17 @@ public sealed class AppServices : IDisposable
         if (previous.IsLocalPlayer != identity.IsLocalPlayer && previous.User.Id > 0)
             NativeUpdates.Attach(null);
         NativeUpdates.Attach(identity.User.Id > 0 ? client : null);
-        if (identity.User.Id > 0) _ = client.RefreshSourceCatalogAsync();
+        if (identity.User.Id > 0)
+        {
+            _ = client.RefreshSourceCatalogAsync();
+            _ = RefreshBrandAsync(client);
+            _ = MvTracks.RefreshAsync();
+        }
+        if (identity.User.Id > 0 &&
+            (previous.User.Id != identity.User.Id || !string.Equals(previous.ServerId, identity.ServerId, StringComparison.Ordinal)))
+        {
+            await RestorePlaybackSessionAsync();
+        }
         MainWindow?.ApplyExperience(previous, identity);
         RepositoryModeChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -925,8 +963,10 @@ public sealed class AppServices : IDisposable
         if (Interlocked.Exchange(ref _handlingTokenRevoked, 1) != 0) return;
         Interlocked.Increment(ref _connectionEpoch);
         if (LiveApiClient is { } client) SuspendHome(client);
-        _ = PlaybackStore.ResetAccountAsync();
+        SavePlaybackSessionNow();
+        LeaveMv();
         CurrentMe = ClientMeInfo.Unconfirmed;
+        _ = PlaybackStore.ResetAccountAsync();
         MainWindow?.DispatcherQueue.TryEnqueue(() => Recent.Bind(CurrentMe));
 
         StopReconnectLoop();
@@ -1004,6 +1044,7 @@ public sealed class AppServices : IDisposable
             _stageWaveStyle = StageStyles.Resolve(StageStyles.Waves, dto.StageWaveStyle);
             _lyricsStyle = StageStyles.Resolve(StageStyles.Lyrics, dto.LyricsStyle);
             _stageScene = StageStyles.Resolve(StageStyles.Scenes, dto.StageScene);
+            _hotCommentsEnabled = dto.HotCommentsEnabled;
         }
         catch { }
     }
@@ -1033,7 +1074,8 @@ public sealed class AppServices : IDisposable
                 StageCoverStyle = _stageCoverStyle,
                 StageWaveStyle = _stageWaveStyle,
                 LyricsStyle = _lyricsStyle,
-                StageScene = _stageScene
+                StageScene = _stageScene,
+                HotCommentsEnabled = _hotCommentsEnabled
             }));
         }
         catch { }
@@ -1115,6 +1157,29 @@ public sealed class AppServices : IDisposable
         TrayIcon.IsDesktopLyricsLocked = DesktopLyricsWindow.IsLocked;
     }
 
+    public async Task RefreshBrandAsync(ITrackFerryApiClient? client = null)
+    {
+        try
+        {
+            var target = client ?? ApiClient;
+            var previous = BrandAssets.ActiveBrandPreset;
+            var image = BrandAssets.CustomBrandImageUrl;
+            var brand = await target.GetBrandAsync();
+            if (brand is null) return;
+            void ApplyIfCurrent()
+            {
+                // 前台刷新期间可能切换服务端，或刚在设置页选了其他形象。
+                if (ReferenceEquals(ApiClient, target) && BrandAssets.ActiveBrandPreset == previous &&
+                    BrandAssets.CustomBrandImageUrl == image) BrandAssets.ApplyBrand(brand);
+            }
+            if (MainWindow is { } win)
+                win.DispatcherQueue.TryEnqueue(ApplyIfCurrent);
+            else
+                ApplyIfCurrent();
+        }
+        catch { }
+    }
+
     public bool IsExiting { get; private set; }
 
     public void ExitApplication()
@@ -1122,13 +1187,19 @@ public sealed class AppServices : IDisposable
         if (IsExiting) return;
         IsExiting = true;
         _minimizeToTrayOnClose = false;
+        SavePlaybackSessionNow();
         Dispose();
         Microsoft.UI.Xaml.Application.Current.Exit();
     }
 
     public void Dispose()
     {
+        SavePlaybackSessionNow();
+        _sessionSaveCts?.Cancel();
+        _sessionSaveCts?.Dispose();
+        _sessionSaveCts = null;
         StopReconnectLoop();
+        DisposeMv();
         DesktopLyricsWindow?.Dispose();
         MiniPlayerWindow?.Close();
         DetachedQueueWindow?.Close();

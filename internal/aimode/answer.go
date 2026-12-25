@@ -138,7 +138,7 @@ func (s *Service) cue(ctx context.Context, d store.Device, answerReady func() bo
 			return errCue
 		}
 		submitted = true
-		return s.speaker.Speak(ctx, d.DeviceID, text)
+		return s.speak(ctx, d, text)
 	})
 	if !submitted {
 		return nil

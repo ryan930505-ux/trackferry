@@ -4,7 +4,7 @@ import type { Intent, Layer, LayerName, Route, TakeoverRun, WatchState } from '.
 
 export interface Flow {
   id: number; kind: 'command' | 'test' | 'try' | 'push'; device_id?: string; device?: string; command_id?: number;
-  said: string; by?: string; upstream_ms?: number; seen_ms: number; intent?: Intent;
+  said: string; by?: string; auto?: boolean; upstream_ms?: number; seen_ms: number; intent?: Intent;
   layers: Partial<Record<LayerName, Layer>>; route?: Route; route_ms?: number; run?: TakeoverRun;
   audio?: { bytes: number; total?: number; requests: number; open: boolean; at_ms: number };
   player?: { status: number; position: number; duration: number; volume: number; ours: boolean; elapsed: number; phase?: 'playing' | 'paused' | 'talking' | 'resuming'; seek?: boolean; at_ms: number };
@@ -49,7 +49,10 @@ function open() {
   es.addEventListener('flow', (e) => {
     if (stream !== es) return;
     const f: Flow = JSON.parse((e as MessageEvent).data);
-    set({ flows: [...state.flows.filter((x) => x.id !== f.id), f].sort((a, b) => a.id - b.id).filter((x, i, l) => i >= l.length - 12 || !x.done) });
+    const flows = [...state.flows.filter((x) => x.id !== f.id), f].sort((a, b) => a.id - b.id);
+    // 和服务端一样，连播另算 12 条，不把口令和试一句挤出去。
+    const recent = new Set([true, false].flatMap((auto) => flows.filter((x) => !!x.auto === auto).slice(-12)));
+    set({ flows: flows.filter((x) => recent.has(x) || !x.done) });
   });
   es.addEventListener('pulse', (e) => {
     if (stream !== es) return;

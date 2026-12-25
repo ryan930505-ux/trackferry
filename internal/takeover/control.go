@@ -26,6 +26,42 @@ const (
 // pressed is how long a speaker gets to do what a button asked before it is looked at.
 const pressed = 350 * time.Millisecond
 
+// ErrOccupied means a song of ours has the speaker.
+var ErrOccupied = errors.New("这台音箱正在处理音乐播放")
+
+// Yield ends a song of ours for a conversation, as a press of stop does, and reports whether
+// there was one. Nothing is kept that could bring the song back: what is said from here on goes
+// to the conversation, so a song that waited would not learn that it is no longer wanted. It
+// returns once the run is gone and cannot push any more.
+func (e *Engine) Yield(ctx context.Context, dev string) (bool, error) {
+	d := e.device(dev)
+	d.control.Lock()
+	defer d.control.Unlock()
+	running := func(stop bool) bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if d.cancel != nil && stop {
+			d.cancel(errStopped)
+		}
+		return d.cancel != nil
+	}
+	if !running(true) {
+		return false, nil
+	}
+	e.halt(ctx, dev)
+	for running(false) {
+		if e.sleep(ctx, 20*time.Millisecond) != nil {
+			return true, ErrOccupied
+		}
+	}
+	// A push may have been on its way.
+	err := e.halt(ctx, dev)
+	if err != nil && ctx.Err() == nil {
+		err = e.halt(ctx, dev)
+	}
+	return true, err
+}
+
 // WhileIdle lets a short announcement submit to an idle speaker without racing a new run.
 func (e *Engine) WhileIdle(dev string, submit func() error) error {
 	d := e.device(dev)
@@ -35,12 +71,14 @@ func (e *Engine) WhileIdle(dev string, submit func() error) error {
 	active := d.cancel != nil
 	e.mu.Unlock()
 	if active {
-		return errors.New("这台音箱正在处理音乐播放")
+		return ErrOccupied
 	}
 	return submit()
 }
 
-// InterruptVoice silences a native voice reply. Some firmware reports idle while speaking.
+// InterruptVoice silences whatever the speaker plays by itself. What it reports is no reason to
+// leave it: some firmware is idle while speaking, some stays paused on a song long gone. The
+// second round catches a reply that began after the first. A TrackFerry song is not touched.
 // Keep the stop and volume restore under the same lock as playback registration.
 func (e *Engine) InterruptVoice(ctx context.Context, dev string) (sent bool, result error) {
 	d := e.device(dev)
@@ -54,9 +92,9 @@ func (e *Engine) InterruptVoice(ctx context.Context, dev string) (sent bool, res
 	}
 	p, err := e.sp.PlayStatus(ctx, dev)
 	if err != nil {
-		return false, err
+		p.Volume = -1 // still told to stop; only the volume is left as it is
 	}
-	if p.HasMedia() || ctx.Err() != nil {
+	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
 	if _, pending, err := e.st.PendingVolume(ctx, dev); err != nil || pending {
@@ -78,9 +116,7 @@ func (e *Engine) InterruptVoice(ctx context.Context, dev string) (sent bool, res
 	}
 	err = <-stopped
 	if e.sleep(ctx, e.timing.Settle) == nil {
-		if next, readErr := e.sp.PlayStatus(ctx, dev); readErr == nil && !next.HasMedia() {
-			err = e.halt(ctx, dev)
-		}
+		err = e.halt(ctx, dev)
 	}
 	return true, err
 }

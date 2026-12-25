@@ -101,6 +101,16 @@ func TestExperienceRoutesAndIdentity(t *testing.T) {
 		t.Fatal("web mode changed phone")
 	}
 	call("PUT", native, device, local, nil, 200)
+	for _, path := range []string{"/api/library/folders/tree", clientAPI + "/folders/tree"} {
+		call("GET", path, device, "", nil, 200)
+		call("GET", strings.TrimSuffix(path, "tree")+"nonexistent", device, "", nil, 404)
+	}
+	call("GET", "/api/library/folders/tree", "", "", browser, 200)
+	for _, action := range []string{"listening", "random-exclusion"} {
+		if !localRoute("PUT " + clientAPI + "/lists/{id}/" + action) {
+			t.Fatal(action)
+		}
+	}
 	for pattern, role := range server.RegisteredRoutes() {
 		if role == RoutePublic || role == RouteHA || role == RoutePush {
 			continue

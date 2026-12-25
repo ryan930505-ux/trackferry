@@ -497,3 +497,57 @@ func TestShuffleIsARealOrderAndComesBack(t *testing.T) {
 		t.Fatalf("at the end: next %d, first %s, want 1 and %s", next, p.queue[0].Title, last)
 	}
 }
+
+// Issue 83: a LinkPlay speaker (JBL Authentics) closes the connection after each answer without
+// saying so. Every action must go on its own connection, and one dropped before the answer is
+// tried once more.
+func TestDLNADoesNotReuseConnections(t *testing.T) {
+	var mu sync.Mutex
+	var actions []string
+	reused := false
+	dropped := false
+	seen := map[string]bool{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/desc.xml", func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `<?xml version="1.0"?><root xmlns="urn:schemas-upnp-org:device-1-0"><device>
+<deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType><friendlyName>演示音响</friendlyName><UDN>uuid:demo</UDN>
+<serviceList><service><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType><controlURL>/av</controlURL></service></serviceList>
+</device></root>`)
+	})
+	mux.HandleFunc("/av", func(w http.ResponseWriter, r *http.Request) {
+		action := r.Header.Get("SOAPAction")
+		action = strings.Trim(action[strings.Index(action, "#")+1:], `"`)
+		io.ReadAll(r.Body)
+		mu.Lock()
+		if seen[r.RemoteAddr] || !r.Close {
+			reused = true
+		}
+		seen[r.RemoteAddr] = true
+		first := action == "SetAVTransportURI" && !dropped
+		if first {
+			dropped = true
+		}
+		actions = append(actions, action)
+		mu.Unlock()
+		if first { // 收下请求、不应答就断开
+			conn, _, _ := w.(http.Hijacker).Hijack()
+			conn.Close()
+			return
+		}
+		io.WriteString(w, `<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:`+action+`Response xmlns:u="x"></u:`+action+`Response></s:Body></s:Envelope>`)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	r := newDLNA(srv.Client(), srv.URL+"/desc.xml")
+	if err := r.Load(context.Background(), Media{URL: "http://nas/stream/x.mp3", Type: "audio/mpeg", Title: "晴天"}, 0); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if reused {
+		t.Fatal("a SOAP action went on a connection that was used before, or without Connection: close")
+	}
+	if got := strings.Join(actions, ","); got != "Stop,SetAVTransportURI,SetAVTransportURI,Play" {
+		t.Fatalf("actions = %s", got)
+	}
+}

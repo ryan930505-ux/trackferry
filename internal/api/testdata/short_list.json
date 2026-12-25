@@ -1,0 +1,1053 @@
+[
+ {
+  "code": 202,
+  "do": "POST /api/devices/d1/play {\"source\":\"folder\",\"id\":\"fld:files:9892f6305dd5\"}",
+  "said": {
+   "device_id": "",
+   "device_name": "书房",
+   "kind": "",
+   "outcome": "",
+   "source": "",
+   "steps": null
+  }
+ },
+ {
+  "code": 200,
+  "do": "GET /api/devices/d1/queue ",
+  "said": {
+   "about": {
+    "points": [
+     "出自文件夹“五首”",
+     "现在是顺序循环：放完从头再来，跟着这台音箱的播放方式，在播放列表里点一下能换"
+    ],
+    "summary": "在 TrackFerry 里点的，刚刚"
+   },
+   "aside": false,
+   "left": 0,
+   "list": "文件夹“五首”",
+   "mode": "loop",
+   "on": true,
+   "songs": [
+    {
+     "artist": "虚构歌手1",
+     "at": 1,
+     "duration_ms": 200000,
+     "id": 2,
+     "title": "虚构歌曲000012",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手2",
+     "at": 2,
+     "duration_ms": 200000,
+     "id": 3,
+     "title": "虚构歌曲000011",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手3",
+     "at": 3,
+     "duration_ms": 200000,
+     "id": 4,
+     "title": "虚构歌曲000010",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手4",
+     "at": 4,
+     "duration_ms": 200000,
+     "id": 5,
+     "title": "虚构歌曲000009",
+     "wish": 0
+    }
+   ],
+   "total": 5,
+   "wishes": []
+  }
+ },
+ {
+  "code": 202,
+  "do": "POST /api/devices/d1/play {\"source\":\"folder\",\"id\":\"fld:files:9892f6305dd5\",\"track_id\":3}",
+  "said": {
+   "device_id": "",
+   "device_name": "书房",
+   "kind": "",
+   "outcome": "",
+   "source": "",
+   "steps": null
+  }
+ },
+ {
+  "code": 200,
+  "do": "GET /api/devices/d1/queue ",
+  "said": {
+   "about": {
+    "points": [
+     "出自文件夹“五首”",
+     "现在是顺序循环：放完从头再来，跟着这台音箱的播放方式，在播放列表里点一下能换"
+    ],
+    "summary": "在 TrackFerry 里点的，刚刚"
+   },
+   "aside": false,
+   "left": 0,
+   "list": "文件夹“五首”",
+   "mode": "loop",
+   "on": true,
+   "songs": [
+    {
+     "artist": "虚构歌手3",
+     "at": 3,
+     "duration_ms": 200000,
+     "id": 4,
+     "title": "虚构歌曲000010",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手4",
+     "at": 4,
+     "duration_ms": 200000,
+     "id": 5,
+     "title": "虚构歌曲000009",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手0",
+     "at": 0,
+     "duration_ms": 200000,
+     "id": 1,
+     "title": "虚构歌曲000001",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手1",
+     "at": 1,
+     "duration_ms": 200000,
+     "id": 2,
+     "title": "虚构歌曲000012",
+     "wish": 0
+    }
+   ],
+   "total": 5,
+   "wishes": []
+  }
+ },
+ {
+  "code": 409,
+  "do": "POST /api/devices/d1/play {\"source\":\"folder\",\"id\":\"fld:files:9892f6305dd5\",\"track_id\":99}",
+  "said": {
+   "error": "track_moved",
+   "message": "这首已不在播放列表里，刷新后再试"
+  }
+ },
+ {
+  "code": 200,
+  "do": "GET /api/devices/d1/queue ",
+  "said": {
+   "about": {
+    "points": [
+     "出自文件夹“五首”",
+     "现在是顺序循环：放完从头再来，跟着这台音箱的播放方式，在播放列表里点一下能换"
+    ],
+    "summary": "在 TrackFerry 里点的，刚刚"
+   },
+   "aside": false,
+   "left": 0,
+   "list": "文件夹“五首”",
+   "mode": "loop",
+   "on": true,
+   "songs": [
+    {
+     "artist": "虚构歌手3",
+     "at": 3,
+     "duration_ms": 200000,
+     "id": 4,
+     "title": "虚构歌曲000010",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手4",
+     "at": 4,
+     "duration_ms": 200000,
+     "id": 5,
+     "title": "虚构歌曲000009",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手0",
+     "at": 0,
+     "duration_ms": 200000,
+     "id": 1,
+     "title": "虚构歌曲000001",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手1",
+     "at": 1,
+     "duration_ms": 200000,
+     "id": 2,
+     "title": "虚构歌曲000012",
+     "wish": 0
+    }
+   ],
+   "total": 5,
+   "wishes": []
+  }
+ },
+ {
+  "code": 404,
+  "do": "POST /api/devices/d1/play {\"source\":\"folder\",\"id\":\"nowhere\"}",
+  "said": {
+   "error": "no_folder",
+   "message": "找不到这个文件夹"
+  }
+ },
+ {
+  "code": 400,
+  "do": "POST /api/devices/d1/play {\"source\":\"unknown\"}",
+  "said": {
+   "error": "bad_source",
+   "message": "不支持这种播放来源"
+  }
+ },
+ {
+  "code": 200,
+  "do": "GET /api/devices/d1/queue?from=2 ",
+  "said": {
+   "about": {
+    "points": [
+     "出自文件夹“五首”",
+     "现在是顺序循环：放完从头再来，跟着这台音箱的播放方式，在播放列表里点一下能换"
+    ],
+    "summary": "在 TrackFerry 里点的，刚刚"
+   },
+   "aside": false,
+   "left": 0,
+   "list": "文件夹“五首”",
+   "mode": "loop",
+   "on": true,
+   "songs": [
+    {
+     "artist": "虚构歌手0",
+     "at": 0,
+     "duration_ms": 200000,
+     "id": 1,
+     "title": "虚构歌曲000001",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手1",
+     "at": 1,
+     "duration_ms": 200000,
+     "id": 2,
+     "title": "虚构歌曲000012",
+     "wish": 0
+    }
+   ],
+   "total": 5,
+   "wishes": []
+  }
+ },
+ {
+  "code": 200,
+  "do": "GET /api/devices/d1/queue?from=-3 ",
+  "said": {
+   "about": {
+    "points": [
+     "出自文件夹“五首”",
+     "现在是顺序循环：放完从头再来，跟着这台音箱的播放方式，在播放列表里点一下能换"
+    ],
+    "summary": "在 TrackFerry 里点的，刚刚"
+   },
+   "aside": false,
+   "left": 0,
+   "list": "文件夹“五首”",
+   "mode": "loop",
+   "on": true,
+   "songs": [
+    {
+     "artist": "虚构歌手3",
+     "at": 3,
+     "duration_ms": 200000,
+     "id": 4,
+     "title": "虚构歌曲000010",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手4",
+     "at": 4,
+     "duration_ms": 200000,
+     "id": 5,
+     "title": "虚构歌曲000009",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手0",
+     "at": 0,
+     "duration_ms": 200000,
+     "id": 1,
+     "title": "虚构歌曲000001",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手1",
+     "at": 1,
+     "duration_ms": 200000,
+     "id": 2,
+     "title": "虚构歌曲000012",
+     "wish": 0
+    }
+   ],
+   "total": 5,
+   "wishes": []
+  }
+ },
+ {
+  "code": 200,
+  "do": "GET /api/devices/d1/queue?from=99 ",
+  "said": {
+   "about": {
+    "points": [
+     "出自文件夹“五首”",
+     "现在是顺序循环：放完从头再来，跟着这台音箱的播放方式，在播放列表里点一下能换"
+    ],
+    "summary": "在 TrackFerry 里点的，刚刚"
+   },
+   "aside": false,
+   "left": 0,
+   "list": "文件夹“五首”",
+   "mode": "loop",
+   "on": true,
+   "songs": [],
+   "total": 5,
+   "wishes": []
+  }
+ },
+ {
+  "do": "skip 1",
+  "said": "\u003cnil\u003e"
+ },
+ {
+  "code": 200,
+  "do": "GET /api/devices/d1/queue ",
+  "said": {
+   "about": {
+    "points": [
+     "出自文件夹“五首”",
+     "现在是顺序循环：放完从头再来，跟着这台音箱的播放方式，在播放列表里点一下能换"
+    ],
+    "summary": "在 TrackFerry 里点的，刚刚"
+   },
+   "aside": false,
+   "left": 0,
+   "list": "文件夹“五首”",
+   "mode": "loop",
+   "on": true,
+   "songs": [
+    {
+     "artist": "虚构歌手4",
+     "at": 4,
+     "duration_ms": 200000,
+     "id": 5,
+     "title": "虚构歌曲000009",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手0",
+     "at": 0,
+     "duration_ms": 200000,
+     "id": 1,
+     "title": "虚构歌曲000001",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手1",
+     "at": 1,
+     "duration_ms": 200000,
+     "id": 2,
+     "title": "虚构歌曲000012",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手2",
+     "at": 2,
+     "duration_ms": 200000,
+     "id": 3,
+     "title": "虚构歌曲000011",
+     "wish": 0
+    }
+   ],
+   "total": 5,
+   "wishes": []
+  }
+ },
+ {
+  "do": "skip 1",
+  "said": "\u003cnil\u003e"
+ },
+ {
+  "code": 200,
+  "do": "GET /api/devices/d1/queue ",
+  "said": {
+   "about": {
+    "points": [
+     "出自文件夹“五首”",
+     "现在是顺序循环：放完从头再来，跟着这台音箱的播放方式，在播放列表里点一下能换"
+    ],
+    "summary": "在 TrackFerry 里点的，刚刚"
+   },
+   "aside": false,
+   "left": 0,
+   "list": "文件夹“五首”",
+   "mode": "loop",
+   "on": true,
+   "songs": [
+    {
+     "artist": "虚构歌手0",
+     "at": 0,
+     "duration_ms": 200000,
+     "id": 1,
+     "title": "虚构歌曲000001",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手1",
+     "at": 1,
+     "duration_ms": 200000,
+     "id": 2,
+     "title": "虚构歌曲000012",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手2",
+     "at": 2,
+     "duration_ms": 200000,
+     "id": 3,
+     "title": "虚构歌曲000011",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手3",
+     "at": 3,
+     "duration_ms": 200000,
+     "id": 4,
+     "title": "虚构歌曲000010",
+     "wish": 0
+    }
+   ],
+   "total": 5,
+   "wishes": []
+  }
+ },
+ {
+  "do": "skip 1",
+  "said": "\u003cnil\u003e"
+ },
+ {
+  "code": 200,
+  "do": "GET /api/devices/d1/queue ",
+  "said": {
+   "about": {
+    "points": [
+     "出自文件夹“五首”",
+     "现在是顺序循环：放完从头再来，跟着这台音箱的播放方式，在播放列表里点一下能换"
+    ],
+    "summary": "在 TrackFerry 里点的，刚刚"
+   },
+   "aside": false,
+   "left": 0,
+   "list": "文件夹“五首”",
+   "mode": "loop",
+   "on": true,
+   "songs": [
+    {
+     "artist": "虚构歌手1",
+     "at": 1,
+     "duration_ms": 200000,
+     "id": 2,
+     "title": "虚构歌曲000012",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手2",
+     "at": 2,
+     "duration_ms": 200000,
+     "id": 3,
+     "title": "虚构歌曲000011",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手3",
+     "at": 3,
+     "duration_ms": 200000,
+     "id": 4,
+     "title": "虚构歌曲000010",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手4",
+     "at": 4,
+     "duration_ms": 200000,
+     "id": 5,
+     "title": "虚构歌曲000009",
+     "wish": 0
+    }
+   ],
+   "total": 5,
+   "wishes": []
+  }
+ },
+ {
+  "do": "skip -1",
+  "said": "\u003cnil\u003e"
+ },
+ {
+  "code": 200,
+  "do": "GET /api/devices/d1/queue ",
+  "said": {
+   "about": {
+    "points": [
+     "出自文件夹“五首”",
+     "现在是顺序循环：放完从头再来，跟着这台音箱的播放方式，在播放列表里点一下能换"
+    ],
+    "summary": "在 TrackFerry 里点的，刚刚"
+   },
+   "aside": false,
+   "left": 0,
+   "list": "文件夹“五首”",
+   "mode": "loop",
+   "on": true,
+   "songs": [
+    {
+     "artist": "虚构歌手1",
+     "at": 1,
+     "duration_ms": 200000,
+     "id": 2,
+     "title": "虚构歌曲000012",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手2",
+     "at": 2,
+     "duration_ms": 200000,
+     "id": 3,
+     "title": "虚构歌曲000011",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手3",
+     "at": 3,
+     "duration_ms": 200000,
+     "id": 4,
+     "title": "虚构歌曲000010",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手4",
+     "at": 4,
+     "duration_ms": 200000,
+     "id": 5,
+     "title": "虚构歌曲000009",
+     "wish": 0
+    }
+   ],
+   "total": 5,
+   "wishes": []
+  }
+ },
+ {
+  "code": 200,
+  "do": "POST /api/devices/d1/play {\"source\":\"track\",\"track_id\":8,\"next\":true}",
+  "said": {
+   "queued": true
+  }
+ },
+ {
+  "code": 200,
+  "do": "POST /api/devices/d1/play {\"source\":\"track\",\"track_id\":9,\"last\":true}",
+  "said": {
+   "queued": true
+  }
+ },
+ {
+  "code": 200,
+  "do": "POST /api/devices/d1/play {\"source\":\"track\",\"track_id\":2,\"next\":true}",
+  "said": {
+   "queued": true
+  }
+ },
+ {
+  "code": 200,
+  "do": "GET /api/devices/d1/queue ",
+  "said": {
+   "about": {
+    "points": [
+     "出自文件夹“五首”",
+     "现在是顺序循环：放完从头再来，跟着这台音箱的播放方式，在播放列表里点一下能换"
+    ],
+    "summary": "在 TrackFerry 里点的，刚刚"
+   },
+   "aside": false,
+   "left": 0,
+   "list": "文件夹“五首”",
+   "mode": "loop",
+   "on": true,
+   "songs": [
+    {
+     "artist": "虚构歌手1",
+     "at": 1,
+     "duration_ms": 200000,
+     "id": 2,
+     "title": "虚构歌曲000012",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手7",
+     "at": 2,
+     "duration_ms": 200000,
+     "id": 8,
+     "title": "虚构歌曲000006",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手2",
+     "at": 3,
+     "duration_ms": 200000,
+     "id": 3,
+     "title": "虚构歌曲000011",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手3",
+     "at": 4,
+     "duration_ms": 200000,
+     "id": 4,
+     "title": "虚构歌曲000010",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手4",
+     "at": 5,
+     "duration_ms": 200000,
+     "id": 5,
+     "title": "虚构歌曲000009",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手8",
+     "at": 6,
+     "duration_ms": 200000,
+     "id": 9,
+     "title": "虚构歌曲000005",
+     "wish": 0
+    }
+   ],
+   "total": 7,
+   "wishes": []
+  }
+ },
+ {
+  "code": 204,
+  "do": "POST /api/devices/d1/queue {\"action\":\"play\",\"at\":1,\"id\":2}",
+  "said": null
+ },
+ {
+  "code": 200,
+  "do": "GET /api/devices/d1/queue ",
+  "said": {
+   "about": {
+    "points": [
+     "出自文件夹“五首”",
+     "现在是顺序循环：放完从头再来，跟着这台音箱的播放方式，在播放列表里点一下能换"
+    ],
+    "summary": "在 TrackFerry 里点的，刚刚"
+   },
+   "aside": false,
+   "left": 0,
+   "list": "文件夹“五首”",
+   "mode": "loop",
+   "on": true,
+   "songs": [
+    {
+     "artist": "虚构歌手7",
+     "at": 2,
+     "duration_ms": 200000,
+     "id": 8,
+     "title": "虚构歌曲000006",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手2",
+     "at": 3,
+     "duration_ms": 200000,
+     "id": 3,
+     "title": "虚构歌曲000011",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手3",
+     "at": 4,
+     "duration_ms": 200000,
+     "id": 4,
+     "title": "虚构歌曲000010",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手4",
+     "at": 5,
+     "duration_ms": 200000,
+     "id": 5,
+     "title": "虚构歌曲000009",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手8",
+     "at": 6,
+     "duration_ms": 200000,
+     "id": 9,
+     "title": "虚构歌曲000005",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手0",
+     "at": 0,
+     "duration_ms": 200000,
+     "id": 1,
+     "title": "虚构歌曲000001",
+     "wish": 0
+    }
+   ],
+   "total": 7,
+   "wishes": []
+  }
+ },
+ {
+  "code": 204,
+  "do": "POST /api/devices/d1/queue {\"action\":\"remove\",\"at\":3,\"id\":4}",
+  "said": null
+ },
+ {
+  "code": 409,
+  "do": "POST /api/devices/d1/queue {\"action\":\"remove\",\"at\":3,\"id\":77}",
+  "said": {
+   "error": "moved",
+   "message": "列表已经变了，这首不在后面了"
+  }
+ },
+ {
+  "code": 204,
+  "do": "POST /api/devices/d1/queue {\"action\":\"remove\",\"now\":true}",
+  "said": null
+ },
+ {
+  "code": 200,
+  "do": "GET /api/devices/d1/queue ",
+  "said": {
+   "about": {
+    "points": [
+     "出自文件夹“五首”",
+     "现在是顺序播放：放完最后一首就停，这是列表自己的设置"
+    ],
+    "summary": "在 TrackFerry 里点的，刚刚"
+   },
+   "aside": false,
+   "left": 0,
+   "list": "文件夹“五首”",
+   "mode": "order",
+   "on": true,
+   "songs": [
+    {
+     "artist": "虚构歌手2",
+     "at": 2,
+     "duration_ms": 200000,
+     "id": 3,
+     "title": "虚构歌曲000011",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手4",
+     "at": 3,
+     "duration_ms": 200000,
+     "id": 5,
+     "title": "虚构歌曲000009",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手8",
+     "at": 4,
+     "duration_ms": 200000,
+     "id": 9,
+     "title": "虚构歌曲000005",
+     "wish": 0
+    }
+   ],
+   "total": 5,
+   "wishes": []
+  }
+ },
+ {
+  "code": 200,
+  "do": "GET /api/devices/d1/queue ",
+  "said": {
+   "about": {
+    "points": [
+     "出自文件夹“五首”",
+     "现在是单曲循环，这是列表自己的设置"
+    ],
+    "summary": "在 TrackFerry 里点的，刚刚"
+   },
+   "aside": false,
+   "left": 0,
+   "list": "文件夹“五首”",
+   "mode": "one",
+   "on": true,
+   "songs": [
+    {
+     "artist": "虚构歌手2",
+     "at": 2,
+     "duration_ms": 200000,
+     "id": 3,
+     "title": "虚构歌曲000011",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手4",
+     "at": 3,
+     "duration_ms": 200000,
+     "id": 5,
+     "title": "虚构歌曲000009",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手8",
+     "at": 4,
+     "duration_ms": 200000,
+     "id": 9,
+     "title": "虚构歌曲000005",
+     "wish": 0
+    }
+   ],
+   "total": 5,
+   "wishes": []
+  }
+ },
+ {
+  "code": 200,
+  "do": "GET /api/devices/d1/queue ",
+  "said": {
+   "about": {
+    "points": [
+     "出自文件夹“五首”",
+     "现在是顺序循环：放完从头再来，这是列表自己的设置"
+    ],
+    "summary": "在 TrackFerry 里点的，刚刚"
+   },
+   "aside": false,
+   "left": 0,
+   "list": "文件夹“五首”",
+   "mode": "loop",
+   "on": true,
+   "songs": [
+    {
+     "artist": "虚构歌手2",
+     "at": 2,
+     "duration_ms": 200000,
+     "id": 3,
+     "title": "虚构歌曲000011",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手4",
+     "at": 3,
+     "duration_ms": 200000,
+     "id": 5,
+     "title": "虚构歌曲000009",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手8",
+     "at": 4,
+     "duration_ms": 200000,
+     "id": 9,
+     "title": "虚构歌曲000005",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手0",
+     "at": 0,
+     "duration_ms": 200000,
+     "id": 1,
+     "title": "虚构歌曲000001",
+     "wish": 0
+    }
+   ],
+   "total": 5,
+   "wishes": []
+  }
+ },
+ {
+  "code": 200,
+  "do": "GET /api/devices/d1/handoff ",
+  "said": {
+   "drift": false,
+   "index": 1,
+   "items": [
+    {
+     "id": 1
+    },
+    {
+     "id": 8
+    },
+    {
+     "id": 3
+    },
+    {
+     "id": 5
+    },
+    {
+     "id": 9
+    }
+   ],
+   "list": "文件夹“五首”",
+   "mode": "loop",
+   "playlist_id": "",
+   "position_ms": 5000,
+   "tracks": [
+    {
+     "artist": "虚构歌手0",
+     "duration_ms": 200000,
+     "id": 1,
+     "title": "虚构歌曲000001"
+    },
+    {
+     "artist": "虚构歌手7",
+     "duration_ms": 200000,
+     "id": 8,
+     "title": "虚构歌曲000006"
+    },
+    {
+     "artist": "虚构歌手2",
+     "duration_ms": 200000,
+     "id": 3,
+     "title": "虚构歌曲000011"
+    },
+    {
+     "artist": "虚构歌手4",
+     "duration_ms": 200000,
+     "id": 5,
+     "title": "虚构歌曲000009"
+    },
+    {
+     "artist": "虚构歌手8",
+     "duration_ms": 200000,
+     "id": 9,
+     "title": "虚构歌曲000005"
+    }
+   ]
+  }
+ },
+ {
+  "code": 409,
+  "do": "POST /api/devices/d2/handoff {\"items\":[{\"id\":1},{\"id\":2},{\"id\":3},{\"id\":4},{\"id\":5}],\"index\":2,\"position_ms\":1000,\"mode\":\"order\",\"list\":\"五首\",\"drift\":false}",
+  "said": {
+   "error": "unconfirmed",
+   "message": "音箱未确认本次接力，源设备继续播放"
+  }
+ },
+ {
+  "code": 200,
+  "do": "GET /api/devices/d2/queue ",
+  "said": {
+   "about": {
+    "points": [
+     "出自五首",
+     "现在是顺序播放：放完最后一首就停，这是列表自己的设置"
+    ],
+    "summary": "在 TrackFerry 里点的，刚刚"
+   },
+   "aside": false,
+   "left": 0,
+   "list": "五首",
+   "mode": "order",
+   "on": true,
+   "songs": [
+    {
+     "artist": "虚构歌手3",
+     "at": 3,
+     "duration_ms": 200000,
+     "id": 4,
+     "title": "虚构歌曲000010",
+     "wish": 0
+    },
+    {
+     "artist": "虚构歌手4",
+     "at": 4,
+     "duration_ms": 200000,
+     "id": 5,
+     "title": "虚构歌曲000009",
+     "wish": 0
+    }
+   ],
+   "total": 5,
+   "wishes": []
+  }
+ },
+ {
+  "code": 200,
+  "do": "GET /api/here?source=folder\u0026id=fld:files:9892f6305dd5 ",
+  "said": {
+   "list": "文件夹“五首”",
+   "listening": {
+    "by_title": false,
+    "ordered": false,
+    "remember": false
+   },
+   "playlist_id": "",
+   "resume": null,
+   "songs": [
+    {
+     "artist": "虚构歌手0",
+     "duration_ms": 200000,
+     "id": 1,
+     "ref": "lib:短/五首/000001.flac",
+     "title": "虚构歌曲000001"
+    },
+    {
+     "artist": "虚构歌手1",
+     "duration_ms": 200000,
+     "id": 2,
+     "ref": "lib:短/五首/000002.flac",
+     "title": "虚构歌曲000012"
+    },
+    {
+     "artist": "虚构歌手2",
+     "duration_ms": 200000,
+     "id": 3,
+     "ref": "lib:短/五首/000003.flac",
+     "title": "虚构歌曲000011"
+    },
+    {
+     "artist": "虚构歌手3",
+     "duration_ms": 200000,
+     "id": 4,
+     "ref": "lib:短/五首/000004.flac",
+     "title": "虚构歌曲000010"
+    },
+    {
+     "artist": "虚构歌手4",
+     "duration_ms": 200000,
+     "id": 5,
+     "ref": "lib:短/五首/000005.flac",
+     "title": "虚构歌曲000009"
+    }
+   ]
+  }
+ },
+ {
+  "code": 404,
+  "do": "GET /api/here?source=album\u0026id=none ",
+  "said": {
+   "error": "empty",
+   "message": "专辑“”里没有可放的歌"
+  }
+ }
+]

@@ -67,6 +67,8 @@ type Track struct {
 	MP3 bool
 	// AltPrepare 在首次从在家无损切到在外线路时按需准备 320k MP3 省流版本；可选。
 	AltPrepare func(ctx context.Context) (Track, bool)
+	// onStart 在接管真正启动（旧队列已停、StartRun 已成功）后调用，用于登记当前流并启动线上缓存计时。
+	onStart func(fetched <-chan struct{})
 }
 
 // Request is one takeover.
@@ -259,6 +261,9 @@ func (e *Engine) Start(ctx context.Context, req Request) (store.TakeoverRun, err
 	d.clips, req.clips = clips, clips
 	d.watching, d.cut = false, false
 	e.mu.Unlock()
+	if req.Track.onStart != nil {
+		req.Track.onStart(req.Track.Fetched)
+	}
 
 	own := run // the goroutine's copy; the caller gets the snapshot below
 	go func() {
@@ -317,7 +322,7 @@ func (e *Engine) Release(deviceID string) {
 // Heard is something said to a speaker while our song plays.
 type Heard struct {
 	Control string // pause | resume | next | previous | stop
-	Stop    bool   // asks for silence in other words
+	Stop    bool   // asks for silence in other words; with Control "stop", ends the song and we stop it ourselves
 	Audio   bool   // Xiao AI plays something in reply
 	Answer  int    // characters she says
 	Quiet   bool   // not worth a step of its own
@@ -1226,6 +1231,9 @@ func (e *Engine) recoverOnce(ctx context.Context) {
 		return
 	}
 	for dev, v := range pending {
+		if d, err := e.st.Device(ctx, dev); err == nil && !d.InAccount {
+			continue // not in the account: it cannot be reached. Its volume is put back once it returns
+		}
 		e.recoverVolume(ctx, dev, v)
 	}
 }

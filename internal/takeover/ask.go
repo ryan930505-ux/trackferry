@@ -3,6 +3,7 @@ package takeover
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"slices"
 	"time"
 
@@ -53,7 +54,7 @@ func (d *Dispatcher) Ask(ctx context.Context, dev store.Device, text string) (st
 	d.Halt(dev.DeviceID)
 	d.Remember(dev.DeviceID, rt.Title, rt.Artist, rt.TrackID, onlineKey(rt))
 	req := Request{DeviceID: dev.DeviceID, Hardware: dev.Hardware, Kind: "push", Track: t, Trace: tr, Song: songOf(rt, t), PlaybackEvent: d.playbackEvents(dev.DeviceID, rt, rt.List)}
-	d.goesOn(&req, rt, true)
+	d.goesOn(&req, rt, in, true)
 	run, err := d.Engine.Start(ctx, req)
 	if err != nil {
 		d.Drop(dev.DeviceID)
@@ -70,12 +71,16 @@ func songOf(rt *routing.Route, t Track) *store.Song {
 
 // goesOn sets what follows the song of a request: the rest of its list, or what the settings say.
 // web: asked for by hand, which also plays on a speaker that is only observed.
-func (d *Dispatcher) goesOn(req *Request, rt *routing.Route, web bool) {
+func (d *Dispatcher) goesOn(req *Request, rt *routing.Route, in intent.Intent, web bool) {
 	dev, hardware := req.DeviceID, req.Hardware
 	if ids := rt.Queue(); len(ids) > 0 && d.Next != nil {
 		q := &queue{dev: dev, hardware: hardware, list: rt.List, ids: ids, order: rt.Order(), playlistID: rt.PlaylistID, sessionMS: time.Now().UnixMilli(), web: web}
 		if rt.Ordered {
 			q.mode = ModeOrder
+		} else if rt.Shuffled {
+			q.mode = ModeShuffle
+		} else if in.InOrder {
+			q.mode = ModeLoop // 只管这次点的文件夹，换轮时也按原顺序放
 		}
 		for id, o := range rt.Outside() {
 			if q.outside == nil {
@@ -83,8 +88,18 @@ func (d *Dispatcher) goesOn(req *Request, rt *routing.Route, web bool) {
 			}
 			q.outside[id] = Item{Online: o.Key, Title: o.Title, Artist: o.Artist}
 		}
-		if at := slices.Index(q.order, ids[0]); at >= 0 && (rt.Ordered || d.PlayMode(context.Background(), dev) == ModeLoop) {
-			q.ids, q.pos = slices.Clone(q.order), at
+		if !rt.Shuffled {
+			mode := q.mode
+			if mode == "" {
+				mode = d.savedMode(context.Background(), dev)
+			}
+			if at := slices.Index(q.order, ids[0]); at >= 0 && (rt.Ordered || mode == ModeLoop) {
+				q.ids, q.pos = slices.Clone(q.order), at
+			} else if in.Control == intent.ListFolder && mode == ModeShuffle {
+				q.ids = slices.Clone(ids)
+				rest := q.ids[1:]
+				rand.Shuffle(len(rest), func(i, j int) { rest[i], rest[j] = rest[j], rest[i] })
+			}
 		}
 		req.Progress = d.progressOf(q, rt)
 		req.Ended = d.follow(q)

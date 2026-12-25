@@ -5,6 +5,12 @@ import "strings"
 // noFLAC are models that cannot decode FLAC pushed to them, as users and other speaker
 // projects (xiaomusic) found: such songs are fetched and then stay silent. Not LX06: it plays
 // FLAC, as its owners found.
+// probesFirst lists models seen to fetch a clip once and play only the fetch after it (#81, #87).
+var probesFirst = map[string]bool{"L05B": true, "L05C": true}
+
+// ProbesFirst reports whether a model fetches a clip once before the fetch it plays.
+func ProbesFirst(hardware string) bool { return probesFirst[strings.ToUpper(hardware)] }
+
 var noFLAC = map[string]bool{"L05B": true, "L05C": true, "LX05": true, "L16A": true}
 
 // NoFLAC reports whether a model is known to stay silent on FLAC.

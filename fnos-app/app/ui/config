@@ -6,8 +6,19 @@
             "type": "url",
             "protocol": "http",
             "port": "18561",
-            "url": "/",
-            "allUsers": false
+            "url": "/?fnos=1",
+            "allUsers": false,
+            "feature": {
+                "app": {
+                    "navigationStyle": "custom",
+                    "navigationBarTextStyle": "auto",
+                    "navigationBarBackgroundColor": "auto",
+                    "statusBarStyle": "default",
+                    "backgroundColor": "auto",
+                    "pageOrientation": "auto",
+                    "desktopMode": false
+                }
+            }
         }
     }
 }

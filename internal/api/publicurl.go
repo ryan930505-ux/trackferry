@@ -7,12 +7,16 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"trackferry/internal/config"
 )
 
 // SettingPublicURL is where speakers are told to fetch audio. It is kept as a setting rather
@@ -23,9 +27,11 @@ const SettingPublicURL = "public_url"
 // publicURL is the address speakers must be able to reach: the setting first, then whatever the
 // deployment put in the config file.
 func (s *Server) publicURL(ctx context.Context) string {
-	if v, err := s.Store.Setting(ctx, SettingPublicURL); err == nil {
-		if v = strings.TrimSpace(v); v != "" {
-			return strings.TrimRight(v, "/")
+	if s.Store != nil {
+		if v, err := s.Store.Setting(ctx, SettingPublicURL); err == nil {
+			if v = strings.TrimSpace(v); v != "" {
+				return strings.TrimRight(v, "/")
+			}
 		}
 	}
 	return s.deployURL()
@@ -61,9 +67,75 @@ func normalisePublicURL(raw string) (string, error) {
 	if h := u.Hostname(); h == "127.0.0.1" || h == "localhost" || h == "::1" {
 		return "", errors.New("不能是 127.0.0.1 或 localhost——音箱会去连它自己，要填这台 NAS 在局域网里的地址")
 	}
+	if kind := relayAddressLabel(u.Hostname()); kind != "" {
+		return "", errors.New("不能填" + kind + "地址——中继地址会变动，音箱和客户端无法直接取歌；请填 NAS 的局域网地址或固定反向代理网址")
+	}
 	u.Path = strings.TrimRight(u.Path, "/")
 	u.RawQuery, u.Fragment = "", ""
 	return u.String(), nil
+}
+
+// relayHostSuffixes 列出常见 NAS 官方临时中继域名：端口或入口会变动、且不适合给音箱或客户端直接取流。
+var relayHostSuffixes = []struct {
+	suffix string
+	label  string
+}{
+	{suffix: "5ddd.com", label: "飞牛中继"},
+	{suffix: "fnos.net", label: "飞牛中继"},
+	{suffix: "fnnas.com", label: "飞牛中继"},
+	{suffix: "quickconnect.to", label: "NAS 中继"},
+	{suffix: "quickconnect.cn", label: "NAS 中继"},
+	{suffix: "ug.link", label: "NAS 中继"},
+}
+
+func relayAddressLabel(host string) string {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "" {
+		return ""
+	}
+	for _, r := range relayHostSuffixes {
+		if h == r.suffix || strings.HasSuffix(h, "."+r.suffix) {
+			return r.label
+		}
+	}
+	return ""
+}
+
+// IsRelayAddress 报告地址是否属于 NAS 官方临时中继域名（如飞牛 FN Connect 的 *.5ddd.com）。
+func IsRelayAddress(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	if !strings.Contains(s, "://") {
+		s = "http://" + s
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return false
+	}
+	return relayAddressLabel(u.Hostname()) != ""
+}
+
+// suggestedLANURLs 返回这台 NAS 上可供局域网音箱访问的候选地址（跳过 Docker 桥接与回环地址）。
+func (s *Server) suggestedLANURLs() []string {
+	var out []string
+	add := func(raw string) {
+		clean, err := normalisePublicURL(raw)
+		if err != nil || !IsHomeAddress(clean) || slices.Contains(out, clean) {
+			return
+		}
+		out = append(out, clean)
+	}
+	if d := s.deployURL(); d != "" {
+		add(d)
+	}
+	if port, err := config.ListenPort(s.Config.Listen); err == nil && port > 0 {
+		for _, ip := range localLANIPs() {
+			add(fmt.Sprintf("http://%s:%d", ip, port))
+		}
+	}
+	return out
 }
 
 // The page asks what address the speakers are using, and offers the one the browser reached us
@@ -72,17 +144,69 @@ func (s *Server) publicURLState(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.publicURLBody(r.Context()))
 }
 
+// urlParts 将地址拆成 scheme/host/port/path，避免飞牛等中继代理改写响应体里的内网 URL 时把地址清空。
+type urlParts struct {
+	Scheme string `json:"scheme"`
+	Host   string `json:"host"`
+	Port   string `json:"port,omitempty"`
+	Path   string `json:"path,omitempty"`
+}
+
+func splitURLParts(raw string) *urlParts {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme == "" || u.Hostname() == "" {
+		return nil
+	}
+	return &urlParts{
+		Scheme: u.Scheme,
+		Host:   u.Hostname(),
+		Port:   u.Port(),
+		Path:   strings.TrimRight(u.EscapedPath(), "/"),
+	}
+}
+
+func splitURLPartsList(urls []string) []urlParts {
+	out := make([]urlParts, 0, len(urls))
+	for _, raw := range urls {
+		if p := splitURLParts(raw); p != nil {
+			out = append(out, *p)
+		}
+	}
+	return out
+}
+
 // publicURLBody says the address and where it comes from: "page" (set here), "config" (the
 // deployment's TRACKFERRY_URL) or "" (nothing yet).
 func (s *Server) publicURLBody(ctx context.Context) map[string]any {
 	cur := s.publicURL(ctx)
 	from := ""
-	if v, _ := s.Store.Setting(ctx, SettingPublicURL); strings.TrimSpace(v) != "" {
-		from = "page"
-	} else if cur != "" {
+	if s.Store != nil {
+		if v, _ := s.Store.Setting(ctx, SettingPublicURL); strings.TrimSpace(v) != "" {
+			from = "page"
+		}
+	}
+	if from == "" && cur != "" {
 		from = "config"
 	}
-	return map[string]any{"url": cur, "ok": cur != "", "from": from, "config": s.deployURL()}
+	deploy := s.deployURL()
+	body := map[string]any{"url": cur, "ok": cur != "", "from": from, "config": deploy}
+	if p := splitURLParts(cur); p != nil {
+		body["url_parts"] = p
+	}
+	if p := splitURLParts(deploy); p != nil {
+		body["config_parts"] = p
+	}
+	if lan := s.suggestedLANURLs(); len(lan) > 0 {
+		body["lan_urls"] = lan
+		if lp := splitURLPartsList(lan); len(lp) > 0 {
+			body["lan_url_parts"] = lp
+		}
+	}
+	return body
 }
 
 // publicURLCheck opens an address the way a speaker would — under /stream/ — and sees whether
@@ -107,6 +231,9 @@ func (s *Server) publicURLCheck(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	start := time.Now()
 	out := map[string]any{"url": clean}
+	if p := splitURLParts(clean); p != nil {
+		out["url_parts"] = p
+	}
 	hr, _ := http.NewRequestWithContext(ctx, http.MethodGet, clean+"/stream/_probe/"+nonce, nil)
 	res, err := probeClient.Do(hr)
 	switch {
@@ -180,8 +307,6 @@ func (s *Server) publicURLSave(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "internal", err.Error())
 			return
 		}
-		_ = s.Store.SetSetting(r.Context(), SettingHomeURL, "")
-		s.clearPublicURL()
 		s.SyncStreamBases(r.Context())
 		s.broadcastNetworkChanged(r.Context())
 		writeJSON(w, http.StatusOK, s.publicURLBody(r.Context()))
@@ -196,38 +321,9 @@ func (s *Server) publicURLSave(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	// 与新双地址配置保持同步：按字面归类更新对应地址。
-	if IsHomeAddress(clean) {
-		_ = s.Store.SetSetting(r.Context(), SettingHomeURL, clean)
-	} else {
-		cur := s.LoadNetworkConfig(r.Context())
-		_ = s.Store.SetSettings(r.Context(), map[string]string{
-			SettingAwayURL:      clean,
-			SettingAwayClientOK: flag(cur.AwayClientOK && cur.AwayURL == clean), // 换了网址，客户端能不能用要重新检测
-			SettingAwayStreamOK: "1",
-			SettingAwayVerified: "1",
-			settingAwayPrevURL:  "",
-			settingAwayPrevOK:   "",
-		})
-	}
-	// 换地址后新的取歌链接立刻生效，不用重启。
-	s.applyPublicURL(clean)
 	s.SyncStreamBases(r.Context())
 	s.broadcastNetworkChanged(r.Context())
 	writeJSON(w, http.StatusOK, s.publicURLBody(r.Context()))
-}
-
-// applyPublicURL hands the address to whoever builds speaker URLs.
-func (s *Server) applyPublicURL(v string) {
-	if s.Stream != nil {
-		s.Stream.SetBase(v)
-	}
-}
-
-func (s *Server) clearPublicURL() {
-	if s.Stream != nil {
-		s.Stream.SetBase(s.deployURL())
-	}
 }
 
 // 供其它包构造 JSON 时复用，避免各写一遍。

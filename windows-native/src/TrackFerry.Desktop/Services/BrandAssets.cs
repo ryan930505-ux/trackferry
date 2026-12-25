@@ -1,6 +1,7 @@
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
+using TrackFerry.CoreBridge.Models;
 using TrackFerry.Desktop.SystemIntegration;
 
 namespace TrackFerry.Desktop.Services;
@@ -59,7 +60,7 @@ public static class BrandAssets
         "covers/playlist-cafe.png"
     };
 
-    public static ImageSource? Load(string relativePath)
+    public static ImageSource? Load(string relativePath, int decodePixelWidth = 0)
     {
         var full = Path.Combine(AppContext.BaseDirectory, "Assets", relativePath.Replace('/', Path.DirectorySeparatorChar));
         if (!File.Exists(full)) return null;
@@ -68,15 +69,103 @@ public static class BrandAssets
         {
             return new SvgImageSource(uri);
         }
-        return new BitmapImage(uri);
+        var bmp = new BitmapImage();
+        if (decodePixelWidth > 0)
+        {
+            bmp.DecodePixelType = DecodePixelType.Physical;
+            bmp.DecodePixelWidth = decodePixelWidth;
+        }
+        bmp.UriSource = uri;
+        return bmp;
     }
 
-    public static ImageSource? AppTile() => Load("brand/app-tile.png");
+    public sealed record BrandPresetInfo(string Id, string Name, string Note);
+
+    public static readonly IReadOnlyList<BrandPresetInfo> BuiltInPresets = new[]
+    {
+        new BrandPresetInfo("koi", "锦鲤", "水彩锦鲤轻轻摆尾"),
+        new BrandPresetInfo("ferry", "青瓷渡舟", "纸船随水波轻摇"),
+        new BrandPresetInfo("vinyl", "黑胶唱盘", "光沿着唱片转动"),
+        new BrandPresetInfo("glass_note", "液态琉璃", "暖光流过透明音符"),
+        new BrandPresetInfo("cassette", "透明卡带", "两只卷轴一起转动"),
+        new BrandPresetInfo("headphones", "头戴耳机", "耳罩交替亮起青橙光"),
+        new BrandPresetInfo("soundwave", "琉璃声波", "五根玻璃柱交错起伏"),
+        new BrandPresetInfo("kitten", "听歌小猫", "小猫点头，尾巴轻卷"),
+    };
+
+    private static readonly HashSet<string> KnownPresets = new(BuiltInPresets.Select(p => p.Id), StringComparer.Ordinal);
+
+    public static string ActiveBrandPreset { get; private set; } = "koi";
+    public static bool HasCustomBrand { get; private set; }
+    public static string? CustomBrandImageUrl { get; private set; }
+    public static string? CustomBrandMarkUrl { get; private set; }
+
+    public static event EventHandler? BrandChanged;
+
+    public static string ActiveBrandLabel
+    {
+        get
+        {
+            if (ActiveBrandPreset == "custom" && HasCustomBrand) return "自定义图片";
+            return BuiltInPresets.FirstOrDefault(p => p.Id == ActiveBrandPreset)?.Name ?? "锦鲤";
+        }
+    }
+
+    public static void ApplyBrand(BrandConfigModel? model)
+    {
+        var raw = string.IsNullOrWhiteSpace(model?.Preset) ? "koi" : model!.Preset.Trim();
+        var hasCustom = model?.Custom == true && !string.IsNullOrWhiteSpace(model.ImageUrl);
+        var nextPreset = raw == "custom" && hasCustom
+            ? "custom"
+            : (KnownPresets.Contains(raw) ? raw : "koi");
+        var nextImg = hasCustom ? model!.ImageUrl : null;
+        var nextMark = hasCustom ? (string.IsNullOrWhiteSpace(model!.MarkUrl) ? model.ImageUrl : model.MarkUrl) : null;
+
+        if (ActiveBrandPreset == nextPreset &&
+            HasCustomBrand == hasCustom &&
+            string.Equals(CustomBrandImageUrl, nextImg, StringComparison.Ordinal) &&
+            string.Equals(CustomBrandMarkUrl, nextMark, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        ActiveBrandPreset = nextPreset;
+        HasCustomBrand = hasCustom;
+        CustomBrandImageUrl = nextImg;
+        CustomBrandMarkUrl = nextMark;
+        BrandChanged?.Invoke(null, EventArgs.Empty);
+    }
+
+    private static ImageSource? LoadRemoteBrand(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url, UriKind.Absolute, out var uri)) return null;
+        return new BitmapImage { UriSource = uri };
+    }
+
+    public static ImageSource? AppTile() => ActiveBrandPreset == "koi" ? Load("brand/app-tile.png") : FishMark();
     public static ImageSource? Speaker() => Load("brand/speaker.png");
     public static ImageSource? PlaylistCover(string? uri) => string.IsNullOrWhiteSpace(uri)
         ? Load("covers/library.jpg") : CoverFor(uri, null, playlist: true);
-    public static ImageSource? FishMark() => Load("brand/fish-mark.png");
-    public static ImageSource? FishFull() => Load("brand/fish.png");
+    public static ImageSource? FishMark()
+    {
+        if (ActiveBrandPreset == "custom")
+            return LoadRemoteBrand(CustomBrandMarkUrl ?? CustomBrandImageUrl) ?? Load("brand/fish-mark.png");
+        if (ActiveBrandPreset != "koi" && KnownPresets.Contains(ActiveBrandPreset))
+            return Load($"brand/{ActiveBrandPreset}-mark.png") ?? Load("brand/fish-mark.png");
+        return Load("brand/fish-mark.png");
+    }
+    public static ImageSource? ProgressAtlas() => KnownPresets.Contains(ActiveBrandPreset)
+        ? Load($"brand/{(ActiveBrandPreset == "koi" ? "fish" : ActiveBrandPreset)}-atlas.png")
+        : null;
+
+    public static ImageSource? FishFull()
+    {
+        if (ActiveBrandPreset == "custom")
+            return LoadRemoteBrand(CustomBrandImageUrl ?? CustomBrandMarkUrl) ?? Load("brand/fish.png");
+        if (ActiveBrandPreset != "koi" && KnownPresets.Contains(ActiveBrandPreset))
+            return Load($"brand/{ActiveBrandPreset}.png") ?? Load("brand/fish.png");
+        return Load("brand/fish.png");
+    }
     public static ImageSource? CrewArt() => Load("brand/crew-art.png");
     public static ImageSource? Laozu() => Load("brand/laozu.png");
     public static ImageSource? Wordmark() => Load("brand/wordmark.svg");
@@ -86,7 +175,7 @@ public static class BrandAssets
     /// <summary>
     /// 优先加载真实服务端封面 URL（对受鉴权路径自动携带 Token/Cookie 异步填充），无 URL 时按专辑/歌单/歌手名稳定映射到本地高清艺术封面。
     /// </summary>
-    public static ImageSource? CoverFor(string? coverUrl, string? titleOrKey, int fallbackIndex = 0, bool playlist = false)
+    public static ImageSource? CoverFor(string? coverUrl, string? titleOrKey, int fallbackIndex = 0, bool playlist = false, int decodePixelWidth = 0)
     {
         var fallbackRelative = playlist ? "covers/library.jpg" : ResolveFallbackCoverPath(titleOrKey, fallbackIndex);
         var fallbackFull = Path.Combine(AppContext.BaseDirectory, "Assets", fallbackRelative.Replace('/', Path.DirectorySeparatorChar));
@@ -95,7 +184,7 @@ public static class BrandAssets
         {
             if (coverUrl.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
             {
-                return AuthenticatedImageLoader.CreateDeferredBitmap(coverUrl, fallbackFull);
+                return AuthenticatedImageLoader.CreateDeferredBitmap(coverUrl, fallbackFull, decodePixelWidth);
             }
             if ((coverUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
                  coverUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) &&
@@ -103,13 +192,26 @@ public static class BrandAssets
             {
                 if (AuthenticatedImageLoader.NeedsAuthenticatedFetch(coverUrl))
                 {
-                    return AuthenticatedImageLoader.CreateDeferredBitmap(coverUrl, fallbackFull);
+                    return AuthenticatedImageLoader.CreateDeferredBitmap(coverUrl, fallbackFull, decodePixelWidth);
                 }
-                return new BitmapImage(remoteUri);
+                var bmp = new BitmapImage();
+                if (decodePixelWidth > 0)
+                {
+                    bmp.DecodePixelType = DecodePixelType.Physical;
+                    bmp.DecodePixelWidth = decodePixelWidth;
+                }
+                bmp.UriSource = remoteUri;
+                return bmp;
             }
         }
 
-        return Load(fallbackRelative);
+        return Load(fallbackRelative, decodePixelWidth);
+    }
+
+    public static string ResolveFallbackCoverFullPath(string? titleOrKey, int fallbackIndex = 0, bool playlist = false)
+    {
+        var fallbackRelative = playlist ? "covers/library.jpg" : ResolveFallbackCoverPath(titleOrKey, fallbackIndex);
+        return Path.Combine(AppContext.BaseDirectory, "Assets", fallbackRelative.Replace('/', Path.DirectorySeparatorChar));
     }
 
     private static string ResolveFallbackCoverPath(string? titleOrKey, int fallbackIndex)

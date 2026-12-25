@@ -58,14 +58,20 @@ type Handle struct {
 	restarted chan struct{}
 	hold      chan struct{} // non-nil: a replay from the start waits until it is closed
 
-	mu              sync.Mutex
-	first           Fetch
-	count           int
-	served          Served
-	watch           func(Served)
-	speechDelivered bool
-	speechCovered   int64
-	speechEnding    bool
+	mu                 sync.Mutex
+	first              Fetch
+	count              int
+	served             Served
+	watch              func(Served)
+	speechDelivered    bool
+	speechCovered      int64
+	speechEnding       bool
+	speechTailProbeAt  time.Time
+	speechProbePending bool
+	speechPlayAt       time.Time
+	probes             bool   // the speaker fetches a clip once before it plays it
+	stray              func() // told when a speaker comes for the clip again once it is over
+	strayAt            time.Time
 }
 
 // Served is how much of a stream the speaker took so far.
@@ -183,6 +189,50 @@ func (h *Handle) restartGap() time.Duration {
 	return 15 * time.Second
 }
 
+// probeWait is how long a speaker that probes first may take to start playing.
+const probeWait = 6 * time.Second
+
+// ExpectProbe tells the clip that its speaker fetches it whole once and plays only the next fetch.
+// Without a tail request in between, a short clip's second fetch looks like a replay. Call it
+// before the address is handed out.
+func (h *Handle) ExpectProbe() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.probes = true
+}
+
+// speechOriginLocked 返回用于计算短语音已播时长的起点：若固件经三步探测后重新从头开播，以正式开播时刻为准。
+func (h *Handle) speechOriginLocked() time.Time {
+	if !h.speechPlayAt.IsZero() {
+		return h.speechPlayAt
+	}
+	return h.first.At
+}
+
+// SpeechFinishAt 返回预计短语音播完的时刻；若音箱刚做完尾部标签探测尚未切回从头开播，
+// 会短暂顺延等待真正开播后再按实际开播起点计长，防止在出声前被提前静音。
+func (h *Handle) SpeechFinishAt(length time.Duration) time.Time {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.speechProbePending && !h.speechTailProbeAt.IsZero() {
+		probeLimit := h.speechTailProbeAt.Add(6 * time.Second)
+		if time.Now().Before(probeLimit) {
+			return probeLimit
+		}
+	}
+	// The second fetch, the one that is heard, is still to come.
+	if h.probes && h.speechPlayAt.IsZero() && !h.first.At.IsZero() {
+		if limit := h.first.At.Add(probeWait); time.Now().Before(limit) {
+			return limit
+		}
+	}
+	origin := h.speechOriginLocked()
+	if origin.IsZero() {
+		return time.Now().Add(length + 300*time.Millisecond)
+	}
+	return origin.Add(length + 300*time.Millisecond)
+}
+
 // First returns the first fetch, if any.
 func (h *Handle) First() (Fetch, int) {
 	h.mu.Lock()
@@ -202,8 +252,9 @@ type item struct {
 	head       []byte
 	off, total int64
 	expires    time.Time
-	here       bool // heard in a browser, not on a speaker
-	speech     bool // short-lived AI reply
+	here       bool   // heard in a browser, not on a speaker
+	tail       string // key in tails; empty for downloads and speakers
+	speech     bool   // short-lived AI reply
 	speechSize int64
 }
 
@@ -226,7 +277,12 @@ type Server struct {
 	homeBase string // 在家（局域网）地址
 	awayBase string // 在外（公网）地址（仅当取歌路径可用时非空）
 	musicDir string
-	Log      *slog.Logger // optional: one line per speaker request (never the token)
+	// Place splits a library path into the music folder that holds it and the path inside
+	// (library.Place); nil: everything is below musicDir.
+	Place func(rel string) (root, inside string)
+	// Extra lists the music folders besides musicDir: the first part of their paths -> folder.
+	Extra func() map[string]string
+	Log   *slog.Logger // optional: one line per speaker request (never the token)
 	// Remote opens songs that are not files: those whose name starts with one of RemotePrefixes
 	// (a music server's). It returns the URL extension (".flac") too; a nil Opener means it
 	// has no such song.
@@ -242,6 +298,7 @@ type Server struct {
 	mu      sync.Mutex
 	items   map[string]*item
 	indexes indexes
+	tails   tails
 
 	toneOnce       sync.Once
 	tone           []byte
@@ -252,6 +309,20 @@ type Server struct {
 // New returns a Server. base must be reachable from the speakers.
 func New(base, musicDir string) *Server {
 	return &Server{base: strings.TrimRight(base, "/"), musicDir: musicDir, items: map[string]*item{}}
+}
+
+// MusicDir 返回当前本地音乐目录。
+func (s *Server) MusicDir() string {
+	s.baseMu.RLock()
+	defer s.baseMu.RUnlock()
+	return s.musicDir
+}
+
+// SetMusicDir 热更新本地音乐目录（飞牛商店版修改路径时生效）。
+func (s *Server) SetMusicDir(dir string) {
+	s.baseMu.Lock()
+	s.musicDir = strings.TrimSpace(dir)
+	s.baseMu.Unlock()
 }
 
 // SetBase changes the address speakers are told to fetch from. Links already handed out keep
@@ -471,6 +542,17 @@ func (h *Handle) SilenceSpeech() {
 	}
 }
 
+// AfterOver has f told when a speaker comes for the clip again after it was silenced, at most
+// once in strayGap: firmware that goes on with the address plays silence with its light on.
+func (h *Handle) AfterOver(f func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.stray = f
+}
+
+// strayGap spaces out what a speaker that keeps coming for a silenced clip is told and logged.
+const strayGap = 30 * time.Second
+
 func (h *Handle) SpeechDelivered() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -536,18 +618,40 @@ func (s *Server) song(rel, label string, d time.Duration) (*item, string, error)
 		return &item{h: &Handle{Label: label, Duration: d}, open: open, ctype: ctype}, ext, nil
 	}
 	it, ext, err := s.file(rel, label)
-	if err == nil {
-		it.h.Duration = d
+	if err != nil {
+		return nil, "", err
 	}
-	return it, ext, err
+	if NeedsTranscode(ext) {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		out, terr := s.mp3At(ctx, rel, Rates[0], true, false)
+		if terr != nil {
+			return nil, "", terr
+		}
+		if label == "" {
+			label = filepath.Base(rel)
+		}
+		return &item{
+			h:     &Handle{Label: label, Duration: d},
+			path:  out,
+			ctype: "audio/mpeg",
+			name:  strings.TrimSuffix(filepath.Base(rel), filepath.Ext(rel)) + ".mp3",
+		}, ".mp3", nil
+	}
+	it.h.Duration = d
+	return it, ext, nil
 }
 
-// ProxyHere answers a browser's request for remote MP3 audio.
-func (s *Server) ProxyHere(w http.ResponseWriter, r *http.Request, open Opener, label string) {
-	s.heard(w, r, proxied(open, label, 0))
+// ProxyHere answers a browser's request for remote MP3 audio. key tells the song from others.
+func (s *Server) ProxyHere(w http.ResponseWriter, r *http.Request, open Opener, key, label string) {
+	s.heard(w, r, proxied(open, label, 0), "online:"+key)
 }
 
-func (s *Server) heard(w http.ResponseWriter, r *http.Request, it *item) {
+func (s *Server) heard(w http.ResponseWriter, r *http.Request, it *item, key string) {
+	// 下载要的是完整文件：短了就该报错，不能当成播完存下来。
+	if r.Method == http.MethodGet && w.Header().Get("Content-Disposition") == "" {
+		it.tail = key
+	}
 	it.here, it.h.fetched, it.h.restarted = true, make(chan struct{}), make(chan struct{})
 	s.serve(w, r, it)
 }
@@ -568,7 +672,15 @@ func (s *Server) Openable(rel string) bool {
 		resp.Body.Close()
 		return true
 	}
-	f, err := os.Open(filepath.Join(s.musicDir, filepath.FromSlash(rel)))
+	p, err := s.localPath(rel)
+	if err != nil {
+		return false
+	}
+	if strings.EqualFold(filepath.Ext(p), ".strm") {
+		it, _, err := s.resolveSTRM(p, "")
+		return err == nil && (it.open != nil || it.path != "")
+	}
+	f, err := os.Open(p)
 	if err != nil {
 		return false
 	}
@@ -585,19 +697,34 @@ func (s *Server) File(rel, label string) (*Handle, error) {
 	return s.register(it, ext)
 }
 
-func (s *Server) file(rel, label string) (*item, string, error) {
-	root, err := filepath.Abs(s.musicDir)
+func (s *Server) localPath(rel string) (string, error) {
+	root := s.MusicDir()
+	if s.Place != nil {
+		root, rel = s.Place(rel)
+	}
+	root, err := filepath.Abs(root)
 	if err != nil {
-		return nil, "", err
+		return "", err
 	}
 	p := filepath.Join(root, filepath.FromSlash(rel))
 	if p != root && !strings.HasPrefix(p, root+string(filepath.Separator)) {
-		return nil, "", errors.New("path escapes the music directory")
+		return "", errors.New("path escapes the music directory")
+	}
+	return p, nil
+}
+
+func (s *Server) file(rel, label string) (*item, string, error) {
+	p, err := s.localPath(rel)
+	if err != nil {
+		return nil, "", err
 	}
 	if fi, err := os.Stat(p); err != nil || !fi.Mode().IsRegular() {
 		return nil, "", errors.New("not a readable file")
 	}
 	ext := strings.ToLower(filepath.Ext(p))
+	if ext == ".strm" {
+		return s.resolveSTRM(p, label)
+	}
 	ctype := mime.TypeByExtension(ext)
 	if ctype == "" {
 		ctype = audioTypes[ext]
@@ -622,7 +749,19 @@ var audioTypes = map[string]string{".mp3": "audio/mpeg", ".flac": "audio/flac", 
 // MP3 (the format every speaker decodes). It looks at a bounded number of entries so a
 // large library does not stall the request.
 func (s *Server) RandomFile() (string, error) {
-	root := s.musicDir
+	rel, err := randomIn(s.MusicDir())
+	if err == nil || s.Extra == nil {
+		return rel, err
+	}
+	for name, dir := range s.Extra() {
+		if rel, xerr := randomIn(dir); xerr == nil {
+			return name + "/" + rel, nil
+		}
+	}
+	return "", err
+}
+
+func randomIn(root string) (string, error) {
 	var mp3, other []string
 	seen := 0
 	deadline := time.Now().Add(3 * time.Second)
@@ -698,7 +837,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, it *item) {
 	if h.count == 0 {
 		h.first = Fetch{At: now, Remote: remoteIP(r), Range: rng}
 		close(h.fetched)
-	} else if fromStart(rng) && now.Sub(h.first.At) >= h.restartGap() && (!it.speech || h.speechDelivered) {
+	} else if fromStart(rng) && now.Sub(h.speechOriginLocked()) >= h.restartGap() && (!it.speech || (h.speechDelivered && !h.speechProbePending)) {
 		select {
 		case <-h.restarted:
 		default:
@@ -795,6 +934,28 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, it *item) {
 	if ct := resp.Header.Get("Content-Type"); !it.fixedType && strings.HasPrefix(strings.ToLower(ct), "audio/") {
 		w.Header().Set("Content-Type", ct)
 	}
+	if it.tail != "" {
+		if last, again := s.tails.take(it.tail, r.Header.Get("Range")); again {
+			if !more(resp, cancel, last) {
+				if r.Context().Err() == nil {
+					w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", last.off))
+					w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+				}
+				return
+			}
+			if resp.StatusCode >= http.StatusInternalServerError {
+				s.tails.remember(it.tail, last.off, last.total)
+			}
+		}
+	}
+	// 416 的正文是给人看的网页或文字，不是音频：只交出状态和总长。
+	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+		if v := resp.Header.Get("Content-Range"); v != "" {
+			w.Header().Set("Content-Range", v)
+		}
+		w.WriteHeader(resp.StatusCode)
+		return
+	}
 	for _, k := range []string{"Content-Length", "Content-Range", "Accept-Ranges"} {
 		if v := resp.Header.Get(k); v != "" {
 			w.Header().Set(k, v)
@@ -803,11 +964,15 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, it *item) {
 	w.WriteHeader(resp.StatusCode)
 	if r.Method != http.MethodHead {
 		body := io.Reader(resp.Body)
-		if st := s.steady(r.Context(), it, resp, cancel); st != nil {
+		st := s.steady(r.Context(), it, resp, cancel)
+		if st != nil {
 			defer st.Close()
 			body = st
 		}
 		n, err := io.Copy(w, body)
+		if err != nil && st != nil && st.spent && it.tail != "" && st.end == st.total {
+			s.tails.remember(it.tail, st.off, st.total)
+		}
 		if s.Log != nil && !it.here {
 			s.Log.Info("音频　传完", "音频", it.h.Label, "字节", n, "完整", err == nil)
 		}
@@ -847,6 +1012,27 @@ func (s *Server) reopened(it *item) func(int64) {
 // fromStart reports whether a request reads the stream from its first byte.
 func fromStart(rng string) bool {
 	return rng == "" || strings.HasPrefix(strings.ReplaceAll(rng, " ", ""), "bytes=0-")
+}
+
+// rangeStart 解析单个字节范围请求的起始偏移（如 "bytes=34504-" -> 34504）。
+func rangeStart(rng string) (int64, bool) {
+	s := strings.ReplaceAll(strings.TrimSpace(rng), " ", "")
+	rest, ok := strings.CutPrefix(s, "bytes=")
+	if !ok {
+		return 0, false
+	}
+	if i := strings.IndexByte(rest, ','); i >= 0 {
+		rest = rest[:i]
+	}
+	dash := strings.IndexByte(rest, '-')
+	if dash <= 0 {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(rest[:dash], 10, 64)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
 }
 
 func remoteIP(r *http.Request) string {

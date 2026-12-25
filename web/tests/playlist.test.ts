@@ -1,46 +1,81 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { arrange, putNext, step, takeOff } from '../src/playlist.ts';
+import { coming, hasMore, next, previous, put, shift, takeOff, type Entry, type Hand } from '../src/playlist.ts';
+import { QUEUE_CASES } from '../src/listRules.ts';
+import type { PlayMode } from '../src/api.ts';
 
-const list = (keys: string, i = 0) => ({ songs: [...keys].map((key, n) => ({ key, n })), i });
-const keys = (l: { songs: { key: string }[] }) => l.songs.map((x) => x.key).join('');
+/** abc|ab：第 0 轮三首都在手里，下一轮取来两首。大写的放不了。 */
+const hand = (text: string, i = 0, mode: PlayMode = 'loop', count = text.split('|')[0].length): Hand<Entry> => ({
+  songs: text.split('|').flatMap((x, round) => [...x].map((c, index) => ({ key: c.toLowerCase() + round, online: c.toLowerCase(), index, round, why: c < 'a' ? '放不了' : undefined }))), i, count, mode,
+});
+const keys = (h: { songs: Entry[] }) => h.songs.map((x) => x.online).join('');
 
-test('打乱不换正在放的歌，再换回顺序能还原', () => {
-  const l = arrange(list('abcdef', 2), 'shuffle', () => 0);
-  assert.equal(l.songs[l.i].key, 'c');
-  assert.equal(l.i, 0);
-  assert.equal([...keys(l)].sort().join(''), 'abcdef');
-  const back = arrange(l, 'loop');
-  assert.equal(keys(back), 'abcdef');
-  assert.equal(back.songs[back.i].key, 'c');
+test('下一首：放不了的跳过，手里不够就去取，单曲循环只在放完时重复', () => {
+  assert.deepEqual(next(hand('abc'), false), { to: 1 });
+  assert.deepEqual(next(hand('aBc'), true), { to: 2 });
+  assert.deepEqual(next(hand('abc', 1, 'one'), false), 'again');
+  assert.deepEqual(next(hand('abc', 1, 'one'), true), { to: 2 });
+  assert.deepEqual(next(hand('abc|abc', 2), false), { to: 3 });
+  assert.equal(next(hand('abc', 2, 'loop', 900), false), 'more');
+  assert.equal(next(hand('aBC', 0, 'order', 900), true), 'more');
+  assert.equal(next(hand('abc', 2, 'order'), true), 'end');
 });
 
-test('下一首放：紧跟在后面，已在列表里的只挪位置，换回顺序也不跑', () => {
-  let l = putNext(list('abc'), { key: 'x' });
-  assert.equal(keys(l), 'axbc');
-  l = putNext(l, { key: 'c' });
-  assert.equal(keys(l), 'acxb');
-  assert.equal(keys(arrange(l, 'loop')), 'acxb');
-  assert.equal(keys(putNext(list('abc', 2), { key: 'a' })), 'bca');
-  assert.equal(putNext(list('abc', 2), { key: 'a' }).i, 1);
-  assert.equal(keys(putNext(list('ab'), { key: 'a' })), 'ab');
-  assert.equal(keys(putNext({ songs: [], i: 0 }, { key: 'a' })), 'a');
+test('整轮都在手里时，断了网也能自己循环；都放不了就停，不会一直找', () => {
+  assert.deepEqual(next(hand('abc', 2), false), { to: 0 });
+  assert.deepEqual(next(hand('Abc|Abc', 5), false), { to: 4 });
+  assert.equal(next(hand('aBC', 0), false), 'end');
+  assert.equal(next(hand('aBC', 0), true), 'again');
+  assert.equal(next(hand('ABC', 0), false), 'end');
 });
 
-test('移出：前面的不影响正在放的，正在放的换成下一首', () => {
-  assert.deepEqual([keys(takeOff(list('abc', 2), 'a')), takeOff(list('abc', 2), 'a').i], ['bc', 1]);
-  assert.deepEqual([keys(takeOff(list('abc', 1), 'b')), takeOff(list('abc', 1), 'b').i], ['ac', 1]);
-  assert.equal(takeOff(list('abc', 2), 'c').i, 0);
-  assert.equal(takeOff(list('abc', 1), 'z').i, 1);
+test('只有一首：放完就停，人按了回到开头', () => {
+  assert.equal(next(hand('a'), false), 'end');
+  assert.equal(next(hand('a'), true), 'again');
+  assert.equal(next(hand('a', 0, 'order'), true), 'end');
+  assert.equal(previous(hand('a')), 'again');
 });
 
-test('往下走：单曲循环只在放完时重复，只有一首时放完就停', () => {
-  assert.equal(step(3, 2, 1, 'loop', false), 0);
-  assert.equal(step(3, 0, -1, 'loop', true), 2);
-  assert.equal(step(3, 1, 1, 'one', false), 1);
-  assert.equal(step(3, 1, 1, 'one', true), 2);
-  assert.equal(step(1, 0, 1, 'loop', false), null);
-  assert.equal(step(3, 1, 1, 'order', false), 2);
-  assert.equal(step(3, 2, 1, 'order', false), null);
-  assert.equal(step(0, 0, 1, 'loop', true), null);
+test('上一首：循环时在第一首去这一轮最后一首，它可能不在手里', () => {
+  assert.deepEqual(previous(hand('abc', 1)), { to: 0 });
+  assert.deepEqual(previous(hand('abc|abc', 0)), { to: 2 });
+  assert.equal(previous(hand('abc', 0, 'loop', 900)), 'last');
+  assert.equal(previous(hand('abc', 0, 'order')), 'again');
+  assert.deepEqual(previous(hand('abc|abc', 3)), { to: 5 }, '进了下一轮，去这一轮的最后一首');
+  const middle = hand('abc', 0, 'loop', 900);
+  middle.songs = middle.songs.map((x) => ({ ...x, index: x.index + 100 }));
+  assert.equal(previous(middle), 'more');
+});
+
+test('「接下来」按各端共用的规则列', () => {
+  for (const { count, pos, mode, want } of QUEUE_CASES) {
+    if (pos < 0 || pos >= count) continue;
+    const text = 'abcdefgh'.slice(0, count);
+    for (const h of [hand(text, pos, mode as PlayMode), hand(`${text}|${text}`, pos, mode as PlayMode)]) {
+      assert.deepEqual(coming(h).map((x) => x.index), want, `${mode} ${count} ${pos}`);
+      assert.equal(hasMore(h), false);
+    }
+  }
+  assert.equal(hasMore(hand('abc', 0, 'order', 900)), true);
+});
+
+test('排到下一首、队尾：已在列表里的挪过来，正在放的不动，队尾在自动接的歌之前', () => {
+  const x = { key: 'x', online: 'x' };
+  assert.equal(keys(put(hand('abc|abc'), x)), 'axbc');
+  const moved = put(hand('abc', 2), { key: 'a', online: 'a' });
+  assert.deepEqual([keys(moved), moved.i, moved.count], ['bca', 1, 3]);
+  const h = hand('abc');
+  assert.equal(put(h, { key: 'a', online: 'a' }), h);
+  h.songs[2].automatic = true;
+  assert.equal(keys(put(h, x, true)), 'abxc');
+  const long = put(hand('abc', 0, 'loop', 900), x, true);
+  assert.deepEqual([keys(long), long.count], ['abc', 901], '队尾不在手里，只记数');
+});
+
+test('移出、上移下移：正在放的还是那首，序号连着', () => {
+  const h = hand('abcd', 2), off = takeOff(h, h.songs[0]);
+  assert.deepEqual([keys(off), off.i, off.count, off.songs.map((x) => x.index)], ['bcd', 1, 3, [0, 1, 2]]);
+  const up = hand('abcd', 0);
+  assert.equal(keys(shift(up, up.songs[3], -1)), 'abdc');
+  assert.equal(keys(shift(up, up.songs[1], 1)), 'acbd');
 });

@@ -15,7 +15,7 @@ import (
 func TestLocalRouting(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
-	for _, n := range []string{"周杰伦 - 晴天", "Beyond - 海阔天空", "信乐团 - 海阔天空", "南征北战 - 我的天空"} {
+	for _, n := range []string{"周杰伦 - 晴天", "Beyond - 海阔天空", "信乐团 - 海阔天空", "南征北战 - 我的天空", "汪峰 - 怒放的生命", "林渡舟 - 你的梦里的海"} {
 		os.WriteFile(filepath.Join(dir, n+".mp3"), []byte("no tags in this little file"), 0o644)
 	}
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "t.db"))
@@ -45,6 +45,11 @@ func TestLocalRouting(t *testing.T) {
 		"播放周结伦的歌":       {Local, "周杰伦"},
 		"播放周结伦的睛天":      {Native, ""}, // both: too far
 		"播放不存在的歌名":      {Native, ""},
+		"播放汪峰的怒放的生命":    {Local, "汪峰"},
+		"播放怒放的生命":       {Local, "汪峰"},
+		"播放周杰伦的怒放的生命":   {Native, ""},
+		"播放你的梦里的海":      {Local, "林渡舟"}, // 歌名自己带两个“的”
+		"播放林渡舟的你的梦里的海":  {Local, "林渡舟"},
 		"下一首":           {Native, ""},
 	} {
 		rt := r.Decide(ctx, intent.Parse(q), q)

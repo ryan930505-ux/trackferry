@@ -7,10 +7,12 @@ import { Login, Setup } from './pages/Auth';
 import { Home } from './pages/Home';
 import { Brand } from './components/Mark';
 import { DeskBar, Dock } from './components/Dock';
+import { BackToTop } from './components/BackToTop';
 import { ThemeButton } from './components/ThemeButton';
 import { FerryBar } from './components/FerryBar';
 import { Fish } from './components/Fish';
 import { HereSaid } from './components/HereSaid';
+import { MVHost } from './components/MV';
 import { Signature } from './components/Signature';
 import { LegacyNativeAppNotice } from './components/AppsDownload';
 import { lookAt } from './ear';
@@ -309,6 +311,22 @@ function Inner() {
   const _info = buildSessionInfo(session);
   void _info;
 
+  const subPageTitle = (() => {
+    switch (place.page) {
+      case 'account': return '设置';
+      case 'speakers': return canSettings ? '音箱' : '音乐闹钟';
+      case 'flow': return '听歌动态';
+      case 'say': return 'AI 点歌';
+      case 'tv': return '电视';
+      case 'partners': return '同路人';
+      default: return '';
+    }
+  })();
+  const scrollTopSmooth = () => {
+    const smooth = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+    scrollTo({ top: 0, behavior: smooth ? 'smooth' : 'auto' });
+  };
+
   return (
     <SessionProvider session={session}>
     <div className={`shell at-${place.page}`}>
@@ -317,7 +335,16 @@ function Inner() {
         {canSettings && <TVPresence place={place} navigate={navigate} pairing={pairing} setPairing={setPairing} />}
         {place.page !== 'welcome' && (
           <>
-          {(['flow', 'say', 'speakers', 'account', 'tv', 'partners'] as Page[]).includes(place.page) && <button type="button" className="crumb glass" onClick={() => navigate({ page: place.page === 'partners' ? 'account' : 'more' })}><svg viewBox="0 0 10 16" width="10" height="16" aria-hidden="true"><path d="M8.5 1.5 2 8l6.5 6.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>{place.page === 'partners' ? '设置' : '更多'}</button>}
+          {(['flow', 'say', 'speakers', 'account', 'tv', 'partners'] as Page[]).includes(place.page) && (
+            <>
+              <button type="button" className="crumb glass" onClick={() => navigate({ page: place.page === 'partners' ? 'account' : 'more' })}><svg viewBox="0 0 10 16" width="10" height="16" aria-hidden="true"><path d="M8.5 1.5 2 8l6.5 6.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>{place.page === 'partners' ? '设置' : '更多'}</button>
+              {subPageTitle && (
+                <button type="button" className="topbar-sub-title" onClick={scrollTopSmooth} aria-label={`${subPageTitle}，点按回到顶部`}>
+                  {subPageTitle}
+                </button>
+              )}
+            </>
+          )}
           <nav className="tabs" aria-label="主导航">
             {visibleTabs.map((t) => (
               <a key={t.page} href={href(t)} aria-current={place.page === t.page ? 'page' : undefined} onClick={(e) => { e.preventDefault(); navigate({ page: t.page }); }}>
@@ -353,7 +380,9 @@ function Inner() {
         )}
       </main>
       <HereSaid />
+      <MVHost devices={data.devices} />
       <FerryBar />
+      <BackToTop disabled={place.page === 'welcome' || place.page === 'home'} />
       {place.page !== 'welcome' && <Dock page={place.page} devices={data.devices} navigate={navigate} dot={needsAttention} />}
       <DeskBar page={place.page} devices={data.devices} navigate={navigate} />
       {place.page !== 'account' && place.page !== 'search' && place.page !== 'more' && <footer className="colophon"><Signature /></footer>}

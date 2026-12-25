@@ -240,9 +240,13 @@ fun MissingTracksScreen(
     var acquireQueueBusy by remember { mutableStateOf(false) }
     var acquireQueueMsg by remember { mutableStateOf<String?>(null) }
     val isLive = AdminApiHelper.rememberIsLive(app)
+    var acquireReady by remember(isLive) { mutableStateOf(!isLive) }
 
     fun applyAcquireTasks(root: JSONObject) {
         val overview = root.optJSONObject("overview") ?: root
+        overview.optJSONObject("status")?.let { status ->
+            acquireReady = status.optBoolean("ready", false)
+        }
         parseAcquireTasksJson(overview)?.let { parsed ->
             acquireTasks.clear()
             acquireTasks.addAll(parsed)
@@ -484,12 +488,14 @@ fun MissingTracksScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(top = DesignTokens.Layout.dockCapsulePaddingDp),
                         ) {
-                            PwaButton(
-                                text = if (batchBusy) "正在排队…" else "经曲库服务器全部补齐",
-                                kind = PwaBtnKind.Primary,
-                                enabled = !batchBusy,
-                                onClick = ::fillAll,
-                            )
+                            if (acquireReady) {
+                                PwaButton(
+                                    text = if (batchBusy) "正在排队…" else "经曲库服务器全部补齐",
+                                    kind = PwaBtnKind.Primary,
+                                    enabled = !batchBusy,
+                                    onClick = ::fillAll,
+                                )
+                            }
                             PwaButton(
                                 text = "导出表格",
                                 kind = PwaBtnKind.Default,
@@ -594,19 +600,21 @@ fun MissingTracksScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    // 单首转存到曲库
-                    Box(
-                        modifier = Modifier
-                            .size(DesignTokens.Layout.controlSecondaryIconDp + DesignTokens.Layout.dockBottomMarginDp)
-                            .clip(CircleShape)
-                            .clickable(enabled = busyKey.isEmpty()) { fillOne(s) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        SvgPathIcon(
-                            pathData = "M12 4v10m0 0-4-4m4 4 4-4M5 18h14",
-                            tint = if (busyKey == rowKey) palette.stone else palette.ink2,
-                            size = DesignTokens.Layout.gutterDp,
-                        )
+                    // 单首转存到曲库（服务端未配置转存时隐藏）
+                    if (acquireReady) {
+                        Box(
+                            modifier = Modifier
+                                .size(DesignTokens.Layout.controlSecondaryIconDp + DesignTokens.Layout.dockBottomMarginDp)
+                                .clip(CircleShape)
+                                .clickable(enabled = busyKey.isEmpty()) { fillOne(s) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            SvgPathIcon(
+                                pathData = "M12 4v10m0 0-4-4m4 4 4-4M5 18h14",
+                                tint = if (busyKey == rowKey) palette.stone else palette.ink2,
+                                size = DesignTokens.Layout.gutterDp,
+                            )
+                        }
                     }
                     // 移除
                     Box(

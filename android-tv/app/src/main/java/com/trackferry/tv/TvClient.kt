@@ -26,6 +26,15 @@ import javax.net.ssl.X509TrustManager
 
 private const val API = "api/tv/v1"
 internal const val MEDIA_ORIGIN = "https://trackferry.invalid/$API/audio"
+/** MV 的假地址；真的服务器和令牌在 [NasConnection.mv] 里才换上。 */
+internal fun mvUrl(track: Long, video: Long) = "https://trackferry.invalid/$API/mv/$track/stream?v=$video"
+/** 只认 [mvUrl] 写出来的那一种，取出歌曲和视频编号；别的地址都是 null。 */
+internal fun mvOf(url: HttpUrl): Pair<Long, Long>? {
+    if (url.host != "trackferry.invalid") return null
+    val track = Regex("/$API/mv/([1-9][0-9]{0,17})/stream").matchEntire(url.encodedPath)?.groupValues?.get(1)?.toLong() ?: return null
+    val video = url.queryParameter("v")?.takeIf { it.matches(Regex("[1-9][0-9]{0,17}")) }?.toLong() ?: return null
+    return if (url.querySize == 1) track to video else null
+}
 internal data class Server(val address: HttpUrl, val name: String, val pin: String, val web: Boolean = false)
 internal data class TvLink(
     val server: Server,
@@ -59,15 +68,67 @@ internal data class PairAttempt(val server: Server, val id: String, val seed: St
 }
 internal data class NasTrack(val id: Long, val title: String, val artist: String, val album: String, val albumId: String, val duration: Long,
                              val cover: String = "", val online: String = "", val source: String = "", val restricted: Boolean = false, val note: String = "", val dead: String = "",
-                             val origin: String = "", val byName: Boolean = false)
+                             val origin: String = "", val byName: Boolean = false,
+                             /** 外文歌的中文译名，只在搜索结果里显示。 */
+                             val also: String = "")
 internal data class ListeningQueue(val tracks: List<NasTrack>, val playlist: String = "", val title: String = "", val ordered: Boolean = false,
-                                   val resumeIndex: Int = -1, val resumePosition: Long = 0)
+                                   val resumeIndex: Int = -1, val resumePosition: Long = 0, val shuffled: Boolean = false,
+                                   val about: ListAbout? = null)
+/** 列表的来历：怎么来的、歌从哪来、为什么这么排，服务端写好，各端照着显示。 */
+internal data class ListAbout(val summary: String, val points: List<String>) {
+    companion object {
+        fun from(root: JSONObject?): ListAbout? {
+            val o = root?.optJSONObject("about") ?: return null
+            val summary = o.optString("summary").takeIf { it.isNotBlank() } ?: return null
+            val arr = o.optJSONArray("points")
+            return ListAbout(summary, buildList { if (arr != null) for (i in 0 until arr.length()) arr.optString(i).takeIf { it.isNotBlank() }?.let(::add) })
+        }
+    }
+}
 /** 全部歌曲的一页，与网页同一份服务端分页。 */
 internal data class TrackCatalog(val items: List<NasTrack>, val page: Int, val pages: Int, val total: Int)
 internal data class SearchResults(val tracks: List<NasTrack>, val unavailable: List<String> = emptyList())
 internal data class Collection(val title: String, val source: String, val id: String = "", val name: String = "", val artist: String = "", val cover: String = "", val count: Int = 0,
                                  val local: Boolean = false, val readOnly: Boolean = false)
-internal data class Shelf(val picks: List<NasTrack>, val collections: List<Collection>)
+internal data class Shelf(
+    val picks: List<NasTrack>,
+    val collections: List<Collection>,
+    val foldersEnabled: Boolean = false,
+    val foldersAvailable: Boolean = false,
+)
+
+internal data class TvFolderNode(
+    val id: String,
+    val parentId: String = "",
+    val name: String,
+    val source: String = "",
+    val sourceName: String = "",
+    val cover: String = "",
+    val previewCovers: List<String> = emptyList(),
+    val directTracks: Int = 0,
+    val totalTracks: Int = 0,
+    val childCount: Int = 0,
+    val randomExcluded: Boolean = false,
+    val inheritedExcluded: Boolean = false,
+)
+
+internal data class TvFolderBreadcrumb(val id: String, val name: String)
+
+internal data class TvFolderDetail(
+    val folder: TvFolderNode,
+    val breadcrumbs: List<TvFolderBreadcrumb>,
+    val children: List<TvFolderNode>,
+    val tracks: List<NasTrack>,
+    val ordered: Boolean = false,
+    val remember: Boolean = false,
+    val randomExcluded: Boolean = false,
+    val inheritedFromName: String = "",
+    val resumeIndex: Int = -1,
+    val resumeTitle: String = "",
+    val resumePositionMs: Long = 0L,
+    val resumeRecursive: Boolean = false,
+    val resumeTrackId: Long = 0L,
+)
 /** 在线搜到的一张专辑或一位歌手：和网页一样当只读歌单打开、放，编号是「album:酷我:1287」这样的。 */
 internal data class OnlineShelf(val kind: String, val id: String, val source: String, val name: String, val artist: String,
                                 val cover: String, val songs: Int, val albums: Int, val released: Long, val origin: String = "") {
@@ -99,11 +160,29 @@ internal data class ChartEntry(val rank: Int, val title: String, val artist: Str
     val playable: NasTrack? get() = track ?: if (state == "online" && key.isNotBlank())
         NasTrack(0, title, artist, album, "", duration, cover = cover, online = key, source = source, origin = origin, byName = byName) else null
 }
-internal data class ChartPage(val entries: List<ChartEntry>, val total: Int, val library: Int, val online: Int, val synced: Long)
+internal data class ChartPage(val entries: List<ChartEntry>, val total: Int, val library: Int, val online: Int, val synced: Long, val about: ListAbout? = null)
 /** 一首在线歌的预载情况；source、origin 是实际用的那一份，别家或服务器代放时才有。 */
 internal data class TvPrep(val state: String, val why: String, val source: String, val origin: String)
 internal data class TvVersion(val track: NasTrack, val tech: TvTech, val error: String)
 internal data class TrackLyrics(val lines: List<LyricLine>, val offset: Long)
+internal data class TvLyricCandidate(
+    val id: String,
+    val origin: String,
+    val source: String,
+    val originPlatform: String,
+    val sourceLabel: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val durationMs: Long,
+    val format: String,
+    val formatLabel: String,
+    val lineCount: Int,
+    val preview: String,
+    val lyrics: String,
+    val selected: Boolean,
+)
+internal data class TvLyricCandidates(val selected: String, val query: String, val items: List<TvLyricCandidate>)
 /** 一台可以跟随的设备：kind 是 speaker 或 tv，state 是 playing、paused、idle、offline；at 是收到它的时刻。 */
 internal data class FollowDevice(val id: String, val name: String, val kind: String, val state: String, val song: NasTrack?,
                                  val position: Long, val duration: Long, val at: Long = android.os.SystemClock.elapsedRealtime()) {
@@ -152,7 +231,13 @@ private class ServerTrust(private val expected: String?) : X509TrustManager {
 }
 
 private fun client(trust: ServerTrust?): OkHttpClient {
-    val builder = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+    // 同一台 NAS 上同时有音频流、转存状态、封面、歌词和热评请求；提高同主机并发上限，防止媒体流和 acquire 被封面/热评堵超时。
+    val dispatcher = okhttp3.Dispatcher().apply {
+        maxRequests = 64
+        maxRequestsPerHost = 24
+    }
+    val builder = OkHttpClient.Builder().dispatcher(dispatcher)
+        .followRedirects(false).followSslRedirects(false)
         .connectTimeout(4, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS)
     if (trust == null) return builder.build()
     val tls = SSLContext.getInstance("TLS")
@@ -225,6 +310,9 @@ internal object TvClient {
         json(http, Request.Builder().url(address.newBuilder().addPathSegments("$API/$path").build())
             .post(request.toString().toRequestBody("application/json".toMediaType())).build())
 
+    internal fun folderUrl(address: HttpUrl, id: String) =
+        address.newBuilder().addPathSegments("$API/folders").addPathSegment(id.ifBlank { "root" })
+
     internal fun get(http: OkHttpClient, address: HttpUrl, path: String, token: String?, query: List<Pair<String, String>> = emptyList()): JSONObject {
         val url = address.newBuilder().addPathSegments("$API/$path")
         for ((k, v) in query) url.addQueryParameter(k, v)
@@ -246,7 +334,11 @@ internal object TvClient {
 }
 
 internal class NasConnection(val link: TvLink) {
-    private val art = object : LruCache<String, Bitmap>(18 * 1024 * 1024) {
+    // 只在同一连接的首页和播放页间复用，不同服务器的曲目编号可以相同。
+    val lyricCache = LruCache<String, TrackLyrics>(16)
+    val techCache = LruCache<String, TvTech>(20)
+    val commentCache = LruCache<String, TvComments>(8)
+    private val art = object : LruCache<String, Bitmap>(28 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
     }
     private val http = link.server.transport()
@@ -259,7 +351,67 @@ internal class NasConnection(val link: TvLink) {
         val playlists = try { playlists() }
         catch (e: TvHttpError) { if (e.status == 502) emptyList() else throw e }
         lists += playlists
-        return Shelf(result.optJSONArray("picks").tracks(), lists)
+        return Shelf(
+            result.optJSONArray("picks").tracks(),
+            lists,
+            foldersEnabled = result.optBoolean("folders_enabled", false),
+            foldersAvailable = result.optBoolean("folders_available", false),
+        )
+    }
+
+    private fun parseFolderNode(o: JSONObject): TvFolderNode {
+        val previews = mutableListOf<String>()
+        val arr = o.optJSONArray("preview_covers")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val v = arr.optString(i).trim()
+                if (v.isNotEmpty()) previews += v
+            }
+        }
+        return TvFolderNode(
+            id = o.optString("id"),
+            parentId = o.optString("parent_id"),
+            name = o.optString("name"),
+            source = o.optString("source"),
+            sourceName = o.optString("source_name"),
+            cover = o.optString("cover"),
+            previewCovers = previews,
+            directTracks = o.optInt("direct_tracks"),
+            totalTracks = o.optInt("total_tracks"),
+            childCount = o.optInt("child_count"),
+            randomExcluded = o.optBoolean("random_excluded"),
+            inheritedExcluded = o.optBoolean("inherited_excluded"),
+        )
+    }
+
+    fun folderDetail(id: String = "", childSort: String = "name", sort: String = ""): TvFolderDetail {
+        val url = TvClient.folderUrl(link.server.address, id)
+        if (childSort.isNotBlank()) url.addQueryParameter("child_sort", childSort)
+        if (sort.isNotBlank()) url.addQueryParameter("sort", sort)
+        val r = TvClient.json(http, Request.Builder().url(url.build())
+            .header("Authorization", "Bearer ${link.token}").build())
+        val folder = parseFolderNode(r.optJSONObject("folder") ?: JSONObject())
+        val breadcrumbs = r.optJSONArray("breadcrumbs").objects().map { TvFolderBreadcrumb(it.optString("id"), it.optString("name")) }
+        val children = r.optJSONArray("children").objects().map(::parseFolderNode)
+        val tracks = r.optJSONArray("tracks").tracks()
+        val rules = r.optJSONObject("listening")
+        val inherited = r.optJSONObject("inherited_random_excluded_from")?.optString("name").orEmpty()
+        val resume = r.optJSONObject("resume")
+        return TvFolderDetail(
+            folder = folder,
+            breadcrumbs = breadcrumbs,
+            children = children,
+            tracks = tracks,
+            ordered = rules?.optBoolean("ordered") == true,
+            remember = rules?.optBoolean("remember") == true,
+            randomExcluded = r.optBoolean("random_excluded"),
+            inheritedFromName = inherited,
+            resumeIndex = resume?.optInt("index", -1) ?: -1,
+            resumeTitle = resume?.optString("title").orEmpty(),
+            resumePositionMs = resume?.optLong("position_ms", 0L) ?: 0L,
+            resumeRecursive = resume?.optBoolean("recursive") == true,
+            resumeTrackId = resume?.optLong("track_id") ?: 0L,
+        )
     }
     fun search(q: String, online: Boolean = false): SearchResults {
         if (!online) return SearchResults(get("search", "q" to q).optJSONArray("tracks").tracks())
@@ -268,7 +420,7 @@ internal class NasConnection(val link: TvLink) {
         val tracks = result.optJSONArray("songs").objects().map {
             NasTrack(0, it.getString("title"), it.optString("artist"), it.optString("album"), "", it.optLong("duration_ms"),
                 cover = it.optString("cover"), online = it.getString("key"), source = it.optString("source"), restricted = it.optBoolean("restricted") || it.optString("dead").isNotEmpty(), note = it.optString("note"), dead = it.optString("dead"),
-                origin = it.optString("origin"))
+                origin = it.optString("origin"), also = it.optString("also"))
         }
         val unavailable = result.optJSONArray("sources").objects()
             .filter { it.optString("state") in setOf("error", "timeout", "open") }
@@ -299,7 +451,7 @@ internal class NasConnection(val link: TvLink) {
                 e.optJSONObject("track")?.let { JSONArray().put(it) }.tracks().firstOrNull(),
                 e.optString("cover"), e.optString("key"), e.optString("source"), e.optBoolean("by_name"), e.optString("origin"))
         }
-        return ChartPage(entries, s.optInt("total", entries.size), s.optInt("library"), s.optInt("online"), r.optLong("synced_ms"))
+        return ChartPage(entries, s.optInt("total", entries.size), s.optInt("library"), s.optInt("online"), r.optLong("synced_ms"), ListAbout.from(r))
     }
     /** 把榜单现在的样子存成歌单，回名字和存了几首。 */
     fun saveChart(platform: String, key: String): Pair<String, Int> {
@@ -330,14 +482,63 @@ internal class NasConnection(val link: TvLink) {
         val body = JSONObject().put("ids", JSONArray(ids)).put("song", song.json())
         return slowPost("lists/playlist-writes", body).optJSONArray("targets").objects().map(::writeTarget)
     }
+    fun writeTrackBatch(id: String, tracks: List<Long>): WriteTarget {
+        require(tracks.size in 1..2000)
+        val songs = JSONArray().apply { tracks.forEach { put(SongRef(it).json()) } }
+        val body = JSONObject().put("ids", JSONArray(listOf(id))).put("songs", songs)
+        val reply = slowPost("lists/playlist-writes/batch", body, batchHttp)
+        return reply.getJSONArray("targets").objects().map(::writeTarget).single { it.id == id }
+    }
     /** 转存的概况：能不能转存、最近的任务各到哪一步。 */
     fun acquire() = TvAcquire.of(get("acquire"))
     /** 把一首在线歌加进转存队列，回这首的任务和新的概况。 */
     fun enqueueAcquire(track: NasTrack): Pair<TvAcquireTask?, TvAcquire> {
-        val song = JSONObject().put("title", track.title).put("artist", track.artist).put("album", track.album)
-        if (track.online.isNotBlank() && !track.byName) song.put("key", track.online)
-        val r = post("acquire/tasks", JSONObject().put("songs", JSONArray().put(song)))
-        return r.optJSONArray("tasks").objects().firstOrNull()?.let(TvAcquireTask::of) to TvAcquire.of(r.optJSONObject("overview") ?: JSONObject())
+        val result = enqueueAcquireBatch(listOf(track))
+        if (result.problem != null) throw result.problem
+        return result.tasks.firstOrNull() to result.overview
+    }
+
+    /** 数量和编码后字节数同时受限。后续分片出错时保留已确认结果，并刷新任务状态。 */
+    fun enqueueAcquireBatch(tracks: List<NasTrack>): AcquireBatchResult {
+        val songs = tracks.filter { it.id <= 0 && (it.online.isNotBlank() || it.title.isNotBlank()) }
+            .distinctBy { it.online.ifBlank { it.title + "\u0000" + it.artist } }
+        val added = mutableListOf<TvAcquireTask>()
+        var overview: TvAcquire? = null
+        var confirmed = 0
+        var pending = 0
+        try {
+            while (confirmed < songs.size) {
+                val arr = JSONArray()
+                var bytes = 12
+                for (track in songs.subList(confirmed, minOf(confirmed + 50, songs.size))) {
+                    val song = JSONObject().put("title", track.title).put("artist", track.artist).put("album", track.album)
+                    if (track.online.isNotBlank() && !track.byName) song.put("key", track.online)
+                    val size = song.toString().toByteArray().size + 1
+                    // 旧服务端的上限为 16 KiB。单首超过时单独提交，由新服务端校验。
+                    if (arr.length() > 0 && bytes + size > 16 * 1024) break
+                    arr.put(song)
+                    bytes += size
+                }
+                if (Thread.currentThread().isInterrupted) throw kotlinx.coroutines.CancellationException("已取消转存")
+                pending = arr.length()
+                val r = slowPost("acquire/tasks", JSONObject().put("songs", arr))
+                val tasks = r.getJSONArray("tasks").objects().map(TvAcquireTask::of)
+                if (tasks.size != pending) throw IOException("转存结果不完整")
+                added += tasks
+                confirmed += pending
+                pending = 0
+                overview = TvAcquire.of(r.getJSONObject("overview"))
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) {
+            if (e is TvHttpError && e.status == 401) throw e
+            if (Thread.currentThread().isInterrupted) throw kotlinx.coroutines.CancellationException("已取消转存")
+            if (songs.size == 1) throw e
+            val latest = try { acquire() } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                catch (_: Exception) { overview ?: throw e }
+            return AcquireBatchResult(added, latest, pending, songs.size - confirmed - pending, e)
+        }
+        return AcquireBatchResult(added, overview ?: acquire())
     }
     fun favorite(id: Long) = get("tracks/$id/favorite").getBoolean("favorite")
     fun setFavorite(id: Long, on: Boolean) = write("PUT", "tracks/$id/favorite", JSONObject().put("on", on)).getBoolean("favorite")
@@ -353,23 +554,28 @@ internal class NasConnection(val link: TvLink) {
     private fun post(path: String, data: JSONObject): JSONObject = write("POST", path, data)
     /** 写歌单这类服务器要多等一会儿的：读超时放到 35 秒。 */
     private val patient by lazy { http.newBuilder().readTimeout(35, TimeUnit.SECONDS).build() }
-    private fun slowPost(path: String, data: JSONObject): JSONObject = TvClient.json(patient, Request.Builder()
+    private val batchHttp by lazy { http.newBuilder().readTimeout(105, TimeUnit.SECONDS).build() }
+    private fun slowPost(path: String, data: JSONObject, transport: OkHttpClient = patient): JSONObject = TvClient.json(transport, Request.Builder()
         .url(link.server.address.newBuilder().addPathSegments("$API/$path").build()).header("Authorization", "Bearer ${link.token}")
         .post(data.toString().toRequestBody("application/json".toMediaType())).build())
     fun sync(data: JSONObject) = post("sync",data)
     fun resolve(refs: JSONArray) = post("resolve",JSONObject().put("items",refs)).optJSONArray("tracks").tracks()
     fun pending(id: String) = get("pending", "command" to id).optBoolean("pending")
     fun queue(item: Collection) = listeningQueue(item).tracks
-    fun listeningQueue(item: Collection): ListeningQueue {
-        val data = get("queue", "source" to item.source, "id" to item.id, "name" to item.name)
+    fun listeningQueue(item: Collection, only: String = ""): ListeningQueue {
+        val params = mutableListOf("source" to item.source, "id" to item.id, "name" to item.name)
+        if (only.isNotBlank()) params += "only" to only
+        val data = TvClient.get(http, link.server.address, "queue", link.token, params)
         val tracks = data.optJSONArray("tracks").tracks()
         val rules = data.optJSONObject("listening")
         val resume = data.optJSONObject("resume")
         val selected = resume?.let { saved -> tracks.indexOfFirst { track ->
             if (track.id > 0) track.id == saved.optLong("track_id") else track.online == saved.optString("online")
         } } ?: -1
+        val ordered = rules?.optBoolean("ordered") == true
         return ListeningQueue(tracks, data.optString("playlist_id").takeIf { rules?.optBoolean("remember") == true }.orEmpty(),
-            data.optString("name"), rules?.optBoolean("ordered") == true, selected, resume?.optLong("position_ms") ?: 0)
+            data.optString("name"), ordered, selected, resume?.optLong("position_ms") ?: 0,
+            shuffled = item.source == "library_random" && !ordered, about = ListAbout.from(data))
     }
     /** Songs to go on with after one put on alone, as the browser does. */
     fun drift() = get("queue", "source" to "random").optJSONArray("tracks").tracks()
@@ -424,6 +630,54 @@ internal class NasConnection(val link: TvLink) {
         val response = get("lyrics/$id")
         return TrackLyrics(readLyrics(response.optString("lyrics")), response.optLong("offset_ms"))
     }
+    /** 读取当前曲目的多条内置与在线歌词候选（支持自定义关键词重搜）。 */
+    fun lyricsCandidates(trackId: Long?, onlineKey: String?, query: String? = null): TvLyricCandidates {
+        val o = if (trackId != null) {
+            get("lyrics/$trackId/candidates", *listOfNotNull(query?.takeIf { it.isNotBlank() }?.let { "q" to it }).toTypedArray())
+        } else {
+            get("online-lyrics/candidates", *listOfNotNull("key" to onlineKey.orEmpty(), query?.takeIf { it.isNotBlank() }?.let { "q" to it }).toTypedArray())
+        }
+        val items = o.optJSONArray("candidates").objects().map {
+            TvLyricCandidate(
+                id = it.optString("id"),
+                origin = it.optString("origin"),
+                source = it.optString("source"),
+                originPlatform = it.optString("origin_platform"),
+                sourceLabel = it.optString("source_label"),
+                title = it.optString("title"),
+                artist = it.optString("artist"),
+                album = it.optString("album"),
+                durationMs = it.optLong("duration_ms"),
+                format = it.optString("format"),
+                formatLabel = it.optString("format_label"),
+                lineCount = it.optInt("line_count"),
+                preview = it.optString("preview"),
+                lyrics = it.optString("lyrics"),
+                selected = it.optBoolean("selected"),
+            )
+        }
+        return TvLyricCandidates(o.optString("selected", "auto").ifBlank { "auto" }, o.optString("query"), items)
+    }
+    /** 保存用户选中的歌词来源（或恢复自动匹配）并立即返回最新歌词。 */
+    fun saveLyricsChoice(trackId: Long?, onlineKey: String?, mode: String, cand: TvLyricCandidate? = null): TrackLyrics {
+        val o = if (trackId != null) {
+            val body = JSONObject().put("mode", mode)
+            if (cand != null) {
+                body.put("candidate_id", cand.id)
+                    .put("source", cand.source)
+                    .put("source_label", cand.sourceLabel)
+                    .put("lyrics", cand.lyrics)
+            }
+            write("PUT", "lyrics/$trackId/choice", body)
+        } else {
+            val body = JSONObject()
+                .put("key", onlineKey.orEmpty())
+                .put("source", cand?.source.orEmpty())
+                .put("lyrics", cand?.lyrics.orEmpty())
+            write("PUT", "online-lyrics/choice", body)
+        }
+        return TrackLyrics(readLyrics(o.optString("lyrics")), o.optLong("offset_ms"))
+    }
     /** 歌曲热评的一页，按点赞排；online 是在线歌的 key，曲库的歌只给歌名和歌手。 */
     fun comments(title: String, artist: String, online: String?, offset: Int = 0) = TvComments.of(get("comments",
         *listOfNotNull("title" to title, "artist" to artist, online?.let { "online" to it }, "tab" to "hot", "offset" to offset.toString()).toTypedArray()))
@@ -451,6 +705,19 @@ internal class NasConnection(val link: TvLink) {
         val back = android.os.SystemClock.elapsedRealtime()
         return followDevice(o).copy(at = (sent + back) / 2)
     }
+    fun peekArtwork(id: String, large: Boolean): Bitmap? {
+        if (!id.matches(Regex("[A-Za-z0-9_:.-]{1,700}"))) return null
+        val size = if (large) 600 else 160
+        return art.get("$id/$size")
+    }
+
+    fun peekSongArt(id: String, title: String, artist: String, album: String, large: Boolean, quick: Boolean): Bitmap? {
+        if (id.isNotBlank()) peekArtwork(id, large)?.let { return it }
+        if (title.isBlank() || artist.isBlank()) return null
+        val size = if (large) 600 else 160
+        return art.get("find/$title/$artist/$album/$size/$quick")
+    }
+
     fun artwork(id: String, large: Boolean): Bitmap? {
         // A platform's cover is named by its address, so its id runs long; a server's
         // (Navidrome、Jellyfin、Emby) carries its prefix, "nd:" and the like.
@@ -497,7 +764,7 @@ internal class NasConnection(val link: TvLink) {
             // 记太多就把过期的丢掉，还多就全清，别让它一直涨
             if (missed.size >= 500) {
                 val now = System.currentTimeMillis()
-                missed.entries.removeIf { e -> now - e.value >= 5 * 60_000 }
+                for ((id, at) in missed) if (now - at >= 5 * 60_000) missed.remove(id, at)
                 if (missed.size >= 500) missed.clear()
             }
             missed[key] = System.currentTimeMillis()
@@ -524,6 +791,21 @@ internal class NasConnection(val link: TvLink) {
         }
     }
 
+    /** 从服务端拉取管理员设置的界面形象预设；旧服务端无此接口时返回 null。 */
+    fun brand(): JSONObject? = try {
+        get("brand")
+    } catch (_: Exception) {
+        null
+    }
+
+    /** 拉取自定义界面形象 160×160 透明图标。 */
+    fun brandMark(version: Long): Bitmap? {
+        val url = link.server.address.newBuilder().addPathSegments("$API/brand/mark")
+            .apply { if (version > 0) addQueryParameter("v", version.toString()) }
+            .build()
+        return image(url, "brand/mark/$version", 160)
+    }
+
     /** 从服务端拉取最新的在家/在外地址，供电视自动保存第二个地址（无需重新配对）。 */
     fun network(): TvNetworkInfo {
         val r = get("network")
@@ -536,6 +818,34 @@ internal class NasConnection(val link: TvLink) {
         )
     }
 
+    /** 哪些歌有 MV。[tag] 是上次的 ETag，没变时返回 null；旧服务端没有这个接口，当作一首都没有。 */
+    fun mvTracks(tag: String): Pair<String, Set<Long>>? {
+        val request = Request.Builder().url(link.server.address.newBuilder().addPathSegments("$API/mv").build())
+            .header("Authorization", "Bearer ${link.token}")
+        if (tag.isNotEmpty()) request.header("If-None-Match", tag)
+        return http.newCall(request.build()).execute().use { response ->
+            if (response.code == 304) return null
+            if (response.code == 404) return "" to emptySet()
+            if (!response.isSuccessful) throw TvHttpError(response.code, "服务器暂不可用（${response.code}）")
+            val ids = JSONObject(response.peekBody(8L * 1024 * 1024).string()).optJSONArray("tracks")
+            response.header("ETag").orEmpty() to if (ids == null) emptySet() else HashSet<Long>(ids.length() * 2).apply { for (i in 0 until ids.length()) add(ids.getLong(i)) }
+        }
+    }
+    /** 一首歌的 MV，第一个是默认的。 */
+    fun mvs(track: Long): List<MvItem> = get("mv/$track").optJSONArray("items").objects().map {
+        MvItem(it.getLong("id"), it.optString("name"), it.optString("container"), it.optString("video"), it.optString("audio"),
+            it.optInt("width"), it.optInt("height"), it.optLong("duration_ms"))
+    }
+    private val videoHttp by lazy { http.newBuilder().readTimeout(20, TimeUnit.SECONDS).build() }
+    fun mv(request: Request): Call {
+        val (track, video) = mvOf(request.url) ?: throw IOException("不支持的视频地址")
+        val url = link.server.address.newBuilder().addPathSegments("$API/mv/$track/stream").addQueryParameter("v", video.toString()).build()
+        return videoHttp.newCall(request.newBuilder().url(url).header("Authorization", "Bearer ${link.token}").build())
+    }
+
+    /** 在线音源取流可能需等待上游解析，给音频专用客户端更宽裕的读超时且独立于普通接口。 */
+    private val audioHttp by lazy { http.newBuilder().readTimeout(35, TimeUnit.SECONDS).build() }
+
     fun audio(request: Request): Call {
         val url = link.server.address.newBuilder().addPathSegments("$API/audio")
         for (key in listOf("track","online","title","artist")) request.url.queryParameter(key)?.let { url.addQueryParameter(key,it) }
@@ -544,7 +854,7 @@ internal class NasConnection(val link: TvLink) {
         if (kbps > 0 && request.url.queryParameter("track") != null && request.url.queryParameter("online") == null) {
             url.addQueryParameter("kbps", kbps.toString())
         }
-        return http.newCall(request.newBuilder().url(url.build()).header("Authorization", "Bearer ${link.token}").build())
+        return audioHttp.newCall(request.newBuilder().url(url.build()).header("Authorization", "Bearer ${link.token}").build())
     }
 }
 
@@ -578,6 +888,23 @@ internal data class WriteTarget(val id: String, val name: String, val status: St
     val ok get() = status == "changed" || status == "unchanged" || status == "queued"
 }
 private fun writeTarget(o: JSONObject) = WriteTarget(o.optString("id"), o.optString("name"), o.optString("status"), o.optString("message"))
+internal data class AcquireBatchResult(
+    val tasks: List<TvAcquireTask>, val overview: TvAcquire,
+    val uncertain: Int = 0, val remaining: Int = 0, val problem: Exception? = null,
+) {
+    val message: String get() = buildList {
+        val existing = tasks.count { it.status == "existed" || it.status == "done" }
+        val failed = tasks.count { it.status == "failed" }
+        val queued = tasks.size - existing - failed
+        if (queued > 0) add("队列中 $queued 首")
+        if (existing > 0) add("曲库已有 $existing 首")
+        if (failed > 0) add("失败 $failed 首")
+        if (uncertain > 0) add("未确认 $uncertain 首")
+        if (remaining > 0) add("未提交 $remaining 首")
+        if (problem != null) add(problem.tvMessage("请核对队列后重试"))
+    }.joinToString("，").ifBlank { "没有需要转存的歌曲" }
+}
+
 /** 一首转存任务。 */
 internal data class TvAcquireTask(val id: String, val key: String, val title: String, val artist: String, val status: String, val message: String, val trackId: Long) {
     val active get() = status in setOf("queued", "downloading", "tagging", "scanning")
@@ -604,8 +931,12 @@ internal object NasPlayback {
     val revoked = MutableStateFlow(false)
     val remoteSelection = MutableStateFlow<String?>(null)
     val relocated = MutableStateFlow<NasConnection?>(null)
+    /** 开着 MV 时，遥控发来的暂停也要告诉它。 */
+    var pauseMv: (() -> Unit)? = null
     val calls = Call.Factory { request ->
         if (request.url.host != "trackferry.invalid" || request.url.encodedPath != "/$API/audio") throw IOException("不支持的音频地址")
         (connection ?: throw IOException("电视尚未连接曲库")).audio(request)
     }
+    /** MV 单独一个口子，只放行 [mvUrl] 那种地址；放歌的 [calls] 仍然只取 /audio。 */
+    val videos = Call.Factory { request -> (connection ?: throw IOException("电视尚未连接曲库")).mv(request) }
 }

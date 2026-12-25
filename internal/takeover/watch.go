@@ -165,6 +165,20 @@ func (r *runner) watch(fetchedAt time.Time, heard <-chan Heard, seeks <-chan see
 		}
 		r.step(StepEnded, err == nil, why+"，停止循环 "+describe(err))
 	}
+	// silence stops our song on the speaker, and once more if it comes back after Xiao AI's reply.
+	silence := func() {
+		for i := 0; i < 2; i++ {
+			if i > 0 && e.sleep(r.ctx, tm.Pause) != nil {
+				return
+			}
+			p, err := r.status()
+			if err == nil && (!p.Playing() && i > 0 || r.foreign(p)) {
+				return
+			}
+			e.sp.PlayerOp(r.ctx, r.req.DeviceID, "pause")
+			e.sp.PlayerOp(r.ctx, r.req.DeviceID, "stop")
+		}
+	}
 	// put has the speaker play n, the song from start on.
 	put := func(ctx context.Context, n Track, start time.Duration, seek bool) bool {
 		if ctx.Err() != nil {
@@ -438,6 +452,9 @@ func (r *runner) watch(fetchedAt time.Time, heard <-chan Heard, seeks <-chan see
 					talkedUntil = e.now().Add(15 * time.Second)
 				}
 			case h.Control == "stop":
+				if h.Stop {
+					silence()
+				}
 				over(StepStopped, "说了停止")
 				return
 			case h.Control == "pause", h.Stop:

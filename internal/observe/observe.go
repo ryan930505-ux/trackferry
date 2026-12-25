@@ -353,6 +353,7 @@ func (o *Observer) tick(ctx context.Context, between bool) {
 	for id := range o.watches {
 		if !active[id] {
 			delete(o.watches, id)
+			o.Live.Forget(id)
 		}
 	}
 }
@@ -487,7 +488,7 @@ func (o *Observer) handle(ctx context.Context, id string, w *watch, r xiaomi.Rec
 	if o.OnDialogue != nil && o.OnDialogue(ctx, id, r) {
 		return
 	}
-	in := intent.Parse(r.Query)
+	in := intent.Spoken(r.Query)
 	if !in.Music() || in.Follow && (o.Follows == nil || !o.Follows(id)) {
 		w.status.Ignored++
 		if o.OnOther != nil {

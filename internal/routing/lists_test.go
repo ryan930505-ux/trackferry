@@ -30,6 +30,7 @@ func song(g string) feiniu.Song {
 }
 
 func (n *nas) Linked() bool { return true }
+func (n *nas) Ready() bool  { return !n.off }
 func (n *nas) Songs(context.Context, int, int) ([]feiniu.Song, int, error) {
 	return []feiniu.Song{song("a"), song("b"), song("c")}, 3, nil
 }
@@ -83,6 +84,9 @@ func TestLists(t *testing.T) {
 	}
 	if rt := ask("播放我的收藏"); rt.Decision != Local || len(rt.Queue()) != 2 || rt.List != "我的收藏" || !strings.Contains(rt.Layers[0].Detail, "另有 1 首") {
 		t.Errorf("%+v", rt)
+	}
+	if rt := ask("随机播放本地音乐"); rt.Decision != Local || !rt.Shuffled || len(rt.Queue()) != 3 || rt.List != "随机播放" {
+		t.Errorf("随机播放本地音乐: %+v", rt)
 	}
 	for q, why := range map[string]string{"播放空的歌单": "没有歌", "播放不存在歌单": "有测试、空的、周末开车", "播放我的歌单": "没说是哪个"} {
 		if rt := ask(q); rt.Decision != Native || !strings.Contains(rt.Reason, why) {

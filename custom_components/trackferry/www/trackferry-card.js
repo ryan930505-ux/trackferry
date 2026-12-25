@@ -2,6 +2,7 @@
  * The integration serves this file and adds it to every dashboard. Colours and sizes follow
  * design/tokens.json of TrackFerry (night 夜渡深青 when Home Assistant is dark, mist 晨雾青 otherwise). */
 const FISH = new URL('./fish.webp', import.meta.url).href;
+const BRAND_STEP = { ferry: 520, vinyl: 280, glass_note: 360, cassette: 280, headphones: 360, soundwave: 180, kitten: 520 };
 const VERSION = '0.4.0';
 
 const THEMES = {
@@ -104,7 +105,11 @@ button:disabled{cursor:default;opacity:.36}
 .pill:not(:disabled):hover{background:rgb(var(--inkRgb) / .05)}
 .pill:disabled{opacity:1}
 .badge{position:relative;flex:none;width:38px;height:38px;border-radius:12px;display:grid;place-items:center}
-.badge img{width:30px;height:30px}
+.emblem{display:block;aspect-ratio:1;background:var(--emblem,url("${FISH}")) no-repeat 0 0/contain}
+.badge .emblem{width:30px;height:30px}
+.atlas .emblem{background-size:200% 200%}
+.card.atlas.playing .track .fish,.card.atlas.playing .cover .emblem{animation:brand-frames var(--cycle) steps(1,end) infinite}
+@keyframes brand-frames{0%,100%{background-position:0 0}25%{background-position:100% 0}50%{background-position:0 100%}75%{background-position:100% 100%}}
 .badge .eq{position:absolute;right:-3px;bottom:-3px;height:14px;padding:3px 3px 2px;border-radius:7px;background:var(--stone);box-shadow:0 0 0 2px var(--bg)}
 .badge .eq b{background:var(--onStone);width:2px}
 .who{display:flex;flex-direction:column;min-width:0}
@@ -139,7 +144,7 @@ button:disabled{cursor:default;opacity:.36}
 .card:not(.playing) .cover.has{transform:scale(.94)}
 .cover img.art{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .5s}
 .cover img.art.on{opacity:1}
-.cover img.mark{width:64%;opacity:.9}
+.cover .mark{width:64%;opacity:.9}
 .cover.has img.mark{display:none}
 .meta{min-width:0}
 .title{margin:0;font-size:21px;line-height:27px;font-weight:620;letter-spacing:-.01em;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
@@ -350,7 +355,10 @@ class TrackFerryCard extends HTMLElement {
     this.broken = new Map();  // folder id → why it did not open; tried again only by a press
     this.lyricsKey = '';
     this.line = -1;
-    this.onVisibility = () => this.tick();
+    this.onVisibility = () => {
+      this.tick();
+      if (!document.hidden && this.entityId()) this.loadBrand(this.entityId());
+    };
   }
 
   setConfig(config) {
@@ -378,6 +386,7 @@ class TrackFerryCard extends HTMLElement {
     clearTimeout(this.timer);
     clearTimeout(this.toastTimer);
     this.onScreen = false;
+    this.brandFor = this.brandRequest = null;
   }
 
   set hass(value) {
@@ -459,14 +468,36 @@ class TrackFerryCard extends HTMLElement {
     if (this.config.height) card.style.setProperty('--height', /^\d+$/.test(String(this.config.height)) ? `${this.config.height}px` : this.config.height);
   }
 
+  async loadBrand(id) {
+    const request = this.brandRequest = {};
+    const card = this.$('.card');
+    if (id !== this.brandFor) {
+      card.classList.remove('atlas');
+      card.style.removeProperty('--emblem');
+      this.brandFor = id;
+    }
+    let brand;
+    try { brand = await this._hass.callWS({ type: 'trackferry/brand', entity_id: id }); }
+    catch { return; } // 旧集成继续显示默认锦鲤
+    if (request !== this.brandRequest || id !== this.entityId()) return;
+    const step = Object.hasOwn(BRAND_STEP, brand?.preset) ? BRAND_STEP[brand.preset] : 0;
+    let url = FISH;
+    if (step) url = new URL('./' + brand.preset + '-atlas.webp', import.meta.url).href;
+    else if (brand?.preset === 'custom' && /^[A-Za-z0-9+/]+=*$/.test(brand.png ?? '')) url = 'data:image/png;base64,' + brand.png;
+    card.classList.toggle('atlas', !!step);
+    card.style.setProperty('--cycle', step * 4 + 'ms');
+    card.style.setProperty('--emblem', 'url("' + url + '")');
+  }
+
   build() {
+    this.brandFor = this.brandRequest = null;
     const tabs = [['now', '此刻', 'now'], ['library', '曲库', 'library'], ['search', '搜索', 'search'], ['say', '传声', 'say']];
     this.shadowRoot.innerHTML = `<style>${STYLE}</style><div class="fallback" hidden></div>
 <section class="card" data-tab="${this.tab}" aria-label="TrackFerry">
   <div class="water" aria-hidden="true"><i></i><i></i><i></i></div>
   <header class="top">
     <button class="pill" type="button" aria-haspopup="menu" aria-expanded="false">
-      <span class="badge glass"><img src="${FISH}" alt="" width="30" height="30"></span>
+      <span class="badge glass"><span class="emblem" aria-hidden="true"></span></span>
       <span class="who"><strong><span class="name"></span>${icon('chevron')}</strong><small></small></span>
     </button>
     <div class="tabs glass" role="tablist" aria-label="TrackFerry">
@@ -477,14 +508,14 @@ class TrackFerryCard extends HTMLElement {
   <div class="stage">
     <div class="deck">
       <div class="hero">
-        <div class="cover"><img class="mark" src="${FISH}" alt=""><img class="art" alt=""></div>
+        <div class="cover"><span class="emblem mark" aria-hidden="true"></span><img class="art" alt=""></div>
         <div class="meta"><h3 class="title"></h3><p class="artist"></p><div class="chips"></div></div>
       </div>
       <div class="lyrics" aria-label="歌词"><ol></ol></div>
       <div class="empty" hidden><p></p><button class="cta" type="button" data-go="library">${icon('library')}去曲库挑一首</button></div>
       <p class="request" hidden></p>
       <div class="spacer"></div>
-      <div class="seek"><span>0:00</span><div class="track" role="slider" aria-label="播放进度" tabindex="0"><div class="line"><i></i></div><img class="fish" src="${FISH}" alt=""></div><span>0:00</span></div>
+      <div class="seek"><span>0:00</span><div class="track" role="slider" aria-label="播放进度" tabindex="0"><div class="line"><i></i></div><span class="emblem fish" aria-hidden="true"></span></div><span>0:00</span></div>
       <div class="controls" role="group" aria-label="播放控制">
         <button class="side-btn mode" type="button" data-act="mode"></button>
         <button class="skip" type="button" data-act="previous" aria-label="上一首" title="上一首">${icon('prev')}</button>
@@ -580,6 +611,7 @@ class TrackFerryCard extends HTMLElement {
       return;
     }
     this.hidden = false;
+    if (id !== this.brandFor) this.loadBrand(id);
     if (id !== this.showing) {
       this.showing = id;
       this.sliding = false;
@@ -734,18 +766,23 @@ class TrackFerryCard extends HTMLElement {
 
   // Lyrics and time
 
-  async loadLyrics(id, key) {
-    if (key === this.lyricsKey) return;
-    this.lyricsKey = key;
-    this.lyrics = null;
-    this.renderLyrics();
+  async loadLyrics(id, key, refresh = false) {
+    if (key !== this.lyricsKey) {
+      this.lyricsKey = key;
+      this.lyrics = null;
+      this.renderLyrics();
+    } else if (!refresh) return;
     if (!key) return;
+    this.lyricsRefreshAt = Date.now() + 30000;
     try {
       const data = await this._hass.callWS({ type: 'trackferry/lyrics', entity_id: id });
       if (key !== this.lyricsKey) return;
-      this.lyrics = data?.lines?.some((line) => line.text.trim()) ? data : null;
-    } catch { /* a song without lyrics looks the same */ }
-    if (key === this.lyricsKey) { this.renderLyrics(); this.tick(); }
+      const lyrics = data?.lines?.some((line) => line.text.trim()) ? data : null;
+      if (refresh && JSON.stringify(lyrics) === JSON.stringify(this.lyrics)) return;
+      this.lyrics = lyrics;
+      this.renderLyrics();
+      this.tick();
+    } catch { /* Keep the current lyrics if a refresh fails. */ }
   }
 
   renderLyrics() {
@@ -799,8 +836,9 @@ class TrackFerryCard extends HTMLElement {
       track.classList.toggle('locked', !this.can('seek'));
     }
     const lines = this.lyrics?.synced ? this.lyrics.lines : [];
+    const lyricTime = position * 1000 + (this.lyrics?.offset_ms ?? 0);
     let line = -1;
-    if (position != null) while (line + 1 < lines.length && lines[line + 1].t <= position * 1000 + 120) line += 1;
+    if (position != null) while (line + 1 < lines.length && lines[line + 1].t <= lyricTime + 120) line += 1;
     if (lines.length && line !== this.line) {
       const items = [...this.$('.lyrics ol').children];
       this.line = line;
@@ -823,7 +861,9 @@ class TrackFerryCard extends HTMLElement {
     }
     const rate = Number(a.playback_rate ?? 1) || 0;
     if (state.state !== 'playing' || !rate || position == null || document.hidden || this.onScreen === false) return;
-    const next = lines[line + 1] ? (lines[line + 1].t / 1000 - position) / rate * 1000 : 1000;
+    // Changing the offset or picking another version does not change play_id.
+    if (this.lyrics && this.lyricsKey && Date.now() >= this.lyricsRefreshAt) this.loadLyrics(this.entityId(), this.lyricsKey, true);
+    const next = lines[line + 1] ? (lines[line + 1].t - lyricTime) / rate : 1000;
     this.timer = setTimeout(() => this.tick(), Math.max(60, Math.min(1000, next)));
   }
 

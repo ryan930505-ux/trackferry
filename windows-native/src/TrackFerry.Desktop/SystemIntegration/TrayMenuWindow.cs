@@ -110,7 +110,8 @@ public sealed class TrayMenuWindow : Window
         Win32Interop.SetForegroundWindow(_hwnd);
         _shown = true;
         _services.PlaybackStore.PropertyChanged += OnPlaybackChanged;
-        _playIcon?.SetActive(_services.PlaybackStore.IsPlaying);
+        _services.Mv.Changed += OnMvChanged;
+        _playIcon?.SetActive(_services.ShowsPlaying);
     }
 
     public void Hide()
@@ -123,8 +124,11 @@ public sealed class TrayMenuWindow : Window
     {
         _shown = false;
         _services.PlaybackStore.PropertyChanged -= OnPlaybackChanged;
+        _services.Mv.Changed -= OnMvChanged;
         _playIcon = null;
     }
+
+    private void OnMvChanged() => _playIcon?.SetActive(_services.ShowsPlaying);
 
     private void OnPlaybackChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
     {
@@ -132,7 +136,7 @@ public sealed class TrayMenuWindow : Window
         DispatcherQueue.TryEnqueue(() =>
         {
             if (!_shown || _playIcon == null) return;
-            _playIcon.SetActive(_services.PlaybackStore.IsPlaying);
+            _playIcon.SetActive(_services.ShowsPlaying);
             if (args.PropertyName != nameof(PlaybackStore.IsPlaying) && Content is Grid { Children: [StackPanel stack] })
                 stack.Children[0] = BuildHeader(_services.ThemeManager.CurrentPalette);
         });
@@ -191,10 +195,10 @@ public sealed class TrayMenuWindow : Window
             Height = TransportHeight,
             Padding = new Thickness(0, 2, 0, 6)
         };
-        _playIcon = new Controls.PlayOrb { Active = store.IsPlaying };
-        row.Children.Add(RoundButton(new Controls.MorphIcon { Kind = Controls.IconKind.Previous, Size = 14, Foreground = new SolidColorBrush(p.Ink) }, "上一首", _services.BindingFor("global-prev").Label, () => _ = store.PreviousAsync()));
-        row.Children.Add(RoundButton(_playIcon, store.IsPlaying ? "暂停" : "播放", _services.BindingFor("global-play").Label, () => _ = store.TogglePlayPauseAsync()));
-        row.Children.Add(RoundButton(new Controls.MorphIcon { Kind = Controls.IconKind.Next, Size = 14, Foreground = new SolidColorBrush(p.Ink) }, "下一首", _services.BindingFor("global-next").Label, () => _ = store.NextAsync()));
+        _playIcon = new Controls.PlayOrb { Active = _services.ShowsPlaying };
+        row.Children.Add(RoundButton(new Controls.MorphIcon { Kind = Controls.IconKind.Previous, Size = 14, Foreground = new SolidColorBrush(p.Ink) }, "上一首", _services.BindingFor("global-prev").Label, () => _ = _services.PreviousTrackAsync()));
+        row.Children.Add(RoundButton(_playIcon, _services.ShowsPlaying ? "暂停" : "播放", _services.BindingFor("global-play").Label, () => _ = _services.TogglePlayAsync()));
+        row.Children.Add(RoundButton(new Controls.MorphIcon { Kind = Controls.IconKind.Next, Size = 14, Foreground = new SolidColorBrush(p.Ink) }, "下一首", _services.BindingFor("global-next").Label, () => _ = _services.NextTrackAsync()));
         return row;
     }
 

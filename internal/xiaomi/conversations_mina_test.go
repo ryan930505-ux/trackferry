@@ -27,6 +27,7 @@ func TestConversationsM01UsesMinaNLPResult(t *testing.T) {
 		"response": map[string]any{"answer": []any{map[string]any{
 			"domain": "player", "action": "play",
 			"content":   map[string]any{"to_speak": "马上播"},
+			"question":  "请问播放七里香",
 			"intention": map[string]any{"query": "播放七里香"},
 		}}},
 	}

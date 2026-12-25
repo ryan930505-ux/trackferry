@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { relayURL } from './publicurl-rules.ts';
 
 interface Prompt extends Event { prompt: () => Promise<unknown> }
 let prompt: Prompt | null = null;
@@ -8,7 +9,9 @@ const tell = (p: Prompt | null) => { prompt = p; heard.forEach((f) => f()); };
 // Browsers allow both on HTTPS and on localhost only.
 addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); tell(e as Prompt); });
 addEventListener('appinstalled', () => tell(null));
-if (import.meta.env.PROD && 'serviceWorker' in navigator && isSecureContext) addEventListener('load', () => { navigator.serviceWorker.register('/sw.js').catch(() => {}); });
+if (import.meta.env.PROD && 'serviceWorker' in navigator && isSecureContext && !relayURL(location.origin)) {
+  addEventListener('load', () => { navigator.serviceWorker.register('/sw.js').catch(() => {}); });
+}
 
 // Installed, it moves like an app: no zooming. In a browser tab zooming stays.
 const standalone = matchMedia('(display-mode: standalone)');

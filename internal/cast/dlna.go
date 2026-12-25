@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -233,14 +234,25 @@ func (r *dlnaRenderer) call(ctx context.Context, volume bool, action string, arg
 		body.WriteString("<" + a[0] + ">" + html.EscapeString(a[1]) + "</" + a[0] + ">")
 	}
 	body.WriteString(`</u:` + action + `></s:Body></s:Envelope>`)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, at, strings.NewReader(body.String()))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", `text/xml; charset="utf-8"`)
-	req.Header.Set("SOAPAction", `"`+service+"#"+action+`"`)
-	res, err := r.client.Do(req)
-	if err != nil {
+	// 一个动作一条连接：不少音箱（如 JBL Authentics 这类 LinkPlay 栈）答完就关连接，却不带
+	// Connection: close，复用它下一个动作就读到 EOF。连接在应答前就断了的，换新连接再试一次；
+	// 这些动作（停止、设地址、播放、调音量）重复一次结果不变。
+	var res *http.Response
+	for attempt := 0; ; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, at, strings.NewReader(body.String()))
+		if err != nil {
+			return nil, err
+		}
+		req.Close = true
+		req.Header.Set("Content-Type", `text/xml; charset="utf-8"`)
+		req.Header.Set("SOAPAction", `"`+service+"#"+action+`"`)
+		res, err = r.client.Do(req)
+		if err == nil {
+			break
+		}
+		if attempt == 0 && ctx.Err() == nil && connectionDropped(err) {
+			continue
+		}
 		r.forget()
 		return nil, err
 	}
@@ -256,6 +268,12 @@ func (r *dlnaRenderer) call(ctx context.Context, volume bool, action string, arg
 		return nil, fmt.Errorf("%s: HTTP %d", action, res.StatusCode)
 	}
 	return fields, err
+}
+
+// connectionDropped: the device closed the connection before answering.
+func connectionDropped(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
 }
 
 // readSOAP collects the leaf elements of an answer by their local names.

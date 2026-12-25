@@ -10,17 +10,46 @@ import (
 
 func (s *Server) serveSpeech(w http.ResponseWriter, r *http.Request, it *item) {
 	h := it.h
+	rng := r.Header.Get("Range")
+	now := time.Now()
 	h.mu.Lock()
-	if r.Method == http.MethodGet && it.data != nil && h.speechDelivered && fromStart(r.Header.Get("Range")) && time.Since(h.first.At) >= h.restartGap() {
-		it.data = nil
-		select {
-		case <-h.restarted:
-		default:
-			close(h.restarted)
+	if r.Method == http.MethodGet && it.data != nil {
+		// L05B 等固件播 MP3 前会做三步探测：先拉 bytes=0-，约 2.5s 后拉末尾 128B 读 ID3v1，
+		// 再过约 2.5s 拉 bytes=0- 才真正出声。识别到尾部探测后放行随后的从头开播，避免提前静音。
+		if start, ok := rangeStart(rng); ok && start > 0 && it.speechSize > 512 && start >= it.speechSize-512 {
+			h.speechTailProbeAt = now
+			h.speechProbePending = true
+		} else if h.speechProbePending && fromStart(rng) && now.Sub(h.speechTailProbeAt) <= 8*time.Second {
+			h.speechProbePending = false
+			h.speechPlayAt = now
+		} else if h.probes && h.speechPlayAt.IsZero() && h.count > 0 && fromStart(rng) && now.Sub(h.first.At) < probeWait {
+			h.speechPlayAt = now // #87：没有尾部探测的短语音，第二次从头拉才是真正出声
+		} else if h.speechDelivered && fromStart(rng) && now.Sub(h.speechOriginLocked()) >= h.restartGap() {
+			it.data = nil
+			select {
+			case <-h.restarted:
+			default:
+				close(h.restarted)
+			}
 		}
 	}
 	original := *it
+	var stray func()
+	late := original.data == nil && r.Method == http.MethodGet && time.Since(h.strayAt) >= strayGap
+	if late {
+		h.strayAt, stray = time.Now(), h.stray
+	}
+	since := now.Sub(h.first.At)
 	h.mu.Unlock()
+	if late {
+		// Not logged like a first fetch would hide a speaker still on it after it is over.
+		if s.Log != nil {
+			s.Log.Info("音频　播完了音箱还来取", "音频", h.Label, "范围", r.Header.Get("Range"), "距首次ms", since.Milliseconds(), "来自", remoteIP(r))
+		}
+		if stray != nil {
+			go stray()
+		}
+	}
 
 	if original.data != nil && r.Method == http.MethodGet {
 		s.serve(w, r, &original)

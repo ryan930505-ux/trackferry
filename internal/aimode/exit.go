@@ -40,10 +40,17 @@ func (s *Service) End(id string, session int64) bool {
 }
 
 func (s *Service) endSpeakingLocked(id string, t *turn, reason, text string, interrupt bool) {
-	s.logLocked(id, "退出 AI 模式", reason)
+	if t.once {
+		s.logLocked(id, "结束", reason) // it was never announced, so nothing is said at its end
+	} else {
+		s.logLocked(id, "退出 AI 模式", reason)
+	}
 	delete(s.sessions, id)
 	t.cancel()
 	s.cancelExitLocked(id)
+	if t.once && !interrupt {
+		return
+	}
 	ctx, cancel := context.WithTimeout(t.lifetime, 12*time.Second)
 	notice := &exitNotice{cancel: cancel}
 	s.exits[id] = notice
@@ -57,13 +64,14 @@ func (s *Service) endSpeakingLocked(id string, t *turn, reason, text string, int
 				delete(s.exits, id)
 			}
 		}()
-		step := func(stage, note string) {
+		record := func(stage, note string, err error) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			if s.exits[id] == notice {
-				s.recordEventLocked(entry, id, stage, note)
+				s.recordEventLocked(entry, id, stage, note, err)
 			}
 		}
+		step := func(stage, note string) { record(stage, note, nil) }
 		d, err := s.device(ctx, id)
 		if ctx.Err() != nil {
 			return
@@ -80,13 +88,16 @@ func (s *Service) endSpeakingLocked(id string, t *turn, reason, text string, int
 			}
 		}})
 		replace := interrupt && s.interruptReply(ctx, id, step)
-		if _, err = s.say(ctx, d, Voice{Provider: Provider{Kind: "xiaoai"}}, text, false, replace, func(stage, note string) {
+		if t.once {
+			return
+		}
+		if _, err = s.say(ctx, d, Voice{Provider: Provider{Kind: "xiaoai"}}, text, nil, replace, func(stage, note string) {
 			if stage == "投放" {
 				stage = "音箱已收到退出播报"
 			}
 			step(stage, note)
 		}); err != nil {
-			step("退出播报未送达", err.Error())
+			record("退出播报未送达", err.Error(), err)
 		}
 	}()
 }

@@ -1,9 +1,52 @@
 package com.trackferry.tv
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LyricsTest {
+    @Test
+    fun normalizedLyricsMatchSharedTimeline() {
+        val fixtures = java.io.File(requireNotNull(System.getProperty("trackferry.lyrics.fixtures")))
+        fixtures.resolveSibling("lyrics_normalized.tsv").forEachLine { line ->
+            val fields = line.split('\t')
+            val (raw, normalized, expected) = fields
+            val lines = readLyrics(normalized.replace("\\n", "\n"))
+            val actual = lines.joinToString("|") { it.atMs.toString() + ":" + it.text.substringBefore('\n') }
+            assertEquals(raw, expected, actual)
+            fields.getOrNull(3)?.let { expectedWords ->
+                val actualWords = lines.flatMap { it.words }.joinToString("|") { "${it.atMs}:${it.text}" }
+                assertEquals(raw, expectedWords, actualWords)
+            }
+        }
+    }
+
+    @Test
+    fun wordProgressMatchesSharedCases() {
+        val fixtures = java.io.File(requireNotNull(System.getProperty("trackferry.lyrics.fixtures")))
+        fixtures.resolveSibling("lyrics_progress.tsv").forEachLine { row ->
+            val (name, raw, indexStr, probes) = row.split('\t')
+            val lines = parseLyrics(raw.replace("\\n", "\n"))
+            val idx = indexStr.toInt()
+            var prev = -1f
+            for (entry in probes.split('|')) {
+                val (atStr, wantStr) = entry.split('=')
+                val at = atStr.toLong()
+                val want = wantStr.toFloat()
+                val got = progressOf(lines, idx, at)
+                assertTrue("$name@$at invalid $got", !got.isNaN() && got in 0f..1f)
+                assertTrue("$name@$at went backwards $prev -> $got", got + 1e-6f >= prev)
+                prev = got
+                assertEquals("$name@$at", want, got, 0.001f)
+                if (lines[idx].words.isEmpty()) {
+                    val legacy = ((at - lines[idx].atMs).toFloat() / spanOf(lines, idx)).coerceIn(0f, 1f)
+                    assertEquals("$name@$at legacy", legacy, got, 0f)
+                }
+            }
+        }
+        assertEquals(0f, progressOf(emptyList(), 0, 1000L), 0f)
+    }
+
     @Test
     fun commonTimeline() {
         java.io.File(requireNotNull(System.getProperty("trackferry.lyrics.fixtures"))).readLines().forEach { line ->
@@ -45,7 +88,11 @@ class LyricsTest {
     @Test
     fun wordTimingsAndShortSecondsReadLikeTheWeb() {
         val lines = parseLyrics("[00:5.00]<00:05.00>逐<00:05.40>字\n[00:07.00]")
-        assertEquals(listOf(LyricLine(5000, "逐字", 7000)), lines)
+        assertEquals(1, lines.size)
+        assertEquals(5000L, lines[0].atMs)
+        assertEquals("逐字", lines[0].text)
+        assertEquals(7000L, lines[0].endMs)
+        assertEquals(listOf(5000L to "逐", 5400L to "字"), lines[0].words.map { it.atMs to it.text })
     }
 
     @Test
@@ -54,5 +101,12 @@ class LyricsTest {
         assertEquals(listOf("故事的小黄花", "从出生那年就飘着"), lines.map { it.text })
         assertEquals(-1, lineIndex(lines, 60_000))
         assertEquals(2, readLyrics("[00:01.00]一\n[00:02.00]二").size)
+    }
+
+    @Test
+    fun positiveOffsetBeforeZeroStillLightsTheSong() {
+        val lines = parseLyrics("[offset:+500]\n[00:00.200]首句\n[00:04.200]次句\n[00:08.000]三句")
+        assertEquals(-300L, lines.first().atMs)
+        assertEquals(listOf(0, 0, 1, 2), listOf(0L, 1_000L, 5_000L, 9_000L).map { lineIndex(lines, it) })
     }
 }

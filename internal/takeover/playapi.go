@@ -19,6 +19,11 @@ func ResolvePlayAPI(hardware, learned string) (primary, alt string) {
 	return primary, xiaomi.AlternatePlayAPI(primary)
 }
 
+// RecordPlayAPIOutcome 按「优中选优」规则更新单台音箱的推流接口记忆，供 AI 播报等共用。
+func RecordPlayAPIOutcome(ctx context.Context, st *store.Store, deviceID, hardware, usedAPI string, switched, hardRefusal bool) {
+	recordPlayAPIOutcome(ctx, st, deviceID, hardware, usedAPI, switched, hardRefusal)
+}
+
 // recordPlayAPIOutcome 按「优中选优」规则更新单台音箱的推流接口记忆：
 // - 首推直接成功：清零连续切换计数，不覆盖已有学习结果；
 // - 切换接口后才取流成功：

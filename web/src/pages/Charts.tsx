@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
-import { api, ApiError, type ChartPlatform, type ChartView, type Collection, type Device, type ListEntry, type ListInfo, type ListSummary, type Track } from '../api';
-import { EntryMenu } from '../components/EntryMenu';
+import { api, ApiError, type ChartPlatform, type ChartView, type Collection, type Device, type ListEntry, type ListInfo, type ListSummary, type ListAbout as ListAboutText, type Track } from '../api';
+import { EntryMenu, entryHere } from '../components/EntryMenu';
 import { Cover } from '../components/Cover';
 import { More, useGrow } from '../components/More';
 import { Notice } from '../components/Notice';
+import { ListAbout } from '../components/ListAbout';
 import { Play, usePlayOn } from '../components/Play';
 import { length, singer, singers } from '../copy';
 import { Singers } from '../components/Singers';
@@ -13,10 +14,11 @@ import { songPicture, useBackdrop } from '../stage/Stage';
 import { lookFor } from './Search';
 import { sourceDisplayName, sourceTooltip } from '../route';
 import { useFit } from '../fit';
+import { AcquireAll } from '../components/Acquire';
 import { localPlayer } from '../experience';
 
 type Nav = (p: Place, from?: Element | null) => void;
-type Detail = { list: ListInfo; entries: ListEntry[]; tracks: Track[]; summary: ListSummary };
+type Detail = { list: ListInfo; entries: ListEntry[]; tracks: Track[]; summary: ListSummary; about?: ListAboutText };
 type Show = 'all' | 'library';
 
 const LAST = 'trackferry.charts';
@@ -40,7 +42,7 @@ const search = (e: ListEntry, navigate: Nav) => { lookFor(`${e.title} ${e.artist
 
 /** The big button of the song in focus: the chart from it, or a search for one no platform has. */
 function Act({ e, from, devices, navigate }: { e: ListEntry; from: Collection; devices: Device[]; navigate: Nav }) {
-  if (e.state !== 'missing') return <Play what={{ collection: from, ref: e.ref }} title={e.title} devices={devices} />;
+  if (e.state !== 'missing') return <Play what={{ collection: from, ref: e.ref, song: entryHere(e) }} title={e.title} devices={devices} />;
   return (
     <button type="button" className="play-btn bd-find" aria-label={`去搜${e.title}`} title="去搜一下" onClick={() => search(e, navigate)}>
       <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true"><circle cx="8.5" cy="8.5" r="6" fill="none" stroke="currentColor" strokeWidth="2" /><path d="M13 13l5 5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg>
@@ -70,10 +72,10 @@ function Row({ e, rank, from, devices, navigate, onLook, onPlay, busy, failed }:
       <Cover cover={coverOf(e)} title={e.title} artist={e.artist} />
       <button type="button" className="bd-name" onClick={() => { onLook(); if (e.state === 'missing') search(e, navigate); else onPlay(); }} aria-label={`从《${e.title}》开始放`}><Title e={e} /><span className="bd-who">{singers(e.artist).join(' / ') || '没有歌手信息'}</span></button>
       <span className={`bd-state bd-st-${state}`} title={e.why || (src ? sourceTooltip(src.source, src.origin, src.key) : undefined)}>
-        {state === 'library' ? '曲库' : state === 'failed' ? '放不了' : state === 'missing' ? '没找到' : src ? <span className="entry-src"><SourceIcon name={src.source} origin={src.origin} keyHint={src.key} /><span>{sourceDisplayName(src.source, src.origin, src.key)}</span></span> : ''}
+        {state === 'library' ? '曲库' : state === 'failed' ? '放不了' : state === 'missing' ? '没找到' : src ? <span className="entry-src"><SourceIcon name={src.source} origin={src.origin} keyHint={src.key} /><span>{sourceDisplayName(src.source, src.origin, src.key)}</span></span> : e.by_name ? '按歌名找' : ''}
       </span>
       <span className="num bd-len">{length(e.track?.duration_ms ?? e.duration_ms)}</span>
-      <EntryMenu e={e} from={e.state === 'missing' ? null : { collection: from, ref: e.ref }} devices={devices} navigate={navigate} />
+      <EntryMenu e={e} from={e.state === 'missing' ? null : { collection: from, ref: e.ref, song: entryHere(e) }} devices={devices} navigate={navigate} />
     </li>
   );
 }
@@ -147,7 +149,7 @@ export function Charts({ at, devices, navigate }: { at?: string; devices: Device
   const playFrom = async (e: ListEntry) => {
     if (player.busy) return;
     setPressed(e.ref);
-    const ok = await player.go({ collection: from, ref: e.ref });
+    const ok = await player.go({ collection: from, ref: e.ref, song: entryHere(e) });
     setPressed('');
     if (!ok) setFailed((x) => new Set(x).add(e.ref));
   };
@@ -213,9 +215,11 @@ export function Charts({ at, devices, navigate }: { at?: string; devices: Device
             </dl>
             <div className="bd-acts">
               {plays > 0 && <Play what={{ collection: from }} title={show === 'library' ? `${title}里曲库有的歌` : title} devices={devices} label={show === 'library' ? `播放这 ${s.library} 首` : plays < s.total ? `播放 ${plays} 首` : `播放全榜 ${plays} 首`} ordered="按名次" />}
+              {!localPlayer() && show !== 'library' && s.online > 0 && <AcquireAll key={id} entries={d.entries} />}
               <button type="button" className="btn btn-small btn-line" disabled={busy} onClick={save}>{busy ? '正在存…' : '存成歌单'}</button>
             </div>
             <p className="bd-when num">{p?.name} · {ago(d.list.synced_ms)}更新{!localPlayer() && s.library < s.total && <> · <a href={`/api/lists/${encodeURIComponent(id)}/missing.csv`} download>导出曲库没有的</a></>}</p>
+            <ListAbout about={d.about} />
             {p && !p.plays && <p className="bd-when">QQ 音乐的歌这里放不了：曲库没有的，按歌名到开着的平台上找。</p>}
             {dead > 0 && <p className="bd-when">{dead} 首刚试过放不了（多是会员歌，别家也没有），放的时候自动跳过，半天后再试；点一下去搜别的版本。</p>}
             {none - dead > 0 && <p className="bd-when">{none - dead} 首在开着的音源上都没找到，放的时候跳过；点一下去搜。</p>}

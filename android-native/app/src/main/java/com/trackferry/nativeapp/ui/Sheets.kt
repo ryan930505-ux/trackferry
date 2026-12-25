@@ -18,6 +18,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,12 +32,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,6 +47,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -60,6 +63,7 @@ import com.trackferry.nativeapp.core.ListRules
 import com.trackferry.nativeapp.core.SourceCatalog
 import com.trackferry.nativeapp.design.TfSwitch
 import com.trackferry.nativeapp.network.AdminApiHelper
+import com.trackferry.nativeapp.network.ListAbout
 import com.trackferry.nativeapp.network.LiveSnapshot
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -125,7 +129,8 @@ sealed interface SheetRoute {
     data object Queue : SheetRoute
     data object Eq : SheetRoute
     data class Quality(val track: Track? = null) : SheetRoute
-    data object Comments : SheetRoute
+    /** [at]：从哪条热评气泡点进来的，抽屉停在那一条；空则从第一条开始。 */
+    data class Comments(val at: String? = null) : SheetRoute
     data object Output : SheetRoute
     data object SwitchOutput : SheetRoute
     data object Theme : SheetRoute
@@ -146,13 +151,13 @@ enum class ThemeModeOption(val label: String) {
     Dark("深色"),
 }
 
-private data class ThemePresetCardMeta(
+internal data class ThemePresetCardMeta(
     val preset: ThemePreset,
     val note: String,
     val swatches: List<Color>,
 )
 
-private val LIGHT_THEME_CARDS = listOf(
+internal val LIGHT_THEME_CARDS = listOf(
     ThemePresetCardMeta(
         preset = ThemePreset.Mist,
         note = "清冷微青与琉璃海青",
@@ -165,7 +170,7 @@ private val LIGHT_THEME_CARDS = listOf(
     ),
 )
 
-private val DARK_THEME_CARDS = listOf(
+internal val DARK_THEME_CARDS = listOf(
     ThemePresetCardMeta(
         preset = ThemePreset.Night,
         note = "深青夜水与琥珀灯火",
@@ -366,6 +371,10 @@ internal fun QueueSheetContent(
                 color = palette.ink3,
                 fontSize = DesignTokens.TypeSize.caption,
             )
+        }
+        if (playback.outputTargetId == "local" && playback.queue.isNotEmpty()) {
+            Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
+            ListAboutBlock(remember(outputName, playlistName, playback.playMode) { hereAbout(outputName, playlistName, playback.playMode.wire) })
         }
 
         // 工具栏（1:1 复刻 app.css:1115-1119 .q-tools：7dp 微圆角浅底无边框按钮，不用垃圾药丸胶囊）
@@ -710,6 +719,7 @@ internal fun TrackMenuSheetContent(
     onPlayNext: (Track) -> Unit,
     onAddToTail: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
+    onWatchMv: ((Track) -> Unit)? = null,
     onToggleFavorite: ((Track) -> Unit)? = null,
     onOpenVersions: (() -> Unit)? = null,
     fromPlaylistName: String? = null,
@@ -725,6 +735,17 @@ internal fun TrackMenuSheetContent(
     var acquireNote by remember(track.id) { mutableStateOf<String?>(null) }
     var acquireBusy by remember(track.id) { mutableStateOf(false) }
     val isOnlineTrack = track.sourceKey != "library" && track.sourceKey.isNotBlank()
+    val isLive = AdminApiHelper.rememberIsLive(app)
+    val listen = LocalListening.current
+    var acquireReady by remember(app, isOnlineTrack, listen, isLive) { mutableStateOf(isOnlineTrack && !listen && !isLive) }
+    LaunchedEffect(app, isOnlineTrack, listen, isLive) {
+        acquireReady = when {
+            !isOnlineTrack || listen || app == null -> false
+            !isLive -> true
+            else -> AdminApiHelper.requestJson(app, "GET", "/api/acquire")
+                .getOrNull()?.optJSONObject("status")?.optBoolean("ready", false) == true
+        }
+    }
     val artists = remember(track.artist) {
         track.artist.split("/", "、", "&", " feat. ", " ft. ", " Feat. ")
             .map { it.trim() }
@@ -831,6 +852,16 @@ internal fun TrackMenuSheetContent(
                 label = "加入歌单",
                 onClick = { onAddToPlaylist(track) },
             )
+            if (onWatchMv != null && LocalMv.current.has(track)) {
+                TrackMenuActionRow(
+                    icon = TfIcon.Film,
+                    label = "看 MV",
+                    onClick = {
+                        onDismiss()
+                        onWatchMv(track)
+                    },
+                )
+            }
             if (onToggleFavorite != null) {
                 TrackMenuActionRow(
                     icon = if (track.isFavorite) TfIcon.HeartFilled else TfIcon.HeartOutline,
@@ -849,7 +880,7 @@ internal fun TrackMenuSheetContent(
                     onClick = { onOpenVersions() },
                 )
             }
-            if (isOnlineTrack && !LocalListening.current) {
+            if (isOnlineTrack && !listen && acquireReady) {
                 TrackMenuActionRow(
                     icon = TfIcon.Download,
                     label = acquireNote ?: "转存到曲库",
@@ -1099,34 +1130,36 @@ internal fun ThemeSheetContent(
         Spacer(Modifier.height(8.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceMdDp),
         ) {
             LIGHT_THEME_CARDS.forEach { meta ->
                 ThemePresetCard(
                     meta = meta,
-                    selected = lightPreset == meta.preset && (currentPreset == meta.preset || mode == ThemeModeOption.System),
+                    selected = lightPreset == meta.preset,
+                    isLive = currentPreset == meta.preset,
                     modifier = Modifier.weight(1f),
                     onClick = { onSelectPreset(meta.preset) },
                 )
             }
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(DesignTokens.Layout.space2xlDp))
         Text(
             text = "夜间主题",
             color = palette.ink2,
             fontSize = DesignTokens.TypeSize.caption,
             fontWeight = FontWeight.Medium,
         )
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(DesignTokens.Layout.spaceMdDp))
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceMdDp),
         ) {
             DARK_THEME_CARDS.forEach { meta ->
                 ThemePresetCard(
                     meta = meta,
-                    selected = darkPreset == meta.preset && (currentPreset == meta.preset || mode == ThemeModeOption.System),
+                    selected = darkPreset == meta.preset,
+                    isLive = currentPreset == meta.preset,
                     modifier = Modifier.weight(1f),
                     onClick = { onSelectPreset(meta.preset) },
                 )
@@ -1135,62 +1168,69 @@ internal fun ThemeSheetContent(
     }
 }
 
+/** 1:1 对齐 PWA `.theme-chip` / `.theme-pop-card`：左侧三颗轻叠色板圆点 + 右侧标题与副标题。 */
 @Composable
-private fun ThemePresetCard(
+internal fun ThemePresetCard(
     meta: ThemePresetCardMeta,
     selected: Boolean,
+    isLive: Boolean = false,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val palette = LocalPalette.current
-    val shape = RoundedCornerShape(20.dp)
-    Column(
+    val shape = RoundedCornerShape(DesignTokens.Layout.space2xlDp)
+    val dotSize = DesignTokens.Layout.spaceXlDp
+    val dotStep = DesignTokens.Layout.spaceMdDp
+    Row(
         modifier = modifier
+            .heightIn(min = DesignTokens.Layout.folderChildArtDp)
             .clip(shape)
-            .background(if (selected) palette.stone.copy(alpha = 0.14f) else palette.elevated.copy(alpha = 0.55f))
+            .background(if (selected) palette.stone.copy(alpha = 0.12f) else palette.elevated.copy(alpha = 0.55f))
             .border(
-                width = 1.dp,
-                color = if (selected) palette.stone.copy(alpha = 0.55f) else palette.lineSoft,
+                width = if (selected) DesignTokens.Layout.folderGlyphStrokeDp else DesignTokens.Layout.hairlineDp,
+                color = if (selected) palette.stone else palette.lineSoft,
                 shape = shape,
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = DesignTokens.Layout.spaceLgDp, vertical = DesignTokens.Layout.spaceMdDp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceMdDp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+        Box(
+            modifier = Modifier
+                .width(dotSize + dotStep * (meta.swatches.size - 1).coerceAtLeast(0))
+                .height(dotSize),
+            contentAlignment = Alignment.CenterStart,
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                meta.swatches.forEach { color ->
-                    Box(
-                        modifier = Modifier
-                            .size(14.dp)
-                            .clip(CircleShape)
-                            .background(color)
-                            .border(0.8.dp, palette.line, CircleShape),
-                    )
-                }
-            }
-            Spacer(Modifier.weight(1f))
-            if (selected) {
-                TfVectorIcon(icon = TfIcon.Check, tint = palette.stone, size = 15.dp)
+            meta.swatches.forEachIndexed { idx, color ->
+                Box(
+                    modifier = Modifier
+                        .offset(x = dotStep * idx)
+                        .size(dotSize)
+                        .clip(CircleShape)
+                        .background(color)
+                        .border(DesignTokens.Glass.borderWidth, palette.ink.copy(alpha = 0.24f), CircleShape),
+                )
             }
         }
-        Spacer(Modifier.height(10.dp))
-        Text(
-            text = meta.preset.label,
-            color = if (selected) palette.stone else palette.ink,
-            fontSize = DesignTokens.TypeSize.body,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Spacer(Modifier.height(2.dp))
-        Text(
-            text = meta.note,
-            color = palette.ink3,
-            fontSize = DesignTokens.TypeSize.micro,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = meta.preset.label,
+                color = if (isLive || selected) palette.stone else palette.ink,
+                fontSize = DesignTokens.TypeSize.caption,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = meta.note,
+                color = palette.ink3,
+                fontSize = DesignTokens.TypeSize.dockLabel,
+                lineHeight = DesignTokens.TypeSize.dockLabelLineHeight,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -1225,12 +1265,23 @@ fun CommentsBottomSheet(
     }
 }
 
+/** 一个标签自己的评论：切走再切回来，取过的都还在（对齐 `Comments.tsx` 的 `lists`）。 */
+private class CommentTab {
+    var items by mutableStateOf<List<CommentItem>?>(null)
+    var total by mutableStateOf(0L)
+    var more by mutableStateOf(false)
+    var next by mutableIntStateOf(0)
+    var busy by mutableStateOf(false)
+    var failed by mutableStateOf(false)
+}
+
 @Composable
 internal fun CommentsSheetContent(
     resetKey: Any?,
     trackTitle: String,
     trackArtist: String = "",
     trackOnlineKey: String? = null,
+    startId: String? = null,
     comments: List<CommentItem>,
     @Suppress("UNUSED_PARAMETER") onToggleLike: (String) -> Unit = {},
 ) {
@@ -1239,53 +1290,64 @@ internal fun CommentsSheetContent(
     val app = remember(context) { context.applicationContext as? TrackFerryApp }
     val scope = rememberCoroutineScope()
     var activeTab by remember(resetKey) { mutableStateOf("hot") }
-    var expandedIds by remember(resetKey) { mutableStateOf(emptySet<String>()) }
+    var expandedIds by remember(resetKey) { mutableStateOf(setOfNotNull(startId)) }
     var foldableIds by remember(resetKey) { mutableStateOf(emptySet<String>()) }
-    val listState = rememberLazyListState()
 
-    val isLive = AdminApiHelper.rememberIsLive(app)
-    var remoteItems by remember(resetKey, trackTitle, trackArtist, trackOnlineKey) { mutableStateOf<List<CommentItem>?>(null) }
-    var remoteTotal by remember(resetKey, trackTitle, trackArtist, trackOnlineKey) { mutableStateOf(0L) }
-    var remoteMore by remember(resetKey, trackTitle, trackArtist, trackOnlineKey) { mutableStateOf(false) }
-    var remoteNext by remember(resetKey, trackTitle, trackArtist, trackOnlineKey) { mutableStateOf(0) }
-    var loadingPage by remember(resetKey, trackTitle, trackArtist, trackOnlineKey) { mutableStateOf(false) }
+    val live = AdminApiHelper.rememberIsLive(app) && (trackTitle.isNotBlank() || !trackOnlineKey.isNullOrBlank())
+    val tabs = remember(resetKey, trackTitle, trackArtist, trackOnlineKey) {
+        mapOf("hot" to CommentTab(), "new" to CommentTab())
+    }
+    val tab = tabs.getValue(activeTab)
+    // 每次换歌、切标签都是新的位置，从第一条开始
+    val listState = remember(tabs, activeTab) { LazyListState() }
 
-    LaunchedEffect(activeTab, trackTitle, trackArtist, trackOnlineKey, isLive) {
-        listState.scrollToItem(0)
-        remoteItems = null
-        remoteTotal = 0L
-        remoteMore = false
-        remoteNext = 0
-        if (!isLive || (trackTitle.isBlank() && trackOnlineKey.isNullOrBlank())) return@LaunchedEffect
-        loadingPage = true
-        val baseUrl = app?.activeBaseUrl().orEmpty()
-        val token = app?.serverConfig?.value?.deviceToken.orEmpty()
-        if (baseUrl.isNotBlank() && token.isNotBlank()) {
-            app?.apiService?.getCommentsPage(
-                baseUrl = baseUrl,
-                token = token,
-                title = trackTitle,
-                artist = trackArtist,
-                onlineKey = trackOnlineKey,
-                tab = activeTab,
-                offset = 0,
-            )?.onSuccess { page ->
-                remoteItems = page.items
-                remoteTotal = page.total
-                remoteMore = page.more
-                remoteNext = page.nextOffset
+    fun load(key: String) {
+        val t = tabs.getValue(key)
+        if (t.busy) return
+        t.busy = true
+        t.failed = false
+        val from = t.next
+        scope.launch {
+            try {
+                val baseUrl = app?.activeBaseUrl().orEmpty()
+                val token = app?.serverConfig?.value?.deviceToken.orEmpty()
+                val page = if (baseUrl.isBlank() || token.isBlank()) null else app?.apiService?.getCommentsPage(
+                    baseUrl = baseUrl,
+                    token = token,
+                    title = trackTitle,
+                    artist = trackArtist,
+                    onlineKey = trackOnlineKey,
+                    tab = key,
+                    offset = t.next,
+                )?.getOrNull()
+                if (page == null) {
+                    t.failed = true
+                } else {
+                    t.items = (t.items.orEmpty() + page.items).distinctBy { it.id }
+                    if (page.total > 0L) t.total = page.total
+                    // 只有下一页的位置前进了才继续加载，免得停在原地反复拉同一页
+                    t.more = page.more && page.nextOffset > from
+                    t.next = page.nextOffset
+                }
+            } finally {
+                t.busy = false
             }
         }
-        loadingPage = false
     }
 
-    val displayed = remember(comments, remoteItems, activeTab, isLive) {
-        if (isLive && remoteItems != null) {
-            remoteItems.orEmpty()
-        } else if (activeTab == "hot") {
-            comments.sortedByDescending { it.likeCount }
-        } else {
-            comments.withIndex()
+    LaunchedEffect(tabs, activeTab, live) {
+        if (live && tab.items == null) load(activeTab)
+    }
+
+    // 服务器那一页没到时，热评先按原次序显示手里的；最新没有可先显示的，不拿热评冒充。
+    // 演示模式没有服务器，两个标签都从手里的评论排出来。
+    val fetched = tab.items
+    val displayed = remember(comments, fetched, activeTab, live) {
+        when {
+            fetched != null -> fetched
+            live -> if (activeTab == "hot") comments else emptyList()
+            activeTab == "hot" -> comments.sortedByDescending { it.likeCount }
+            else -> comments.withIndex()
                 .sortedWith(
                     compareByDescending<IndexedValue<CommentItem>> {
                         it.value.timestampMs.takeIf { ts -> ts > 0L }
@@ -1296,7 +1358,39 @@ internal fun CommentsSheetContent(
         }
     }
 
-    val effectiveTotal = if (isLive && remoteTotal > 0L) remoteTotal else displayed.size.toLong()
+    // LazyColumn 换数据时会按 key 跟着原来最上面那条走，那条排到后面，画面就到了页尾。
+    // 还停在顶部就留在顶部；只滑了一点点时，第一条换了也留在顶部；已经往下读了就不管，让它跟着正在读的那条。
+    val firstShown = remember(listState) { arrayOfNulls<String>(1) }
+    DisposableEffect(listState, displayed) {
+        val firstId = displayed.firstOrNull()?.id
+        if (listState.firstVisibleItemIndex == 0 &&
+            (listState.firstVisibleItemScrollOffset == 0 || firstShown[0] != firstId)) {
+            listState.requestScrollToItem(0)
+        }
+        firstShown[0] = firstId
+        onDispose {}
+    }
+
+    // 从气泡点进来：那一条展开并停在中间（对齐 `Comments.tsx` 的 `start`）。
+    // 评论可能比抽屉晚到，到了再定位一次；用户自己滑过就不再拉回来。
+    var startJumped by remember(resetKey, startId) { mutableStateOf(false) }
+    var userScrolled by remember(listState) { mutableStateOf(false) }
+    val dragging by listState.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(dragging) {
+        if (dragging) userScrolled = true
+    }
+    LaunchedEffect(resetKey, startId, displayed) {
+        if (startJumped || startId == null || userScrolled) return@LaunchedEffect
+        val index = displayed.indexOfFirst { it.id == startId }
+        if (index <= 0) return@LaunchedEffect
+        startJumped = true
+        listState.scrollToItem(index)
+        val info = listState.layoutInfo
+        val size = info.visibleItemsInfo.firstOrNull { it.index == index }?.size ?: return@LaunchedEffect
+        listState.scrollToItem(index, -((info.viewportSize.height - size) / 2).coerceAtLeast(0))
+    }
+
+    val effectiveTotal = if (tab.total > 0L) tab.total else displayed.size.toLong()
     val totalText = remember(effectiveTotal) {
         if (effectiveTotal > 0L) {
             "网易云 · 共 ${String.format(Locale.US, "%,d", effectiveTotal)} 条"
@@ -1382,8 +1476,10 @@ internal fun CommentsSheetContent(
                     .heightIn(min = 120.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = "还没有评论",
+                if (tab.failed) {
+                    CommentsRetry { load(activeTab) }
+                } else Text(
+                    text = if (live && fetched == null) "正在加载…" else "还没有评论",
                     color = palette.ink3,
                     fontSize = 12.5.sp,
                 )
@@ -1397,7 +1493,7 @@ internal fun CommentsSheetContent(
             ) {
                 keyedItemsIndexed(displayed, key = { _, it -> "${activeTab}_${it.id}" }) { index, item ->
                     val isExpanded = item.id in expandedIds
-                    val canFold = item.id in foldableIds || isExpanded
+                    val canFold = item.id in foldableIds
                     val yearText = remember(item.timeLabel) { extractCommentYear(item.timeLabel) }
 
                     Column(
@@ -1459,7 +1555,7 @@ internal fun CommentsSheetContent(
                             maxLines = if (isExpanded) Int.MAX_VALUE else 6,
                             overflow = TextOverflow.Ellipsis,
                             onTextLayout = { layoutResult ->
-                                if (!isExpanded && (layoutResult.hasVisualOverflow || layoutResult.lineCount > 6)) {
+                                if (layoutResult.hasVisualOverflow || layoutResult.lineCount > 6) {
                                     if (item.id !in foldableIds) {
                                         foldableIds = foldableIds + item.id
                                     }
@@ -1500,45 +1596,16 @@ internal fun CommentsSheetContent(
                             .heightIn(min = 64.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (isLive && remoteMore && !loadingPage) {
-                            Text(
-                                text = "加载更多评论",
-                                color = palette.stone,
-                                fontSize = DesignTokens.TypeSize.caption,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(DesignTokens.Layout.trackCoverRadiusDp))
-                                    .clickable {
-                                        loadingPage = true
-                                        scope.launch {
-                                            val baseUrl = app?.activeBaseUrl().orEmpty()
-                                            val token = app?.serverConfig?.value?.deviceToken.orEmpty()
-                                            if (baseUrl.isNotBlank() && token.isNotBlank()) {
-                                                app?.apiService?.getCommentsPage(
-                                                    baseUrl = baseUrl,
-                                                    token = token,
-                                                    title = trackTitle,
-                                                    artist = trackArtist,
-                                                    onlineKey = trackOnlineKey,
-                                                    tab = activeTab,
-                                                    offset = remoteNext,
-                                                )?.onSuccess { page ->
-                                                    remoteItems = (remoteItems.orEmpty() + page.items).distinctBy { it.id }
-                                                    remoteMore = page.more
-                                                    remoteNext = page.nextOffset
-                                                }
-                                            }
-                                            loadingPage = false
-                                        }
-                                    }
-                                    .padding(horizontal = DesignTokens.Layout.gutterDp, vertical = DesignTokens.Layout.trackCoverRadiusDp),
-                            )
-                        } else if (loadingPage) {
+                        if (tab.busy) {
                             Text(
                                 text = "正在加载…",
                                 color = palette.ink3,
                                 fontSize = DesignTokens.TypeSize.micro,
                             )
+                        } else if (tab.failed) {
+                            CommentsRetry { load(activeTab) }
+                        } else if (tab.more) {
+                            CommentsEndAction("加载更多评论") { load(activeTab) }
                         } else {
                             Text(
                                 text = "没有更多了",
@@ -1551,6 +1618,23 @@ internal fun CommentsSheetContent(
             }
         }
     }
+}
+
+@Composable
+private fun CommentsRetry(onClick: () -> Unit) = CommentsEndAction("没取到，再试一次", onClick)
+
+@Composable
+private fun CommentsEndAction(text: String, onClick: () -> Unit) {
+    Text(
+        text = text,
+        color = LocalPalette.current.stone,
+        fontSize = DesignTokens.TypeSize.caption,
+        fontWeight = FontWeight.Medium,
+        modifier = Modifier
+            .clip(RoundedCornerShape(DesignTokens.Layout.trackCoverRadiusDp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = DesignTokens.Layout.gutterDp, vertical = DesignTokens.Layout.trackCoverRadiusDp),
+    )
 }
 
 /**
@@ -1596,6 +1680,7 @@ private fun SpeakerQueueSheetContent(
     var errorMsg by remember(deviceId) { mutableStateOf<String?>(null) }
     var listName by remember(deviceId) { mutableStateOf(playback.remoteQueueListName) }
     var modeLabel by remember(deviceId) { mutableStateOf(playback.playMode.label) }
+    var about by remember(deviceId) { mutableStateOf<ListAbout?>(null) }
     var total by remember(deviceId) { mutableIntStateOf(playback.remoteQueueCount) }
     var left by remember(deviceId) { mutableIntStateOf(0) }
     var busyKey by remember(deviceId) { mutableStateOf("") }
@@ -1640,6 +1725,7 @@ private fun SpeakerQueueSheetContent(
                 errorMsg = null
                 val aside = root.optBoolean("aside", false)
                 listName = if (aside) "" else root.optString("list")
+                if (!append) about = ListAbout.from(root)
                 total = root.optInt("total", 0)
                 left = root.optInt("left", 0)
                 modeLabel = when (root.optString("mode")) {
@@ -1703,6 +1789,10 @@ private fun SpeakerQueueSheetContent(
                 color = palette.ink3,
                 fontSize = DesignTokens.TypeSize.caption,
             )
+        }
+        about?.let {
+            Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
+            ListAboutBlock(it)
         }
         if (!errorMsg.isNullOrBlank()) {
             Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
@@ -2009,8 +2099,7 @@ internal fun HistorySheetContent(
                     ?: onlineRaw.takeIf { it.isNotBlank() }?.let { "online:${it.removePrefix("online:")}" }
                     ?: ""
                 val cov = song?.optString("cover").orEmpty()
-                val srcKey = song?.optString("source").orEmpty()
-                    .ifBlank { if (onlineRaw.contains(':')) onlineRaw.substringBefore(':') else "library" }
+                val srcKey = SourceCatalog.sourceKeyOf(onlineRaw, song?.optString("source"))
                 val origin = song?.optString("origin").orEmpty()
                 val sourceLabel = SourceCatalog.sourceDisplayName(srcKey, origin, sourceCatalog).ifBlank { "曲库" }
                 val outcomeRaw = r.optString("outcome")
@@ -4258,6 +4347,7 @@ private data class RemoteAddPlaylistItem(
 @Composable
 internal fun AddToPlaylistSheetContent(
     playlists: List<Playlist>,
+    batchTracks: List<Track>? = null,
     track: Track? = null,
     onPickPlaylist: (String) -> Unit,
     onOpenCreatePlaylist: (() -> Unit)? = null,
@@ -4366,6 +4456,21 @@ internal fun AddToPlaylistSheetContent(
         busy = true
         errorMsg = null
         scope.launch {
+            if (batchTracks != null) {
+                // 一批可能要写一两分钟：中途收起弹层也写完，结果用提示告诉用户
+                val shown = coroutineContext[kotlinx.coroutines.Job]
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    val result = app.networkRepository.addTracksToPlaylists(ids, batchTracks)
+                    val said = result.fold({ "「$name」$it" }, { it.message ?: "未能加入歌单" })
+                    when {
+                        shown?.isActive != true -> android.widget.Toast.makeText(app, said, android.widget.Toast.LENGTH_LONG).show()
+                        result.isSuccess -> onCompleted?.invoke(said)
+                        else -> errorMsg = said
+                    }
+                    busy = false
+                }
+                return@launch
+            }
             val songObj = JSONObject().apply {
                 val tid = track.id.toLongOrNull()
                 if (tid != null && tid > 0L) {
@@ -4492,6 +4597,7 @@ internal fun AddToPlaylistSheetContent(
         if (!errorMsg.isNullOrBlank()) {
             Text(text = errorMsg.orEmpty(), color = palette.bad, fontSize = DesignTokens.TypeSize.caption)
         }
+        if (busy && batchTracks != null) Text("正在加入 ${batchTracks.size} 首…", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
         if (isOnlineTrack) {
             Text(
                 text = if (canRemoteAcquire) "选曲库服务器的歌单时，先自动转存再加入。" else "在线歌曲可加入 TrackFerry 本地歌单。",
@@ -4644,7 +4750,7 @@ internal fun AddToPlaylistSheetContent(
                                 fontWeight = FontWeight.Medium,
                             )
                             Text(
-                                text = "建好就把这首放进去",
+                                text = if (batchTracks == null) "建好就把这首放进去" else "建好就把这 ${batchTracks.size} 首放进去",
                                 color = palette.ink2,
                                 fontSize = DesignTokens.TypeSize.micro,
                             )
@@ -4732,4 +4838,20 @@ internal fun AddToPlaylistSheetContent(
             }
         }
     }
+}
+
+/** 本机的播放列表是在这里点的：说出自哪、按什么顺序放，和网页同样的话。 */
+private fun hereAbout(where: String, list: String, mode: String): ListAbout {
+    val how = when (mode) {
+        "order" -> "顺序播放：放完最后一首就停"
+        "shuffle" -> "随机播放"
+        "loop" -> "顺序循环：放完从头再来"
+        "one" -> "单曲循环"
+        else -> ""
+    }
+    return ListAbout("在${where}点的", listOfNotNull(
+        list.takeIf { it.isNotBlank() }?.let { "出自$it" },
+        how.takeIf { it.isNotBlank() }?.let { "现在是$it，点播放方式按钮能换" },
+        "只在这台设备上放，不影响音箱和别的设备",
+    ))
 }

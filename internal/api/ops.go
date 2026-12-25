@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"trackferry/internal/acquire"
 	"trackferry/internal/library"
@@ -279,6 +280,35 @@ func (s *Server) diagnosticsExport(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// AI 问答和听歌的现状：只写开关、选了谁、听到几句，不写口令、地址和密钥。
+	type diagListen struct {
+		DeviceRef string    `json:"device_ref"`
+		State     string    `json:"state"`
+		Since     time.Time `json:"since"`
+		LastOKAt  time.Time `json:"last_ok_at,omitzero"`
+		Music     int       `json:"music"`
+		Other     int       `json:"other"`
+	}
+	listening := map[string]any{}
+	if s.Observer != nil {
+		st := s.Observer.Status()
+		heard := make([]diagListen, 0, len(st.Devices))
+		for _, d := range st.Devices {
+			heard = append(heard, diagListen{shortHash(d.DeviceID), d.State, d.Since, d.LastOKAt, d.Recorded, d.Ignored})
+		}
+		listening = map[string]any{"paused": st.Paused, "devices": heard}
+	}
+	var ai map[string]any
+	if s.AI != nil {
+		c := s.AI.View().Config
+		refs := make([]string, 0, len(c.Devices))
+		for _, d := range c.Devices {
+			refs = append(refs, shortHash(d.ID))
+		}
+		ai = map[string]any{"enabled": c.Enabled, "devices": refs, "phrase_length": utf8.RuneCountInString(c.Phrase), "triggers": len(c.Triggers), "music": c.Music,
+			"chat": c.Chat.Kind, "speech": c.Speech.Kind, "fallback": c.Fallback}
+	}
+
 	report := map[string]any{
 		"generated_at": now.UTC().Format(time.RFC3339),
 		"notice":       "已自动脱敏：不包含账号密码、令牌、Cookie、Subsonic 地址与用户名、取流令牌、家庭地址及语音对话原文。",
@@ -296,6 +326,8 @@ func (s *Server) diagnosticsExport(w http.ResponseWriter, r *http.Request) {
 		"devices":                dlist,
 		"stereo_pairs":           stereoList,
 		"recent_takeover_issues": recentIssues,
+		"listening":              listening,
+		"ai":                     ai,
 		"library":                libSummary,
 		"subsonic":               subList,
 		"logs":                   logs,
@@ -449,6 +481,7 @@ var portableSettings = map[string]func(string) bool{
 	},
 	"acquire.prefer_quality":   func(v string) bool { return v == acquire.QualityLossless || v == acquire.QualityHigh },
 	"acquire.duplicate_policy": func(v string) bool { return v == acquire.DuplicateSkip || v == acquire.DuplicateUpgrade },
+	SettingNonMusicWords:       validNonMusicWordsSetting,
 }
 
 var onlineSourceName = regexp.MustCompile(`^source\.[a-z0-9_-]{1,32}$`)
@@ -757,7 +790,7 @@ func (s *Server) configImport(w http.ResponseWriter, r *http.Request) {
 	for _, ba := range in.Alarms {
 		label := firstNonEmpty(strings.TrimSpace(ba.Name), "未命名闹钟")
 		d, ok := matchDevice(ba.DeviceName, ba.Hardware)
-		if !ok {
+		if !ok || !d.InAccount {
 			skippedAlarms = append(skippedAlarms, label+"（找不到音箱）")
 			continue
 		}
@@ -811,6 +844,7 @@ func (s *Server) configImport(w http.ResponseWriter, r *http.Request) {
 		if s.Library != nil {
 			s.Library.SetFormatPrefs(library.LoadFormatPrefs(ctx, s.Store))
 		}
+		LoadNonMusicWords(ctx, s.Store)
 		for _, dp := range devPatches {
 			if dp.mode != "" {
 				_, _ = s.Store.SetDeviceMode(ctx, dp.id, dp.mode)

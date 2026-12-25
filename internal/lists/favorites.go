@@ -127,6 +127,12 @@ func mergeFavoriteRows(sets []favoriteRows) []Entry {
 	seen := map[string]int{}
 	for _, set := range sets {
 		for _, e := range set.rows {
+			// 已进入收藏列表的曲目在展示时一律标记为已收藏，避免远端尚未扫盘同步时显示空心。
+			if e.Track != nil && !e.Track.Favorite {
+				track := *e.Track
+				track.Favorite = true
+				e.Track = &track
+			}
 			key := e.Ref
 			switch {
 			case e.Track != nil:
@@ -148,6 +154,20 @@ func mergeFavoriteRows(sets []favoriteRows) []Entry {
 	return out
 }
 
+func (s *Service) resolveLocalFavorite(it store.ListItem) Entry {
+	e := s.resolve(it)
+	if key, byKey := strings.CutPrefix(it.Ref, refOnline); byKey && e.Track != nil && !sameRecording(*e.Track, it) {
+		e.Track, e.State, e.Key = nil, StateMissing, key
+		e.Source, _, _ = strings.Cut(key, ":")
+		if s.Online != nil && s.Online.Enabled(e.Source) {
+			e.State = StateOnline
+		} else if s.Online != nil && len(s.Online.Order()) > 0 {
+			e.State, e.Key, e.ByName = StateOnline, online.NameKey(it.Title, it.Artist), true
+		}
+	}
+	return e
+}
+
 func (s *Service) localFavorites(ctx context.Context) ([]Entry, error) {
 	fav, err := s.St.Favorites(ctx)
 	if err != nil {
@@ -159,17 +179,7 @@ func (s *Service) localFavorites(ctx context.Context) ([]Entry, error) {
 	}
 	out := make([]Entry, 0, len(items))
 	for _, it := range items {
-		e := s.resolve(it)
-		if key, byKey := strings.CutPrefix(it.Ref, refOnline); byKey && e.Track != nil && !sameRecording(*e.Track, it) {
-			e.Track, e.State, e.Key = nil, StateMissing, key
-			e.Source, _, _ = strings.Cut(key, ":")
-			if s.Online != nil && s.Online.Enabled(e.Source) {
-				e.State = StateOnline
-			} else if s.Online != nil && len(s.Online.Order()) > 0 {
-				e.State, e.Key, e.ByName = StateOnline, online.NameKey(it.Title, it.Artist), true
-			}
-		}
-		out = append(out, e)
+		out = append(out, s.resolveLocalFavorite(it))
 	}
 	return out, nil
 }
@@ -247,13 +257,16 @@ func (s *Service) localFavoriteItems(ctx context.Context, it store.ListItem) (in
 		return 0, nil, err
 	}
 	var matches []store.ListItem
-	path, byPath := strings.CutPrefix(it.Ref, refLibrary)
-	t, tracked := s.Lib.ByPath(path)
+	var trackedID int64
+	if e := s.resolveLocalFavorite(it); e.Track != nil {
+		trackedID = e.Track.ID
+	}
 	for _, existing := range items {
 		if sameItem(existing, it) {
 			matches = append(matches, existing)
-		} else if byPath && tracked && strings.HasPrefix(existing.Ref, refLibrary) {
-			if v, ok := s.Lib.ByPath(strings.TrimPrefix(existing.Ref, refLibrary)); ok && v.ID == t.ID {
+		} else if trackedID != 0 {
+			// 与 localFavorites 共用解析规则：切服务器、改路径或在线转存对应到同一首曲库曲目时一并匹配。
+			if e := s.resolveLocalFavorite(existing); e.Track != nil && e.Track.ID == trackedID {
 				matches = append(matches, existing)
 			}
 		}
@@ -268,11 +281,22 @@ func (s *Service) setLocalFavorite(ctx context.Context, it store.ListItem, on bo
 	}
 	if on {
 		if len(matches) != 0 {
+			if path, ok := strings.CutPrefix(it.Ref, refLibrary); ok {
+				s.Lib.Mark(path, true)
+			}
+			if e := s.resolveLocalFavorite(it); e.Track != nil {
+				s.Lib.Mark(e.Track.ListPath(), true)
+			}
 			return false, nil
 		}
 		n, err := s.St.AddListItems(ctx, id, []store.ListItem{it})
-		if path, ok := strings.CutPrefix(it.Ref, refLibrary); ok && n > 0 {
-			s.Lib.Mark(path, true)
+		if n > 0 {
+			if path, ok := strings.CutPrefix(it.Ref, refLibrary); ok {
+				s.Lib.Mark(path, true)
+			}
+			if e := s.resolveLocalFavorite(it); e.Track != nil {
+				s.Lib.Mark(e.Track.ListPath(), true)
+			}
 		}
 		return n > 0, err
 	}
@@ -281,10 +305,22 @@ func (s *Service) setLocalFavorite(ctx context.Context, it store.ListItem, on bo
 		changed, err := s.St.RemoveListItem(ctx, id, item)
 		cleared = cleared || changed
 		if err != nil {
+			if cleared {
+				_ = s.favoriteMarks(context.WithoutCancel(ctx))
+			}
 			return cleared, err
 		}
-		if path, ok := strings.CutPrefix(item.Ref, refLibrary); ok && changed {
-			s.Lib.Mark(path, false)
+	}
+	if cleared {
+		if err := s.favoriteMarks(context.WithoutCancel(ctx)); err != nil {
+			for _, item := range matches {
+				if path, ok := strings.CutPrefix(item.Ref, refLibrary); ok {
+					s.Lib.Mark(path, false)
+				}
+			}
+			if path, ok := strings.CutPrefix(it.Ref, refLibrary); ok {
+				s.Lib.Mark(path, false)
+			}
 		}
 	}
 	return cleared, nil

@@ -35,6 +35,7 @@ import com.trackferry.nativeapp.ui.HomeScreen
 import com.trackferry.nativeapp.ui.LibraryScreen
 import com.trackferry.nativeapp.ui.MoreHomeContent
 import com.trackferry.nativeapp.ui.LocalListening
+import com.trackferry.nativeapp.ui.LocalFoldersEntry
 import com.trackferry.nativeapp.ui.SheetRoute
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.onNodeWithText
@@ -84,6 +85,22 @@ class SpecParityTest {
         "padLeft" to 1f,
         "padRight" to 1f,
     )
+
+    @Test
+    fun libraryBatchBarSelectsPageAndReachesLimit() {
+        val count = androidx.compose.runtime.mutableIntStateOf(0)
+        rule.setContent {
+            TrackFerryTheme(preset = ThemePreset.Night) {
+                com.trackferry.nativeapp.ui.BatchBar(count.intValue, 2001, true,
+                    onAll = { count.intValue = 2000 }, onCancel = { count.intValue = 0 }, onAdd = {})
+            }
+        }
+        rule.onNodeWithTag("library.batch").assertIsDisplayed()
+        rule.onNodeWithText("全选本页").performClick()
+        rule.onNodeWithText("已选 2000 首（已到上限）").assertIsDisplayed()
+        rule.onNodeWithText("取消").performClick()
+        rule.onNodeWithText("已选 0 首").assertIsDisplayed()
+    }
 
     @Test
     fun familyPanelUsesSharedSpacingAndRadius() {
@@ -159,6 +176,58 @@ class SpecParityTest {
     }
 
     @Test
+    @Config(qualifiers = "w360dp-h780dp-xhdpi")
+    fun updateReminderStaysClearOfTheBrandAndTheSong() {
+        var opened = false
+        var dismissed = false
+        val track = SandboxRepository().library.value.tracks.first()
+        rule.setContent {
+            HomeFixture(false, PlaybackSnapshot(queue = listOf(track)), emptyList()) {
+                com.trackferry.nativeapp.ui.UpdatePill("服务端可升到 1.100.10", androidx.compose.ui.graphics.Color.Green,
+                    onOpen = { opened = true }, onDismiss = { dismissed = true })
+            }
+        }
+        fun bounds(tag: String) = rule.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val pill = bounds("home.updateReminder")
+        assertTrue("压住品牌字 $pill", pill.left >= bounds("topbar.wordmark").right)
+        assertTrue("伸出顶栏 $pill", pill.top >= bounds("topbar.fish").top && pill.bottom <= bounds("topbar.fish").bottom)
+        assertTrue("伸出屏幕 $pill", pill.right <= rule.onRoot().fetchSemanticsNode().boundsInRoot.right)
+        rule.onNodeWithText("服务端可升到 1.100.10").performClick()
+        rule.onNode(androidx.compose.ui.test.SemanticsMatcher("收起") {
+            it.config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.OnClick)?.label == "收起更新提醒"
+        }).performClick()
+        rule.runOnIdle { assertTrue(opened && dismissed) }
+    }
+
+    /** 没有逐字时间的歌也按这一句的时长匀速扫过，不是一到就整句亮起。 */
+    @Test
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun lineWithoutWordTimesSweepsOnTheHomePage() {
+        val lines = listOf(LyricLine(1000L, 5000L, "没有逐字时间的一句"), LyricLine(9000L, 13000L, "下一句"))
+        val at = androidx.compose.runtime.mutableLongStateOf(1000L)
+        val track = SandboxRepository().library.value.tracks.first()
+        lateinit var view: android.view.View
+        rule.setContent {
+            view = androidx.compose.ui.platform.LocalView.current
+            HomeFixture(false, PlaybackSnapshot(queue = listOf(track), pendingSeekTargetMs = at.longValue), lines)
+        }
+        fun bright(ms: Long): Int {
+            rule.runOnIdle { at.longValue = ms }
+            rule.mainClock.advanceTimeBy(900)
+            val row = rule.onNodeWithTag("home.lyrics.active", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            return rule.runOnIdle {
+                val image = android.graphics.Bitmap.createBitmap(view.width, view.height, android.graphics.Bitmap.Config.ARGB_8888)
+                view.draw(android.graphics.Canvas(image))
+                (row.top.toInt() until row.bottom.toInt()).sumOf { y ->
+                    (row.left.toInt() until row.right.toInt()).count { x -> android.graphics.Color.luminance(image.getPixel(x, y)) > .9f }
+                }
+            }
+        }
+        val (start, middle, end) = listOf(1000L, 3000L, 6000L).map(::bright)
+        assertTrue("刚开唱 $start，唱到一半 $middle，唱完 $end", start < end / 8 && middle in end / 4..end * 3 / 4)
+    }
+
+    @Test
     fun activeLyricCentersAndControlsClearNavigation() {
         val lines = List(15) { index -> LyricLine(index * 3000L, (index + 1) * 3000L, "示例歌词 $index", "译文") }
         val current = androidx.compose.runtime.mutableIntStateOf(0)
@@ -221,7 +290,7 @@ class SpecParityTest {
     }
 
     @Composable
-    private fun HomeFixture(listen: Boolean, playback: PlaybackSnapshot, lyrics: List<LyricLine>) {
+    private fun HomeFixture(listen: Boolean, playback: PlaybackSnapshot, lyrics: List<LyricLine>, topBarEnd: @Composable () -> Unit = {}) {
         val output = OutputTarget(
             id = "local",
             name = "本机",
@@ -262,6 +331,7 @@ class SpecParityTest {
                             onUpdateScrub = {},
                             onCommitScrub = {},
                             onSeekToLyric = {},
+                            topBarEnd = topBarEnd,
                         )
                         Box(
                             modifier = Modifier
@@ -381,6 +451,7 @@ class SpecParityTest {
                 CompositionLocalProvider(
                     LocalGlassBlurEnabled provides false,
                     LocalListening provides listen,
+                    LocalFoldersEntry provides true, // 网页演示曲库有文件夹，入口在搜索框下
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         LibraryScreen(

@@ -146,7 +146,7 @@ public sealed partial class MiniPlayerWindow : Window
         }
 
         MiniFavIcon.SetActive(track?.IsFavorite == true);
-        PlayPauseIcon.SetActive(store.IsPlaying);
+        PlayPauseIcon.SetActive(_services.ShowsPlaying);
 
         var doc = store.CurrentLyrics;
         if (doc is not null && store.ActiveLyricLineIndex >= 0 && store.ActiveLyricLineIndex < doc.Lines.Count)
@@ -247,9 +247,9 @@ public sealed partial class MiniPlayerWindow : Window
         e.Handled = true;
     }
 
-    private async void OnPrevClick(object sender, RoutedEventArgs e) => await _services.PlaybackStore.PreviousAsync();
-    private async void OnPlayPauseClick(object sender, RoutedEventArgs e) => await _services.PlaybackStore.TogglePlayPauseAsync();
-    private async void OnNextClick(object sender, RoutedEventArgs e) => await _services.PlaybackStore.NextAsync();
+    private async void OnPrevClick(object sender, RoutedEventArgs e) => await _services.PreviousTrackAsync();
+    private async void OnPlayPauseClick(object sender, RoutedEventArgs e) => await _services.TogglePlayAsync();
+    private async void OnNextClick(object sender, RoutedEventArgs e) => await _services.NextTrackAsync();
     private async void OnFavClick(object sender, RoutedEventArgs e)
     {
         if (_services.MainWindow is { } main) await main.ToggleFavoriteWithToastAsync();

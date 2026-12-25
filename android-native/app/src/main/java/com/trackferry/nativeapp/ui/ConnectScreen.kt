@@ -275,7 +275,7 @@ private fun ConnectShell(content: @Composable ColumnScope.() -> Unit) {
             verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.gutterDp),
         ) {
             Image(
-                painter = painterResource(R.drawable.fish_idle),
+                painter = com.trackferry.nativeapp.core.rememberBrandHeroPainter(animate = true),
                 contentDescription = null,
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)

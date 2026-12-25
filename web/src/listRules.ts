@@ -8,17 +8,17 @@ export const QUEUE_LIBRARY_PAGE = 50;
 export const QUEUE_FOLLOW = 500;
 /** 把不在曲库里的一串在线歌推到音箱或电视时，从选中那首起最多带多少首 */
 export const QUEUE_PUSH_MOST = 200;
-/** 一个播放列表最多多少首 */
+/** 把整份列表发给设备自己放时最多多少首；网页本机、音箱和投屏的列表留在服务端，不受它限制 */
 export const QUEUE_MAX_QUEUE = 20000;
 /** 「接下来」先列当前之后的歌；只有列表循环时，才把当前之前的歌接在后面。随机放完一轮会重新打乱，所以不接。 */
 export const QUEUE_WRAP_MODES: readonly string[] = ["loop"];
 
-/** 「接下来」按顺序列出的位置：count 首、正放第 pos 首、播放模式 mode。 */
-export function upcoming(count: number, pos: number, mode: string): number[] {
+/** 「接下来」按顺序列出的位置：count 首、正放第 pos 首、播放模式 mode；limit 是最多要前几个。 */
+export function upcoming(count: number, pos: number, mode: string, limit = Infinity): number[] {
   const out: number[] = [];
   if (count <= 0 || pos >= count) return out;
-  for (let i = Math.max(pos + 1, 0); i < count; i++) out.push(i);
-  if (QUEUE_WRAP_MODES.includes(mode)) for (let i = 0; i < pos; i++) out.push(i);
+  for (let i = Math.max(pos + 1, 0); i < count && out.length < limit; i++) out.push(i);
+  if (QUEUE_WRAP_MODES.includes(mode)) for (let i = 0; i < pos && out.length < limit; i++) out.push(i);
   return out;
 }
 

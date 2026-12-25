@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -160,7 +161,9 @@ func (s *Server) haLyrics(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "no_track", "曲库里没有这首歌了")
 		return
 	}
-	text, err := s.trackLyrics(r.Context(), t)
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	text, _, _, _, err := s.resolveTrackLyrics(ctx, t)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "lyrics", "歌词暂时读不到")
 		return

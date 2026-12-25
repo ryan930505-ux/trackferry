@@ -58,12 +58,16 @@ func (s *Server) tvHandler(web bool) http.Handler {
 	mux.Handle("POST "+tvAPI+"/sync", s.tvAuth(http.HandlerFunc(s.tvSync)))
 	mux.Handle("POST "+tvAPI+"/resolve", s.tvAuth(http.HandlerFunc(s.tvResolve)))
 	read("/playlists", s.libraryPlaylists)
+	read("/folders/tree", s.tvFoldersTree)
+	read("/folders/{id}", s.tvFolderDetail)
 	read("/tracks", s.tvAllTracks) // 全部歌曲，与网页同一份分页
 	read("/tracks/{id}/favorite", s.isFavorite)
 	mux.Handle("PUT "+tvAPI+"/tracks/{id}/favorite", s.tvAuth(http.HandlerFunc(s.favorite)))
 	mux.Handle("POST "+tvAPI+"/playlists/{guid}/tracks", s.tvAuth(http.HandlerFunc(s.libraryPlaylistAdd)))
 	read("/queue", s.tvQueue)
 	read("/lyrics/{id}", s.tvLyrics)
+	read("/lyrics/{id}/candidates", s.trackLyricsCandidates)
+	mux.Handle("PUT "+tvAPI+"/lyrics/{id}/choice", s.tvAuth(http.HandlerFunc(s.trackLyricsChoiceSave)))
 	mux.Handle("PUT "+tvAPI+"/lyrics/{id}/offset", s.tvAuth(http.HandlerFunc(s.lyricsOffset)))
 	read("/app", s.tvAppStatus)
 	mux.Handle("POST "+tvAPI+"/app", s.tvAuth(http.HandlerFunc(s.tvAppPrepare)))
@@ -73,11 +77,19 @@ func (s *Server) tvHandler(web bool) http.Handler {
 	read("/tech", s.tech)
 	read("/versions", s.versions)
 	read("/online-lyrics", s.onlineLyrics)
+	read("/online-lyrics/candidates", s.onlineLyricsCandidates)
+	mux.Handle("PUT "+tvAPI+"/online-lyrics/choice", s.tvAuth(http.HandlerFunc(s.onlineLyricsChoiceSave)))
 	mux.Handle("POST "+tvAPI+"/online-prepared", s.tvAuth(http.HandlerFunc(s.onlinePrepared))) // 播放列表的预载情况
 	read("/sources", s.tvSources)                                                              // 自己加的音乐服务器（Subsonic 等）叫什么，电视照着显示
-	read("/comments", s.songComments)                                                          // 歌曲热评，与网页同一份开关和缓存
-	read("/network", s.tvNetwork)                                                              // 下发在家/在外地址，电视自动保存第二个地址，无需重新配对
+	read("/brand", s.tvBrand)                                                                  // 界面形象预设与自定义图片，与网页同一份配置
+	read("/brand/image", s.brandImage)
+	read("/brand/mark", s.brandMark)
+	read("/comments", s.songComments) // 歌曲热评，与网页同一份开关和缓存
+	read("/network", s.tvNetwork)     // 下发在家/在外地址，电视自动保存第二个地址，无需重新配对
 	read("/audio", s.tvAudio)
+	read("/mv", s.mvList) // 歌曲的 MV，与网页同一份
+	read("/mv/{track}", s.mvOf)
+	read("/mv/{track}/stream", s.mvStream)
 	// 榜单，与网页「榜单」页同一份；电视只拿到歌的信息，不带文件路径
 	read("/charts", s.charts)
 	read("/charts/{platform}", s.chartsOf)
@@ -285,7 +297,15 @@ func (s *Server) tvShelf(w http.ResponseWriter, r *http.Request) {
 	}
 	picks, albums, artists := s.Library.TVBrowse(time.Now(), batch)
 	favorites := len(s.Library.FavoriteIDs())
-	writeJSON(w, http.StatusOK, map[string]any{"picks": tvTracks(picks), "albums": albums, "artists": artists, "favorite_count": favorites})
+	foldersEnabled, foldersAvailable := s.foldersVisible(r)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"picks":             tvTracks(picks),
+		"albums":            albums,
+		"artists":           artists,
+		"favorite_count":    favorites,
+		"folders_enabled":   foldersEnabled,
+		"folders_available": foldersAvailable,
+	})
 }
 
 func (s *Server) tvSearch(w http.ResponseWriter, r *http.Request) {
@@ -315,6 +335,7 @@ func (s *Server) tvQueue(w http.ResponseWriter, r *http.Request) {
 	}
 	var name string
 	var songs []listSong
+	var from *listSource
 	if q.Get("source") == "random" { // what comes after a song that was put on alone, as in the browser
 		name = "接着随机放"
 		for _, id := range s.following(listrules.Follow) {
@@ -324,7 +345,7 @@ func (s *Server) tvQueue(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		var ok bool
-		if name, songs, ok = s.collectSongs(w, r, q.Get("source"), q.Get("id"), q.Get("name"), picks, q.Get("only"), q.Get("order")); !ok {
+		if name, songs, from, ok = s.collectList(w, r, q.Get("source"), q.Get("id"), q.Get("name"), picks, q.Get("only"), q.Get("order"), false); !ok {
 			return
 		}
 	}
@@ -340,9 +361,17 @@ func (s *Server) tvQueue(w http.ResponseWriter, r *http.Request) {
 		out = append(out, tvTrack{Online: x.Online, Title: x.Title, Artist: x.Artist, Album: x.Album, DurationMS: x.DurationMS, Cover: x.Cover,
 			Source: x.Source, Origin: x.Origin, ByName: named})
 	}
-	key, rules := s.playlistScope(r, q.Get("source"), q.Get("id"))
+	key, rules := s.playlistScope(r, q.Get("source"), q.Get("id"), q.Get("only"))
 	resume := s.resumeOf(r.Context(), key, rules, songs)
-	writeJSON(w, http.StatusOK, map[string]any{"name": name, "tracks": out, "playlist_id": key, "listening": rules, "resume": resume})
+	body := map[string]any{"name": name, "tracks": out, "playlist_id": key, "listening": rules, "resume": resume}
+	if from != nil {
+		var managers []store.ListManager
+		if s.Store != nil && !from.list.ReadOnly && from.list.ID != "favorites" {
+			managers, _ = s.listManagers(r.Context(), from.list.ID)
+		}
+		body["about"] = s.listAbout(r.Context(), from.list, from.entries, managers)
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 func (s *Server) tvLyrics(w http.ResponseWriter, r *http.Request) {

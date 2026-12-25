@@ -71,7 +71,7 @@ internal fun rememberClock(running: Boolean): MutableFloatState {
 internal fun LivingBrand(mark: Int = 39, text: Int = 21) {
     val t = rememberClock(true)
     Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
-        Image(painterResource(R.drawable.fish_mark), contentDescription = null, modifier = Modifier.size(mark.dp).graphicsLayer {
+        Image(rememberTvBrandPainter(animate = true), contentDescription = null, modifier = Modifier.size(mark.dp).graphicsLayer {
             val s = t.floatValue
             translationY = sin(s * 2f * PI.toFloat() / 3.6f) * 1.6.dp.toPx()
             translationX = sin(s * 2f * PI.toFloat() / 7.2f) * 1.2.dp.toPx()
@@ -87,28 +87,6 @@ internal fun LivingBrand(mark: Int = 39, text: Int = 21) {
                     Offset(x - size.width * .22f, 0f), Offset(x + size.width * .22f, size.height)), blendMode = BlendMode.SrcAtop)
             }
         }, color = Ink, fontSize = text.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-.55).sp)
-    }
-}
-
-/**
- * A band of light that crosses a card once when it takes the focus: the moment of choosing,
- * felt rather than read. Draws only during the sweep.
- */
-internal fun Modifier.sheen(focused: Boolean, radius: Float = 0f): Modifier = composed {
-    val sweep = remember { Animatable(1f) }
-    LaunchedEffect(focused) {
-        if (focused) { sweep.snapTo(0f); sweep.animateTo(1f, tween(950, easing = Settle)) }
-    }
-    drawWithContent {
-        drawContent()
-        val p = sweep.value
-        if (p < 1f) {
-            val w = size.width
-            val x = -w * .5f + (w * 2f) * p
-            val fade = if (p > .7f) (1f - p) / .3f else 1f
-            drawRect(Brush.linearGradient(listOf(Color.Transparent, Color.White.copy(alpha = .16f * fade), Color.Transparent),
-                Offset(x - w * .28f, 0f), Offset(x + w * .08f, size.height)))
-        }
     }
 }
 
@@ -225,7 +203,7 @@ internal fun Intro(done: () -> Unit) {
                     drawRect(Brush.linearGradient(listOf(Color.Transparent, Color.White.copy(alpha = .9f), Color.Transparent),
                         Offset(x - size.width * .25f, 0f), Offset(x + size.width * .1f, size.height)), blendMode = BlendMode.SrcAtop)
                 }
-            }) { Image(painterResource(R.drawable.fish_mark), null, Modifier.fillMaxSize()) }
+            }) { Image(rememberTvBrandPainter(animate = true), null, Modifier.fillMaxSize()) }
             Box(Modifier.height(28.dp))
             Text("TrackFerry", Modifier.graphicsLayer {
                 val e = seg(.45f, 1f)

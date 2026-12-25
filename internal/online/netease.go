@@ -13,10 +13,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"trackferry/internal/names"
 )
 
 // Netease is 网易云音乐. Signed out it plays what is free in full; signed in, what the
@@ -26,9 +29,10 @@ type Netease struct {
 	File   string // where the session is kept, 0600; empty: nowhere
 	Base   string // endpoint override for tests
 
-	mu  sync.Mutex
-	ses neteaseSession
-	key string // the QR login in progress
+	mu        sync.Mutex
+	ses       neteaseSession
+	key       string // the QR login in progress
+	preferOff bool   // 会员优先默认开启；仅在关闭时记为 true
 }
 
 type neteaseSession struct {
@@ -41,11 +45,12 @@ type neteaseSession struct {
 
 // NeteaseAccount is what may be shown of the signed-in account.
 type NeteaseAccount struct {
-	Linked   bool   `json:"linked"`
-	Name     string `json:"name,omitempty"`
-	VIP      bool   `json:"vip"`
-	LinkedMS int64  `json:"linked_ms,omitempty"`
-	Expired  bool   `json:"expired"`
+	Linked    bool   `json:"linked"`
+	Name      string `json:"name,omitempty"`
+	VIP       bool   `json:"vip"`
+	PreferVIP bool   `json:"prefer_vip"`
+	LinkedMS  int64  `json:"linked_ms,omitempty"`
+	Expired   bool   `json:"expired"`
 }
 
 // States of a QR login.
@@ -111,7 +116,28 @@ func (n *Netease) Account() NeteaseAccount {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	s := n.ses
-	return NeteaseAccount{Linked: s.Cookie != "", Name: s.Name, VIP: s.VIP, LinkedMS: s.LinkedMS, Expired: s.Expired}
+	return NeteaseAccount{Linked: s.Cookie != "", Name: s.Name, VIP: s.VIP, PreferVIP: !n.preferOff, LinkedMS: s.LinkedMS, Expired: s.Expired}
+}
+
+// PreferVIP 返回是否开启网易云会员优先（默认开启）。
+func (n *Netease) PreferVIP() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return !n.preferOff
+}
+
+// SetPreferVIP 设置是否开启网易云会员优先。
+func (n *Netease) SetPreferVIP(on bool) {
+	n.mu.Lock()
+	n.preferOff = !on
+	n.mu.Unlock()
+}
+
+// Preferred 实现 Preferred 接口：仅在已登录有效 VIP 账号且开启开关时返回 true。
+func (n *Netease) Preferred() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return !n.preferOff && n.ses.Cookie != "" && !n.ses.Expired && n.ses.VIP
 }
 
 func (n *Netease) cookie() string {
@@ -173,11 +199,14 @@ func (n *Netease) Search(ctx context.Context, q string) ([]Candidate, error) {
 	var r struct {
 		Result struct {
 			Songs []struct {
-				ID int64 `json:"id"`
-				N  text  `json:"name"`
-				Dt int64 `json:"dt"`
-				Ar []struct {
+				ID   int64  `json:"id"`
+				N    text   `json:"name"`
+				Tns  []text `json:"tns"`
+				Alia []text `json:"alia"`
+				Dt   int64  `json:"dt"`
+				Ar   []struct {
 					Name string `json:"name"`
+					Tns  []text `json:"tns"`
 				} `json:"ar"`
 				Fee int `json:"fee"`
 				Al  struct {
@@ -198,12 +227,33 @@ func (n *Netease) Search(ctx context.Context, q string) ([]Candidate, error) {
 	}
 	var out []Candidate
 	for _, s := range r.Result.Songs {
-		var as []string
+		var as, singers []string
 		for _, a := range s.Ar {
 			as = append(as, a.Name)
+			for _, raw := range a.Tns {
+				if t := strings.TrimSpace(unesc(raw)); t != "" {
+					singers = append(singers, t)
+				}
+			}
 		}
-		c := Candidate{Source: "netease", ID: strconv.FormatInt(s.ID, 10), Title: unesc(s.N), Artist: strings.Join(as, "/"),
+		c := Candidate{Source: "netease", ID: strconv.FormatInt(s.ID, 10), Title: unesc(s.N), Artist: strings.Join(as, "/"), singers: singers,
 			Duration: time.Duration(s.Dt) * time.Millisecond, DurationMS: s.Dt, Restricted: s.P.Pl <= 0 || s.P.St < 0}
+		titleNorm := names.Norm(c.Title)
+		for _, raw := range s.Tns {
+			if t := strings.TrimSpace(unesc(raw)); t != "" {
+				if c.Also == "" && names.Norm(t) != titleNorm {
+					c.Also = t
+				}
+				if !slices.Contains(c.also, t) {
+					c.also = append(c.also, t)
+				}
+			}
+		}
+		for _, raw := range s.Alia {
+			if a := strings.TrimSpace(unesc(raw)); a != "" && !slices.Contains(c.also, a) {
+				c.also = append(c.also, a)
+			}
+		}
 		c.Member = s.Fee != 0 && s.Fee != 8
 		c.Album = unesc(s.Al.Name)
 		if s.Al.Pic != "" {

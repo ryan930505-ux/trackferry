@@ -223,6 +223,70 @@ func TestCalendarRejectsBadData(t *testing.T) {
 	}
 }
 
+// 音箱重新绑定后编号变了：正在响的停掉，延后中的到点在新编号上响。
+func TestAlarmFollowsASpeakerLinkedAgain(t *testing.T) {
+	for _, snoozed := range []bool{false, true} {
+		ctx := t.Context()
+		st, err := store.Open(ctx, filepath.Join(t.TempDir(), "t.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		sync := func(id string, at time.Time) {
+			t.Helper()
+			if _, err := st.SyncDevices(ctx, []store.DiscoveredDevice{{DeviceID: id, Name: "卧室", Hardware: "LX06", MiotDID: "11", Account: "home"}}, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		now := time.Now()
+		sync("old", now)
+		a, err := st.CreateAlarm(ctx, store.Alarm{Name: "早安", Enabled: true, DeviceID: "old", RepeatKind: "once", SourceKind: "favorites", SourceRef: "{}", EndMode: "once"}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc := NewService(st, NewCalendar(""), nil)
+		svc.StopDevice = func(context.Context, string) {}
+		played := make(chan string, 4)
+		svc.Play = func(_ context.Context, _ store.Alarm, d store.Device, _ int, _ time.Duration, _ func(takeover.End)) (string, error) {
+			played <- d.DeviceID
+			return "测试曲目", nil
+		}
+		on := func(want string) {
+			t.Helper()
+			select {
+			case got := <-played:
+				if got != want {
+					t.Fatalf("在 %s 上响，应为 %s", got, want)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("没有响")
+			}
+		}
+		if err := svc.Test(ctx, a.ID); err != nil {
+			t.Fatal(err)
+		}
+		on("old")
+		if snoozed {
+			if err := svc.Snooze(ctx, a.ID, 200*time.Millisecond); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sync("new", now.Add(time.Minute))
+		svc.Forget(ctx, "old", "new")
+		state, active := svc.Active()[a.ID]
+		if active != snoozed || snoozed && state.DeviceID != "new" || svc.IsRinging("old") {
+			t.Fatalf("延后=%v：%+v %v", snoozed, state, active)
+		}
+		if snoozed {
+			on("new")
+			svc.Forget(ctx, "new", "") // 删除：不留下任何一条
+			if n := len(svc.Active()); n != 0 {
+				t.Fatalf("删除后还剩 %d 条", n)
+			}
+		}
+	}
+}
+
 // 延后期间把闹钟关掉，到点不应再响。
 func TestSnoozedAlarmHonoursLatestSettings(t *testing.T) {
 	ctx := context.Background()

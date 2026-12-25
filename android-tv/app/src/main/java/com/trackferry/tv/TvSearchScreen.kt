@@ -1,6 +1,7 @@
 package com.trackferry.tv
 
 import androidx.compose.foundation.Image
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -8,7 +9,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,6 +29,7 @@ import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -43,10 +44,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -54,6 +58,7 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -111,8 +116,10 @@ internal fun TvSearchScreen(nas: NasConnection, state: TvSearchState, gutter: Dp
     var retry by remember { mutableStateOf(0) }
     var busy by remember { mutableStateOf(state.request != null && state.loaded != state.request) }
     var error by remember { mutableStateOf("") }
-    val keyboard = LocalSoftwareKeyboardController.current
     val resultFocus = remember { FocusRequester() }
+    val scopeFocus = remember { FocusRequester() } // 当前选中的那个音源
+    val listFocus = remember { FocusRequester() } // 整片结果，落到最上面那一项
+    val nextFocus = remember { FocusRequester() } // 没搜到或出错时的下一步按钮
     val inputFocus = remember { FocusRequester() }
     val grid = rememberLazyGridState()
     val scope = rememberCoroutineScope()
@@ -122,9 +129,9 @@ internal fun TvSearchScreen(nas: NasConnection, state: TvSearchState, gutter: Dp
     fun submit(text: String = state.query, source: TvSearchSource = state.source) {
         val term = text.trim()
         if (term.isEmpty()) return
-        keyboard?.hide()
         state.query = term
         state.source = source
+        error = ""
         state.focused = 0
         state.loaded = null
         state.request = TvSearchRequest(term, source)
@@ -139,9 +146,19 @@ internal fun TvSearchScreen(nas: NasConnection, state: TvSearchState, gutter: Dp
         busy = false
         runCatching { inputFocus.requestFocus() }
     }
+    // 搜的时候焦点停在音源上，有结果再落下去；这期间用户自己走开了就不抢回来
+    var waiting by remember { mutableStateOf(request != null) }
+    var scopeFocused by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         withFrameNanos {}
         if (request == null) runCatching { inputFocus.requestFocus() }
+        else if (state.loaded != request) runCatching { scopeFocus.requestFocus() }
+    }
+    LaunchedEffect(retry) {
+        if (retry == 0) return@LaunchedEffect
+        waiting = true
+        withFrameNanos {}
+        runCatching { scopeFocus.requestFocus() }
     }
     LaunchedEffect(nas, request, retry) {
         if (request == null || request == state.loaded) return@LaunchedEffect
@@ -181,12 +198,23 @@ internal fun TvSearchScreen(nas: NasConnection, state: TvSearchState, gutter: Dp
     // 在线那边也先列歌手和专辑，点开和曲库的一样是一张歌单
     val singersOnline = state.artistsOnline.items.takeIf { request?.source == TvSearchSource.Online }.orEmpty()
     val albumsOnline = state.albumsOnline.items.takeIf { request?.source == TvSearchSource.Online }.orEmpty()
+    var moreFocused by remember { mutableStateOf("") }
+    var fresh by remember(request) { mutableStateOf<Pair<String, Int>?>(null) }
+    val freshFocus = remember { FocusRequester() }
+    LaunchedEffect(fresh) { if (fresh != null) { withFrameNanos {}; freshFocus.take() } }
     fun more(shelves: OnlineShelves) {
         val r = request ?: return
         if (shelves.busy || !shelves.more) return
         shelves.busy = true
         scope.launch {
-            try { shelves.add(withContext(Dispatchers.IO) { nas.onlineShelves(shelves.kind, r.text, shelves.page + 1) }) }
+            try {
+                val page = withContext(Dispatchers.IO) { nas.onlineShelves(shelves.kind, r.text, shelves.page + 1) }
+                val at = shelves.items.size
+                val waitingHere = moreFocused == shelves.kind
+                shelves.add(page)
+                // 还停在「加载更多」上，就落到新来的第一张；没有新的，这张卡片又要没了，就落到最后一张
+                if (waitingHere) fresh = shelves.kind to (if (shelves.items.size > at) at else at - 1)
+            }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { if (e is TvHttpError && e.status == 401) revoked() else shelves.more = false }
             finally { shelves.busy = false }
@@ -195,47 +223,83 @@ internal fun TvSearchScreen(nas: NasConnection, state: TvSearchState, gutter: Dp
     // Songs come after the full-width rows (a heading and a row for each kind, and the songs heading).
     val lead = (if (artists.isNotEmpty() || singersOnline.isNotEmpty()) 2 else 0) + (if (albums.isNotEmpty() || albumsOnline.isNotEmpty()) 2 else 0) + 1
     val landing = remember(request, retry, results) { state.focused.coerceIn(0, (results.size - 1).coerceAtLeast(0)) }
-    LaunchedEffect(request, retry, results) {
-        if (results.getOrNull(landing) == null) return@LaunchedEffect
+    val nothing = result != null && results.isEmpty() && singersOnline.isEmpty() && albumsOnline.isEmpty()
+    LaunchedEffect(request, retry, result) {
+        if (result == null || nothing || !waiting) return@LaunchedEffect
+        waiting = false
         grid.scrollToItem(if (landing == 0) 0 else lead + landing)
         withFrameNanos {}
-        runCatching { resultFocus.requestFocus() }
+        // 前面有歌手、专辑时第一首还在屏幕外，拿不到焦点
+        runCatching { (if (landing == 0) listFocus else resultFocus).requestFocus() }
+    }
+    LaunchedEffect(request, retry, nothing, error) {
+        if (!waiting || !nothing && error.isEmpty()) return@LaunchedEffect
+        waiting = false
+        withFrameNanos {}
+        runCatching { nextFocus.requestFocus() }
     }
     val gap = if (short) 8.dp else 12.dp
+    val canScrollTop by remember { derivedStateOf { grid.firstVisibleItemIndex >= 3 } }
+    BackHandler(canScrollTop) {
+        scope.launch {
+            grid.smoothScrollToTop()
+            withFrameNanos {}
+            runCatching { inputFocus.requestFocus() }
+        }
+    }
     Column(Modifier.fillMaxSize().padding(horizontal = gutter), verticalArrangement = Arrangement.spacedBy(gap)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            StagePanel(Modifier.weight(1f), padding = 5.dp) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) {
-                        TvInput(state.query, { state.query = it.take(100) }, "歌名、歌手、专辑", Modifier.focusRequester(inputFocus), glyph = TvGlyph.Search, inset = false) { submit() }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) {
+                TvInput(state.query, { state.query = it.take(100) }, "歌名、歌手、专辑",
+                    Modifier.focusRequester(inputFocus).focusProperties { down = scopeFocus },
+                    glyph = TvGlyph.Search, ime = ImeAction.Search) { submit() }
+            }
+            if (state.query.isNotEmpty()) GlyphButton("清空搜索", TvGlyph.Close, Modifier.focusProperties { down = scopeFocus }) { clear() }
+        }
+        // 在哪里找：单独一行放在搜索框下面，从搜索框往下、从结果往上都先到这里
+        Row(Modifier.hang(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.onFocusChanged { if (scopeFocused && !it.hasFocus) waiting = false; scopeFocused = it.hasFocus },
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TvSearchSource.entries.forEach { source ->
+                    TvButton(
+                        source.label,
+                        Modifier
+                            .then(if (source == state.source) Modifier.focusRequester(scopeFocus) else Modifier)
+                            .focusProperties { up = inputFocus },
+                        selected = source == state.source,
+                        glyph = if (source == TvSearchSource.Library) TvGlyph.Library else TvGlyph.Globe,
+                    ) {
+                        // 有字就直接去搜，没按输入法上的搜索也一样
+                        if (state.query.isBlank()) state.source = source
+                        else if (source != state.source || !busy) submit(source = source)
                     }
-                    if (state.query.isNotEmpty()) GlyphButton("清空搜索", TvGlyph.Close) { clear() }
                 }
             }
-            StagePanel(padding = 3.dp) {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TvSearchSource.entries.forEach { source ->
-                        StageNav(source.label, if (source == TvSearchSource.Library) TvGlyph.Queue else TvGlyph.Discover, selected = source == state.source) {
-                            if (state.source != source) {
-                                state.source = source
-                                if (state.query.isNotBlank() && request != null) submit(source = source)
-                            } else if (state.query.isNotBlank() && !busy) submit()
-                        }
-                    }
-                }
-            }
+            val typed = state.query.trim()
+            if (typed.isNotEmpty() && typed != request?.text) FitText("选一个，按确认搜「$typed」", color = Muted, fontSize = 14.sp)
         }
         // 在线歌行尾的下载键：能下时才出现，按下后键上写这首到了哪一步
         var acquire by remember { mutableStateOf<TvAcquire?>(null) }
         var acquirePoll by remember { mutableStateOf(0) }
         val missed = remember { mutableStateMapOf<String, Boolean>() } // 没加进队列的，键上写「重试」
-        val hasOnline = results.any { it.id <= 0 }
+        val hasOnline = results.any { it.id <= 0 } || singersOnline.isNotEmpty() || albumsOnline.isNotEmpty()
         LaunchedEffect(nas, hasOnline, acquirePoll) {
             if (!hasOnline) return@LaunchedEffect
+            var retries = 0
             while (true) {
-                try { acquire = withContext(Dispatchers.IO) { nas.acquire() } }
-                catch (e: CancellationException) { throw e }
-                catch (_: Exception) { }
+                try {
+                    acquire = withContext(Dispatchers.IO) { nas.acquire() }
+                    retries = 0
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    if (acquire == null && retries < 2) {
+                        retries++
+                        delay(2_000)
+                        continue
+                    }
+                    return@LaunchedEffect
+                }
                 if (acquire?.tasks?.any { it.active } != true) return@LaunchedEffect
                 delay(3_000)
             }
@@ -260,55 +324,90 @@ internal fun TvSearchScreen(nas: NasConnection, state: TvSearchState, gutter: Dp
         // 长按一首：收藏、加入歌单、转存到曲库
         var acting by remember { mutableStateOf<NasTrack?>(null) }
         acting?.let { t -> TvSongActions(nas, t, onDismiss = { acting = null }, changed = changed) }
+        // 长按在线歌手/专辑卡片：打开、直接播放全部、或全部转存到曲库（与单曲行为对齐）
+        var actingShelf by remember { mutableStateOf<OnlineShelf?>(null) }
+        actingShelf?.let { shelf ->
+            TvOnlineShelfActions(
+                nas = nas,
+                shelf = shelf,
+                canAcquire = acquire?.let { it.on && it.ready } == true,
+                onOpen = { actingShelf = null; open(shelf.collection) },
+                onPlay = { tracks -> actingShelf = null; playInOrder(tracks, 0) },
+                onAcquired = { a -> acquire = a; acquirePoll++ },
+                onDismiss = { actingShelf = null },
+            )
+        }
+        val padPx = with(androidx.compose.ui.platform.LocalDensity.current) { 8.dp.toPx() }
         when {
             request == null -> SearchLanding(state.recent) { submit(it.text, it.source) }
             error.isNotEmpty() -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(error, color = Accent, fontSize = 16.sp)
-                TvButton("再搜一次", primary = true) { submit(request.text, request.source) }
+                TvButton("再搜一次", Modifier.hang().focusRequester(nextFocus), primary = true) { submit(request.text, request.source) }
             }
             busy || result == null -> Text("正在${if (request.source == TvSearchSource.Online) "在线音源" else "曲库"}里找「${request.text}」…", color = Muted, fontSize = 16.sp)
-            results.isEmpty() && singersOnline.isEmpty() && albumsOnline.isEmpty() -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            nothing -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(if (request.source == TvSearchSource.Library) "曲库里没有找到「${request.text}」" else "在线音源也没有找到「${request.text}」", color = Ink, fontSize = 20.sp)
-                if (request.source == TvSearchSource.Library) TvButton("去在线音源找", primary = true) { submit(request.text, TvSearchSource.Online) }
+                if (request.source == TvSearchSource.Library) TvButton("去在线音源找", Modifier.hang().focusRequester(nextFocus), primary = true) { submit(request.text, TvSearchSource.Online) }
             }
-            else -> LazyVerticalGrid(GridCells.Fixed(2), Modifier.fillMaxSize().focusRestorer(), state = grid,
+            // 从最上面一排往上，不管在左列还是右列都回到音源那一行
+            else -> Box(Modifier.focusRequester(listFocus).focusProperties { onExit = { if (requestedFocusDirection == FocusDirection.Up) scopeFocus.requestFocus() } }.focusGroup()) {
+            TvAnchorScrolling(keepInViewOnly = true, paddingPx = padPx) {
+            LazyVerticalGrid(GridCells.Fixed(2), Modifier.fillMaxSize().focusRestorer(), state = grid,
                 contentPadding = PaddingValues(vertical = 4.dp, horizontal = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 for (shelves in listOf(state.artistsOnline, state.albumsOnline)) {
                     val shown = if (shelves.kind == "artist") singersOnline else albumsOnline
                     if (shown.isEmpty()) continue
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        SearchHeading(if (shelves.kind == "artist") "歌手" else "专辑", if (shelves.total > 0) "共 ${shelves.total} ${if (shelves.kind == "artist") "位" else "张"}，往右翻到底接着加载" else "")
+                    item(span = { GridItemSpan(maxLineSpan) }, contentType = "head") {
+                        SearchHeading(
+                            if (shelves.kind == "artist") "歌手" else "专辑",
+                            listOfNotNull(
+                                if (shelves.total > 0) "共 ${shelves.total} ${if (shelves.kind == "artist") "位" else "张"}" else null,
+                                "点开看歌曲与下载 · 菜单键快捷播放或全部转存",
+                            ).joinToString(" · "),
+                        )
                     }
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
-                            keyedItems(shown, key = { "o/${it.list}" }) { OnlineShelfCard(nas, it, short) { open(it.collection) } }
-                            if (shelves.more) item(key = "o/${shelves.kind}/more") { MoreCard(short, shelves.busy) { more(shelves) } }
+                    item(span = { GridItemSpan(maxLineSpan) }, contentType = "shelf_row") {
+                        TvAnchorScrolling(keepInViewOnly = true, paddingPx = padPx) {
+                            LazyRow(Modifier.focusBleed(), horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(vertical = 9.dp, horizontal = FocusBleed)) {
+                                keyedItemsIndexed(shown, key = { _, it -> "o/${it.list}" }) { i, it ->
+                                    OnlineShelfCard(nas, it, short, if (fresh == shelves.kind to i) Modifier.focusRequester(freshFocus) else Modifier, hold = { actingShelf = it }) { open(it.collection) }
+                                }
+                                if (shelves.more) item(key = "o/${shelves.kind}/more") { MoreCard(short, shelves.busy, { on -> if (on) moreFocused = shelves.kind else if (moreFocused == shelves.kind) moreFocused = "" }) { more(shelves) } }
+                            }
                         }
                     }
                 }
                 if (artists.isNotEmpty()) {
-                    item(span = { GridItemSpan(maxLineSpan) }) { SearchHeading("歌手") }
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
-                            keyedItems(artists, key = { "a/${it.name}" }) { SearchCollection(nas, it, round = true, short = short) { open(it) } }
+                    item(span = { GridItemSpan(maxLineSpan) }, contentType = "head") { SearchHeading("歌手") }
+                    item(span = { GridItemSpan(maxLineSpan) }, contentType = "shelf_row") {
+                        TvAnchorScrolling(keepInViewOnly = true, paddingPx = padPx) {
+                            LazyRow(Modifier.focusBleed(), horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(vertical = 9.dp, horizontal = FocusBleed)) {
+                                keyedItems(artists, key = { "a/${it.name}" }) { SearchCollection(nas, it, round = true, short = short) { open(it) } }
+                            }
                         }
                     }
                 }
                 if (albums.isNotEmpty()) {
-                    item(span = { GridItemSpan(maxLineSpan) }) { SearchHeading("专辑") }
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
-                            keyedItems(albums, key = { "b/${it.id}" }) { SearchCollection(nas, it, round = false, short = short) { open(it) } }
+                    item(span = { GridItemSpan(maxLineSpan) }, contentType = "head") { SearchHeading("专辑") }
+                    item(span = { GridItemSpan(maxLineSpan) }, contentType = "shelf_row") {
+                        TvAnchorScrolling(keepInViewOnly = true, paddingPx = padPx) {
+                            LazyRow(Modifier.focusBleed(), horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(vertical = 9.dp, horizontal = FocusBleed)) {
+                                keyedItems(albums, key = { "b/${it.id}" }) { SearchCollection(nas, it, round = false, short = short) { open(it) } }
+                            }
                         }
                     }
                 }
-                item(span = { GridItemSpan(maxLineSpan) }) {
+                item(span = { GridItemSpan(maxLineSpan) }, contentType = "head") {
                     val count = if (results.size == 50 && request.source == TvSearchSource.Library) "50+" else results.size.toString()
                     val unavailable = result.unavailable
                     SearchHeading("歌曲  $count", if (unavailable.isNotEmpty()) "${unavailable.joinToString("、", transform = { tvSourceName(it) })}这次没有回应" else "")
                 }
-                keyedItemsIndexed(results, key = { index, track -> "${track.online}/${track.id}/$index" }) { index, track ->
+                keyedItemsIndexed(
+                    results,
+                    key = { index, track -> "${track.online}/${track.id}/$index" },
+                    contentType = { _, _ -> "search_hit" },
+                ) { index, track ->
                     val canGet = track.id <= 0 && acquire?.let { it.on && it.ready } == true
                     val task = if (track.id <= 0) taskOf(track) else null
                     val key = when {
@@ -323,6 +422,8 @@ internal fun TvSearchScreen(nas: NasConnection, state: TvSearchState, gutter: Dp
                         if (!track.restricted) { state.focused = index; playOne(track) }
                     }
                 }
+            }
+            }
             }
         }
     }
@@ -339,12 +440,15 @@ private fun SearchHeading(title: String, note: String = "") {
 @Composable
 private fun SearchLanding(recent: List<TvSearchRequest>, again: (TvSearchRequest) -> Unit) {
     Column(Modifier.fillMaxWidth().padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Text("按确认键输入；曲库没有的可切到在线音源", color = Muted, fontSize = 15.sp)
+        Text("先在曲库里找，没有的再选「在线音源」", color = Muted, fontSize = 15.sp)
         if (recent.isNotEmpty()) {
             Text("最近搜过", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            LazyRow(Modifier.hang().focusBleed(), horizontalArrangement = Arrangement.spacedBy(9.dp), contentPadding = PaddingValues(horizontal = FocusBleed)) {
                 keyedItems(recent, key = { "${it.source}/${it.text}" }) { entry ->
-                    StageNav("${entry.text.take(16)}${if (entry.source == TvSearchSource.Online) " · 在线" else ""}", TvGlyph.Search) { again(entry) }
+                    TvButton(
+                        label = "${entry.text.take(16)}${if (entry.source == TvSearchSource.Online) " · 在线" else ""}",
+                        glyph = TvGlyph.Search,
+                    ) { again(entry) }
                 }
             }
         }
@@ -356,16 +460,17 @@ private fun SearchCollection(nas: NasConnection, item: Collection, round: Boolea
     val bitmap = rememberArtwork(nas, item.cover)
     var focused by remember { mutableStateOf(false) }
     val side = if (short) 84.dp else 112.dp
+    val artShape = if (round) CircleShape else RoundedCornerShape(10.dp)
     Surface(onClick = open, modifier = Modifier.tapToClick(onClick = open).width(side + 12.dp).onFocusChanged { focused = it.isFocused },
-        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
-        colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color.White.copy(alpha = .08f)),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f, pressedScale = .99f)) {
-        Column(Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(5.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            val shape = if (round) CircleShape else RoundedCornerShape(10.dp)
-            Box(Modifier.size(side).clip(shape).border(if (focused) 2.dp else 1.dp, if (focused) StageGlass else SolidColor(Color(0x22FFFFFF)), shape)) {
+        shape = ClickableSurfaceDefaults.shape(OpenShape),
+        colors = clearSurfaceColors(),
+        border = clearSurfaceBorder(),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f, pressedScale = .99f)) {
+        Column(Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.size(side).coverFocus(focused, artShape).clip(artShape)) {
                 FerryCover(item.title, bitmap, Modifier.fillMaxSize(), radius = 0)
             }
-            FitText(item.title, color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            FitText(item.title, color = if (focused) Ink else Ink.copy(alpha = .90f), fontSize = 13.sp, fontWeight = FontWeight.Medium)
             if (!round && item.artist.isNotBlank()) FitText(item.artist, color = Muted, fontSize = 11.sp)
         }
     }
@@ -396,68 +501,184 @@ private fun SearchHit(nas: NasConnection, track: NasTrack, modifier: Modifier, h
                       download: String? = null, onDownload: () -> Unit = {}, open: () -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            StageTile(modifier.weight(1f), quiet = true, onLongClick = hold, onClick = open) {
+            FerryTile(modifier.weight(1f), quiet = true, onLongClick = hold, onClick = open) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     ResultArtwork(nas, track, Modifier.size(36.dp))
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                        FitText(track.title, color = Ink.copy(alpha = if (track.restricted) .68f else 1f), fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                        FitText(track.title + if (track.also.isBlank()) "" else "（${track.also}）", color = Ink.copy(alpha = if (track.restricted) .68f else 1f), fontSize = 16.sp, fontWeight = FontWeight.Medium)
                         FitText(listOf(track.artist.ifBlank { "没有歌手信息" }, track.album, if (track.dead.isNotEmpty()) "放不了" else if (track.restricted) "要会员" else track.note)
                             .filter { it.isNotBlank() }.joinToString(" · "), color = Muted, fontSize = 12.sp)
                     }
-                    // 出自哪家：原始平台的图标和名字，Subsonic 服务器作角标
-                    if (track.source.isNotBlank()) SourceTag(track.source, track.origin, Modifier.widthIn(max = 150.dp))
+                    MvTag(track.id)
+                    // 曲库和在线分开搜：曲库结果不用再标，在线歌写出自哪家
+                    TrackOrigin(track, Modifier.widthIn(max = 150.dp), mixed = false)
                     if (track.duration > 0) Text(clock(track.duration), color = Muted, fontSize = 12.sp)
                     StageIcon(if (track.restricted) TvGlyph.Lock else TvGlyph.Play, Modifier.size(14.dp), if (track.restricted) Accent else Teal)
                 }
             }
-            // 转存到曲库：null 是下不了，不占位；空字符串只画图标；其余写这首到了哪一步
-            if (download != null) StageTile(Modifier, quiet = true, onClick = onDownload) {
-                Row(Modifier.height(46.dp).padding(horizontal = 10.dp), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                    StageIcon(TvGlyph.Download, Modifier.size(16.dp), if (download == "没下成" || download == "重试") Accent else Teal)
-                    if (download.isNotEmpty()) Text(download, color = Muted, fontSize = 12.sp, maxLines = 1, softWrap = false)
-                }
+            // 转存到曲库 + 更多操作（遥控器往右一按直达，或直接按菜单键）
+            if (download != null) {
+                RowActionIcon(
+                    label = if (download.isEmpty()) "转存到曲库" else download,
+                    glyph = TvGlyph.Download,
+                    tint = if (download == "没下成" || download == "重试") Accent else Teal,
+                    text = download,
+                    onClick = onDownload,
+                )
             }
+            RowActionIcon(
+                label = "更多操作",
+                glyph = TvGlyph.More,
+                tint = Ink.copy(alpha = 0.72f),
+                onClick = hold,
+            )
         }
-        Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(1.dp).background(Color.White.copy(alpha = .08f)))
+        Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(0.75.dp).background(Color.White.copy(alpha = .07f)))
     }
 }
 
-/** 在线搜到的歌手、专辑卡片：样子和曲库的一样，下面写出自哪家、几首、哪年。 */
+/** 在线搜到的歌手、专辑卡片：点开进列表，长按可直接播放或整张转存到曲库。 */
 @Composable
-private fun OnlineShelfCard(nas: NasConnection, shelf: OnlineShelf, short: Boolean, open: () -> Unit) {
+private fun OnlineShelfCard(nas: NasConnection, shelf: OnlineShelf, short: Boolean, modifier: Modifier = Modifier, hold: () -> Unit, open: () -> Unit) {
     val bitmap = rememberArtwork(nas, shelf.cover)
     var focused by remember { mutableStateOf(false) }
     val side = if (short) 84.dp else 112.dp
     val artist = shelf.kind == "artist"
-    Surface(onClick = open, modifier = Modifier.tapToClick(onClick = open).width(side + 12.dp).onFocusChanged { focused = it.isFocused },
-        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
-        colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color.White.copy(alpha = .08f)),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f, pressedScale = .99f)) {
-        Column(Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(5.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            val shape = if (artist) CircleShape else RoundedCornerShape(10.dp)
-            Box(Modifier.size(side).clip(shape).border(if (focused) 2.dp else 1.dp, if (focused) StageGlass else SolidColor(Color(0x22FFFFFF)), shape)) {
+    val artShape = if (artist) CircleShape else RoundedCornerShape(10.dp)
+    Surface(onClick = open, onLongClick = hold, modifier = modifier.tapToClick(onLongClick = hold, onClick = open).onMenuKey(hold).width(side + 12.dp).onFocusChanged { focused = it.isFocused },
+        shape = ClickableSurfaceDefaults.shape(OpenShape),
+        colors = clearSurfaceColors(),
+        border = clearSurfaceBorder(),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f, pressedScale = .99f)) {
+        Column(Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.size(side).coverFocus(focused, artShape).clip(artShape)) {
                 FerryCover(shelf.name, bitmap, Modifier.fillMaxSize(), radius = 0)
             }
-            FitText(shelf.name, color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            FitText(shelf.name, color = if (focused) Ink else Ink.copy(alpha = .90f), fontSize = 13.sp, fontWeight = FontWeight.Medium)
             if (!artist && shelf.artist.isNotBlank()) FitText(shelf.artist, color = Muted, fontSize = 11.sp)
             val year = if (shelf.released > 0) java.util.Calendar.getInstance().apply { timeInMillis = shelf.released }.get(java.util.Calendar.YEAR).toString() else ""
-            FitText(listOf(tvSourceName(shelf.source), if (shelf.songs > 0) "${shelf.songs} 首" else "", if (artist) "" else year).filter { it.isNotBlank() }.joinToString("  "),
-                color = Muted, fontSize = 11.sp)
+            SourceTag(shelf.source, shelf.origin, size = 13.dp, text = 11.sp)
+            val facts = listOf(if (shelf.songs > 0) "${shelf.songs} 首" else "", if (artist) "" else year).filter { it.isNotBlank() }.joinToString("  ")
+            if (facts.isNotEmpty()) FitText(facts, color = Muted, fontSize = 11.sp)
+        }
+    }
+}
+
+/** 长按在线歌手/专辑卡片弹出的快捷操作：打开列表、直接播放全部、整张转存到曲库。 */
+@Composable
+private fun TvOnlineShelfActions(
+    nas: NasConnection,
+    shelf: OnlineShelf,
+    canAcquire: Boolean,
+    onOpen: () -> Unit,
+    onPlay: (List<NasTrack>) -> Unit,
+    onAcquired: (TvAcquire) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        val first = remember { FocusRequester() }
+        val scope = rememberCoroutineScope()
+        var busy by remember { mutableStateOf(false) }
+        var said by remember { mutableStateOf("") }
+        LaunchedEffect(Unit) { withFrameNanos {}; runCatching { first.requestFocus() } }
+        Box(Modifier.fillMaxSize().background(DialogScrim), contentAlignment = Alignment.Center) {
+            val shape = RoundedCornerShape(24.dp)
+            Column(
+                Modifier
+                    .widthIn(max = 560.dp)
+                    .fillMaxWidth(.50f)
+                    .glass(shape, GlassStyle.Dense)
+                    .padding(horizontal = 26.dp, vertical = 22.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Column(Modifier.padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    FitText(shelf.name, color = Ink, fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
+                    FitText(
+                        listOf(
+                            if (shelf.kind == "artist") "在线歌手" else "在线专辑",
+                            shelf.artist.takeIf { shelf.kind != "artist" }.orEmpty(),
+                            tvSourceName(shelf.source, shelf.origin),
+                            if (shelf.songs > 0) "${shelf.songs} 首" else "",
+                        ).filter { it.isNotBlank() }.joinToString(" · "),
+                        color = Muted,
+                        fontSize = 13.5.sp,
+                    )
+                }
+                FerryTile(Modifier.fillMaxWidth().focusRequester(first), enabled = !busy, onClick = onOpen) {
+                    Row(Modifier.padding(horizontal = 16.dp, vertical = 11.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        StageIcon(TvGlyph.Queue, Modifier.size(18.dp), Ink)
+                        FitText("打开歌曲列表", Modifier.weight(1f), color = Ink, fontSize = 17.sp)
+                    }
+                }
+                FerryTile(Modifier.fillMaxWidth(), enabled = !busy, onClick = {
+                    busy = true; said = ""
+                    scope.launch {
+                        try {
+                            val tracks = withContext(Dispatchers.IO) { nas.listeningQueue(shelf.collection).tracks }
+                            if (tracks.isEmpty()) said = "里面没有可播放的歌曲" else onPlay(tracks)
+                        } catch (e: CancellationException) { throw e }
+                        catch (e: Exception) { said = e.tvMessage("暂时取不到歌曲") }
+                        finally { busy = false }
+                    }
+                }) {
+                    Row(Modifier.padding(horizontal = 16.dp, vertical = 11.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        StageIcon(TvGlyph.Play, Modifier.size(18.dp), Ink)
+                        FitText("直接播放全部", Modifier.weight(1f), color = Ink, fontSize = 17.sp)
+                    }
+                }
+                if (canAcquire) {
+                    FerryTile(Modifier.fillMaxWidth(), enabled = !busy, onClick = {
+                        busy = true; said = ""
+                        scope.launch {
+                            try {
+                                val tracks = withContext(Dispatchers.IO) { nas.listeningQueue(shelf.collection).tracks }
+                                val online = tracks.filter { it.id <= 0 }
+                                if (online.isEmpty()) {
+                                    said = "里面没有可转存的在线歌曲"
+                                } else {
+                                    val result = runInterruptible(Dispatchers.IO) { nas.enqueueAcquireBatch(online) }
+                                    onAcquired(result.overview)
+                                    said = result.message
+                                }
+                            } catch (e: CancellationException) { throw e }
+                            catch (e: Exception) { said = e.tvMessage("暂时无法转存") }
+                            finally { busy = false }
+                        }
+                    }) {
+                        Row(Modifier.padding(horizontal = 16.dp, vertical = 11.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            StageIcon(TvGlyph.Download, Modifier.size(18.dp), Teal)
+                            FitText("全部转存到曲库", Modifier.weight(1f), color = Ink, fontSize = 17.sp)
+                        }
+                    }
+                }
+                FerryTile(Modifier.fillMaxWidth(), onClick = onDismiss) {
+                    Row(Modifier.padding(horizontal = 16.dp, vertical = 11.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        StageIcon(TvGlyph.Close, Modifier.size(18.dp), Ink)
+                        FitText("关闭", Modifier.weight(1f), color = Ink, fontSize = 17.sp)
+                    }
+                }
+                if (said.isNotBlank() || busy) Text(if (busy) "正在处理…" else said, color = if (busy) Muted else Ink, fontSize = 14.sp)
+            }
         }
     }
 }
 
 /** 一排最后的「加载更多」：按下接着要下一页，和网页的加载更多一样。 */
 @Composable
-private fun MoreCard(short: Boolean, busy: Boolean, load: () -> Unit) {
+private fun MoreCard(short: Boolean, busy: Boolean, onFocus: (Boolean) -> Unit, load: () -> Unit) {
     val side = if (short) 84.dp else 112.dp
-    Surface(onClick = load, modifier = Modifier.tapToClick(onClick = load).width(side + 12.dp),
+    var focused by remember { mutableStateOf(false) }
+    Surface(onClick = load, modifier = Modifier.tapToClick(onClick = load).width(side + 12.dp).onFocusChanged { focused = it.isFocused; onFocus(it.isFocused) },
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
-        colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color.White.copy(alpha = .08f)),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f, pressedScale = .99f)) {
-        Column(Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(5.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(Modifier.size(side).clip(RoundedCornerShape(10.dp)).border(1.dp, SolidColor(Color(0x22FFFFFF)), RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
-                Text(if (busy) "正在加载…" else "加载更多", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        colors = clearSurfaceColors(),
+        border = clearSurfaceBorder(),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f, pressedScale = .99f)) {
+        Box(Modifier.padding(6.dp).height(side), contentAlignment = Alignment.Center) {
+            Box(Modifier.height(36.dp).lightMark(focused).padding(horizontal = 11.dp), contentAlignment = Alignment.Center) {
+                Text(if (busy) "正在加载…" else "加载更多", color = if (focused) Ink else Ink.copy(alpha = .74f), fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
             }
         }
     }

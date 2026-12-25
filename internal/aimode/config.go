@@ -3,11 +3,14 @@ package aimode
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
+
+	"trackferry/internal/intent"
 )
 
 type Provider struct {
@@ -30,12 +33,14 @@ type DevicePrefs struct {
 }
 
 type Config struct {
-	Enabled  bool   `json:"enabled"`
-	Phrase   string `json:"phrase"`
-	Identity string `json:"identity"`
-	Prompt   string `json:"prompt"`
-	WaitCue  bool   `json:"wait_cue"`
-	Music    bool   `json:"music_skill"`
+	Enabled bool   `json:"enabled"`
+	Phrase  string `json:"phrase"`
+	// Triggers begin a single question. nil in a save is a client that does not know them.
+	Triggers []string `json:"triggers"`
+	Identity string   `json:"identity"`
+	Prompt   string   `json:"prompt"`
+	WaitCue  bool     `json:"wait_cue"`
+	Music    bool     `json:"music_skill"`
 	// IdleExit ends AI mode when no new question arrives; off keeps it until 退出口令.
 	IdleExit bool          `json:"idle_exit"`
 	Chat     Provider      `json:"chat"`
@@ -46,7 +51,7 @@ type Config struct {
 
 func defaults() Config {
 	return Config{
-		Phrase: "超级变化形态", Identity: "你是 TrackFerry 的家庭语音助手。",
+		Phrase: "超级变化形态", Triggers: []string{"请问", "问一下"}, Identity: "你是 TrackFerry 的家庭语音助手。",
 		Prompt: "先给结论，再用一两句自然口语解释。用用户提问时的语言，避免每轮都打招呼。", WaitCue: true, Music: true,
 		Chat: Provider{Kind: "responses", URL: "https://api.openai.com/v1"}, Speech: Voice{Provider: Provider{Kind: "xiaoai"}}, Devices: []DevicePrefs{},
 	}
@@ -101,10 +106,38 @@ func writeConfig(path string, c Config) error {
 	return os.Rename(f.Name(), path)
 }
 
+// cleanTriggers drops blanks and repeats.
+func cleanTriggers(list []string) []string {
+	out, seen := []string{}, map[string]bool{}
+	for _, t := range list {
+		t = strings.TrimSpace(t)
+		if key := phrase(t); t != "" && !seen[key] {
+			seen[key] = true
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
 func (c Config) validate() error {
 	normalized := phrase(c.Phrase)
 	if n := utf8.RuneCountInString(normalized); n < 3 || n > 30 || isExit(normalized) {
 		return errors.New("进入口令需要 3 至 30 个字，且与退出口令不同")
+	}
+	if len(c.Triggers) > 8 {
+		return errors.New("一句话提问的开头最多 8 个")
+	}
+	for _, t := range c.Triggers {
+		key := phrase(t)
+		if n := utf8.RuneCountInString(key); n < 2 || n > 10 {
+			return fmt.Errorf("一句话提问的开头「%s」需要 2 至 10 个字", t)
+		}
+		if key == normalized || isExit(key) {
+			return fmt.Errorf("一句话提问的开头「%s」不能和进入、退出口令一样", t)
+		}
+		if intent.Spoken(key).Music() || intent.Spoken(key+"晴天").Music() {
+			return fmt.Errorf("「%s」是点歌或控制播放的说法，不能用来提问", t)
+		}
 	}
 	if utf8.RuneCountInString(c.Identity) > 200 || len(c.Prompt) > 6000 || len(c.Devices) > 32 {
 		return errors.New("提示词或配置的音箱数量超出上限")

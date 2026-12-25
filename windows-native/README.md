@@ -1,6 +1,12 @@
 # TrackFerry Windows 原生端
 
-> 碰到问题请在设置页导出诊断包，到 Issues 反馈。
+[文档首页](../docs/README.md) · [上一篇 · 安卓](../android-native/README.md) · [下一篇 · 电视](../android-tv/README.md)
+
+在网页「设置 → 关于 → 下载客户端」下载 Windows 安装包。[连接与更新](../docs/usage.md#安装与更新原生客户端)
+
+<img src="../docs/images/poster-windows.webp" alt="Windows 的沉浸舞台显示《葡萄成熟时》的封面和歌词，后面是曲库窗口" width="100%">
+
+排查这台电脑的播放或连接问题时，用「本机诊断日志」。排查服务器问题时，导出[服务端诊断包](../docs/usage.md#备份和诊断)。检查并去掉个人信息后，再到 [Issues](https://github.com/madrays/trackferry/issues) 反馈。
 
 Windows 10（2004）及以上的桌面客户端，按当前用户安装，不需要管理员权限。发版提供 x64 安装包 `trackferry-windows-<版本>-x64-setup.exe`。首次安装若看到「已保护你的电脑」，核对文件来源后点「更多信息」→「仍要运行」。
 
@@ -8,8 +14,16 @@ Windows 10（2004）及以上的桌面客户端，按当前用户安装，不需
 
 - 「此刻」首页、曲库、榜单、歌单、收藏、热评、沉浸舞台，和网页同一套数据。
 - 本机通过 WASAPI 出声，或推到音箱、电视、DLNA、Chromecast，并双向接力。
+- 有 MV 的歌可以在播放页里看，用系统自带的解码器；缺解码器时先说明，歌不断。
 - 局域网自动发现服务端；先显示本机曲库快照，再在后台同步。
 - 家庭成员各自登录；「设置 → 版本与更新」里更新这台电脑，管理员还能更新服务端。安装包先核对发布签名再运行。
+
+<p align="center">
+  <img src="../docs/images/frame-w-now.webp" alt="「此刻」里的本机播放、家中设备和随手翻到的歌" width="49%">
+  <img src="../docs/images/frame-w-library.webp" alt="曲库的专辑墙和底部播放条" width="49%">
+</p>
+
+<p align="center"><img src="../docs/images/frame-w-stage.webp" alt="沉浸舞台左侧的圆形封面和右侧高亮的当前歌词" width="680"></p>
 
 ## 技术栈
 

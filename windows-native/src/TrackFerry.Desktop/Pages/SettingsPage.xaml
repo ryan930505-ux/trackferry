@@ -273,13 +273,14 @@
                                 <controls:MorphIcon Kind="Folder" Size="15" Foreground="{ThemeResource TfStoneHiBrush}" />
                                 <StackPanel Spacing="1">
                                     <TextBlock Text="音乐文件夹" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TfInkBrush}" />
-                                    <TextBlock Text="打开后扫描挂进来的音乐文件夹，读标签、封面和歌词" FontSize="11.5" Foreground="{ThemeResource TfInk3Brush}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="想加几个文件夹都行，读标签、封面和歌词" FontSize="11.5" Foreground="{ThemeResource TfInk3Brush}" TextTrimming="CharacterEllipsis" />
                                 </StackPanel>
                             </StackPanel>
                             <TextBlock x:Name="FolderStateText" Grid.Column="1" Text="未开启" HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="12.5" Foreground="{ThemeResource TfInk2Brush}" Margin="0,0,8,0" />
                         </Grid>
                     </Expander.Header>
                     <StackPanel Spacing="12" Padding="4,4">
+                        <StackPanel x:Name="MusicFolderRows" Spacing="8" Visibility="Collapsed" />
                         <TextBlock x:Name="FolderStatusNoteText" Text="" FontSize="12" Foreground="{ThemeResource TfInk2Brush}" TextWrapping="Wrap" Visibility="Collapsed" />
                         <Grid ColumnSpacing="16">
                             <Grid.ColumnDefinitions>
@@ -619,7 +620,7 @@
                 </Expander>
 
                 <!-- 听歌识别（8 项完整间隔 + 条件显隐 + NAS 时区比对 + 真实提交） -->
-                <Expander HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" CornerRadius="14" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}">
+                <Expander x:Name="ListeningExpander" IsEnabled="False" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" CornerRadius="14" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}">
                     <Expander.Header>
                         <Grid Padding="0,6" ColumnSpacing="16">
                             <Grid.ColumnDefinitions>
@@ -754,9 +755,10 @@
                         </StackPanel>
                     </StackPanel>
                 </Expander>
+                <Button x:Name="RetryListeningBtn" Content="听歌识别读取失败，点击重试" Visibility="Collapsed" Click="OnRetrySettingsGroupClick" />
 
                 <!-- 连续播放（9 项完整续播时长含 3h 默认和 6h + 条件显隐 + 真实提交） -->
-                <Expander HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" CornerRadius="14" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}">
+                <Expander x:Name="PlayingExpander" IsEnabled="False" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" CornerRadius="14" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}">
                     <Expander.Header>
                         <Grid Padding="0,6" ColumnSpacing="16">
                             <Grid.ColumnDefinitions>
@@ -832,6 +834,71 @@
                         </Grid>
                     </StackPanel>
                 </Expander>
+                <Button x:Name="RetryPlayingBtn" Content="连续播放读取失败，点击重试" Visibility="Collapsed" Click="OnRetrySettingsGroupClick" />
+
+                <!-- 非音乐放行词白名单（自定义儿歌/故事/电台等不拦给小爱原生处理） -->
+                <Expander x:Name="NonMusicExpander" IsEnabled="False" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" CornerRadius="14" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}">
+                    <Expander.Header>
+                        <Grid Padding="0,6" ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                                <FontIcon Glyph="&#xE71C;" FontSize="15" Foreground="{ThemeResource TfStoneHiBrush}" />
+                                <StackPanel Spacing="1">
+                                    <TextBlock Text="非音乐放行词" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TfInkBrush}" />
+                                    <TextBlock Text="命中这些词的口令直接放行，交给小爱原生播放（如米小圈、小猪佩奇、凯叔）" FontSize="11.5" Foreground="{ThemeResource TfInk3Brush}" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                            </StackPanel>
+                            <TextBlock x:Name="NonMusicSummaryText" Grid.Column="1" Text="仅内置" HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="12.5" Foreground="{ThemeResource TfInk2Brush}" Margin="0,0,8,0" />
+                        </Grid>
+                    </Expander.Header>
+                    <StackPanel Spacing="12" Padding="4,4">
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="NonMusicInputBox" PlaceholderText="输入放行词，可用逗号或空格一次添加多个（如：米小圈, 凯叔, 小猪佩奇）" KeyDown="OnNonMusicInputKeyDown" />
+                            <Button Grid.Column="1" Style="{StaticResource TfPrimaryButtonStyle}" x:Name="NonMusicAddBtn" Content="添加" Click="OnNonMusicAddClick" />
+                        </Grid>
+
+                        <StackPanel Spacing="4">
+                            <TextBlock Text="常见推荐（点击快速添加）：" FontSize="11.5" Foreground="{ThemeResource TfInk3Brush}" />
+                            <StackPanel x:Name="NonMusicQuickStack" Orientation="Horizontal" Spacing="6" />
+                        </StackPanel>
+
+                        <StackPanel Spacing="6">
+                            <Grid>
+                                <TextBlock x:Name="NonMusicCustomHeaderText" Text="已添加（0）" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource TfInkBrush}" VerticalAlignment="Center" />
+                                <Button x:Name="NonMusicClearBtn" HorizontalAlignment="Right" Content="清空自定义" Click="OnNonMusicClearClick" FontSize="11.5" Padding="10,3" CornerRadius="8" Visibility="Collapsed" />
+                            </Grid>
+                            <StackPanel x:Name="NonMusicCustomRows" Spacing="6" />
+                        </StackPanel>
+
+                        <Border Height="1" Background="{ThemeResource TfLineBrush}" />
+
+                        <StackPanel Spacing="6">
+                            <TextBlock Text="试一句（实时验证是否会放行给小爱）" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource TfInkBrush}" />
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBox x:Name="NonMusicTestBox" PlaceholderText="例如：播放米小圈上学记" KeyDown="OnNonMusicTestKeyDown" />
+                                <Button Grid.Column="1" Content="测试" Click="OnNonMusicTestClick" CornerRadius="10" Padding="14,6" />
+                            </Grid>
+                            <TextBlock x:Name="NonMusicTestResultText" FontSize="12" Foreground="{ThemeResource TfInk2Brush}" TextWrapping="Wrap" Visibility="Collapsed" />
+                        </StackPanel>
+
+                        <StackPanel Spacing="4">
+                            <Button x:Name="NonMusicToggleBuiltinBtn" Content="查看系统内置放行词" Click="OnNonMusicToggleBuiltinClick" Background="Transparent" BorderThickness="0" Padding="0,2" Foreground="{ThemeResource TfInk3Brush}" FontSize="12" />
+                            <TextBlock x:Name="NonMusicBuiltinText" FontSize="11.5" Foreground="{ThemeResource TfInk3Brush}" TextWrapping="Wrap" Visibility="Collapsed" />
+                        </StackPanel>
+                    </StackPanel>
+                </Expander>
+                <Button x:Name="RetryNonMusicBtn" Content="非音乐放行词读取失败，点击重试" Visibility="Collapsed" Click="OnRetryNonMusicClick" />
             </StackPanel>
 
             <!-- ==================== 分组 4：找歌 ==================== -->
@@ -867,6 +934,17 @@
                                 <Button Content="Cookie 登录" Click="OnNeteaseCookieLoginClick" CornerRadius="10" />
                                 <Button x:Name="NeteaseLogoutBtn" Content="退出网易云" Click="OnNeteaseLogoutClick" CornerRadius="10" Visibility="Collapsed" />
                             </StackPanel>
+                            <Grid x:Name="NeteasePreferRow" ColumnSpacing="16" Visibility="Collapsed">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Spacing="2">
+                                    <TextBlock Text="会员优先" FontSize="13.5" FontWeight="SemiBold" Foreground="{ThemeResource TfInkBrush}" />
+                                    <TextBlock Text="网易云搜到可播版本时，最多多等 1 秒再用其他免费音源" FontSize="11.5" Foreground="{ThemeResource TfInk3Brush}" />
+                                </StackPanel>
+                                <ToggleSwitch x:Name="NeteasePreferSwitch" Grid.Column="1" OnContent="" OffContent="" Toggled="OnNeteasePreferToggled" />
+                            </Grid>
                         </StackPanel>
                         <Border Height="1" Background="{ThemeResource TfLineBrush}" />
                         <Grid ColumnSpacing="16">
@@ -1019,7 +1097,7 @@
                         <TextBlock x:Name="AcquirePathPreviewText" Text="路径示例：/music/周杰伦/周杰伦 - 晴天.flac" FontFamily="Consolas" FontSize="11.5" Foreground="{ThemeResource TfStoneBrush}" TextWrapping="Wrap" />
 
                         <StackPanel Orientation="Horizontal" Spacing="10">
-                            <Button Style="{StaticResource TfPrimaryButtonStyle}" Content="保存转存设置" Click="OnSaveAcquireSettingsClick" />
+                            <Button x:Name="SaveAcquireBtn" IsEnabled="False" Style="{StaticResource TfPrimaryButtonStyle}" Content="保存转存设置" Click="OnSaveAcquireSettingsClick" />
                             <Button Content="通知曲库服务器扫描" Click="OnNotifyAcquireScanClick" CornerRadius="10" />
                             <Button Content="刷新转存队列" Click="OnRefreshAcquireTasksClick" CornerRadius="10" />
                         </StackPanel>
@@ -1038,9 +1116,10 @@
                         </Border>
                     </StackPanel>
                 </Expander>
+                <Button x:Name="RetryAcquireBtn" Content="转存设置读取失败，点击重试" Visibility="Collapsed" Click="OnRetrySettingsGroupClick" />
 
                 <!-- 歌曲热评（条件显隐 + 真实提交） -->
-                <Expander HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" CornerRadius="14" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}">
+                <Expander x:Name="CommentsExpander" IsEnabled="False" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" CornerRadius="14" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}">
                     <Expander.Header>
                         <Grid Padding="0,6" ColumnSpacing="16">
                             <Grid.ColumnDefinitions>
@@ -1080,6 +1159,7 @@
                         <TextBlock Text="热评只读不写、不需要登录；按歌名和歌手匹配，结果在 NAS 上存 7 天。网易云限流时会自动停 5 分钟再试，不影响播放。" FontSize="11.5" Foreground="{ThemeResource TfInk3Brush}" TextWrapping="Wrap" />
                     </StackPanel>
                 </Expander>
+                <Button x:Name="RetryCommentsBtn" Content="歌曲热评读取失败，点击重试" Visibility="Collapsed" Click="OnRetrySettingsGroupClick" />
             </StackPanel>
 
             <!-- ==================== 分组 5：设备与安全 ==================== -->
@@ -1087,7 +1167,7 @@
                 <TextBlock Text="设备与安全" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TfInk3Brush}" Margin="4,0,0,2" />
 
                 <!-- 缓存与空间（9 项下拉含 512MB 和不限 -1 + 真实用量与按项清空 + /cache 目录切换） -->
-                <Expander HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" CornerRadius="14" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}">
+                <Expander x:Name="StorageExpander" Visibility="Collapsed" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" CornerRadius="14" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}">
                     <Expander.Header>
                         <Grid Padding="0,6" ColumnSpacing="16">
                             <Grid.ColumnDefinitions>
@@ -1276,6 +1356,42 @@
                     </StackPanel>
                 </Expander>
 
+                <!-- 界面形象（管理员统一设置，全家各端自动同步） -->
+                <Expander x:Name="BrandSection" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" CornerRadius="14" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}" Visibility="Collapsed">
+                    <Expander.Header>
+                        <Grid Padding="0,6" ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                                <Image x:Name="BrandHeaderIcon" Width="18" Height="18" Stretch="Uniform" />
+                                <StackPanel Spacing="1">
+                                    <TextBlock Text="界面形象" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TfInkBrush}" />
+                                    <TextBlock Text="替换左上角图标、无封面舞台与进度条形象，全家各端同步生效" FontSize="11.5" Foreground="{ThemeResource TfInk3Brush}" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                            </StackPanel>
+                            <TextBlock x:Name="BrandSummaryText" Grid.Column="1" Text="锦鲤" HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="12.5" Foreground="{ThemeResource TfInk2Brush}" Margin="0,0,8,0" />
+                        </Grid>
+                    </Expander.Header>
+                    <StackPanel Spacing="12" Padding="4,4">
+                        <Grid ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Border Width="64" Height="64" CornerRadius="14" Background="{ThemeResource TfBgBrush}" BorderBrush="{ThemeResource TfLineBrush}" BorderThickness="1" Padding="8">
+                                <Image x:Name="BrandPreviewImage" Stretch="Uniform" />
+                            </Border>
+                            <StackPanel Grid.Column="1" Spacing="6" VerticalAlignment="Center">
+                                <ComboBox x:Name="BrandPresetCombo" Header="选择界面形象预设" MinWidth="240" SelectionChanged="OnBrandPresetChanged" />
+                                <TextBlock x:Name="BrandPresetNoteText" Text="" FontSize="11.5" Foreground="{ThemeResource TfInk3Brush}" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Grid>
+                        <TextBlock Text="管理员统一设置，网页、手机、Windows 与电视自动同步。上传或裁切自定义透明图片请在网页端「设置 → 界面形象」中操作。" FontSize="11.5" Foreground="{ThemeResource TfInk3Brush}" TextWrapping="Wrap" />
+                    </StackPanel>
+                </Expander>
+
                 <Expander HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" CornerRadius="14" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}">
                     <Expander.Header>
                         <StackPanel Orientation="Horizontal" Spacing="12" Padding="0,6">
@@ -1313,7 +1429,7 @@
                 </Button>
 
                 <!-- Home Assistant（独立提交 + 真实 /api/home/token + 条件显隐） -->
-                <Expander HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" CornerRadius="14" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}">
+                <Expander x:Name="HomeAssistantExpander" Visibility="Collapsed" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" CornerRadius="14" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}">
                     <Expander.Header>
                         <Grid Padding="0,6" ColumnSpacing="16">
                             <Grid.ColumnDefinitions>
@@ -1343,7 +1459,7 @@
                 </Expander>
 
                 <!-- 推送音频：内容由 PushAudioPanel 画，改了就存 -->
-                <Expander x:Name="PushAudioExpander" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" CornerRadius="14" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}">
+                <Expander x:Name="PushAudioExpander" Visibility="Collapsed" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" CornerRadius="14" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}">
                     <Expander.Header>
                         <Grid Padding="0,6" ColumnSpacing="16">
                             <Grid.ColumnDefinitions>
@@ -1364,7 +1480,7 @@
                 </Expander>
 
                 <!-- 事件推送（Telegram 专属表单 + 钉钉/飞书密钥关键词拆分 + 7 事件完整复选 + 真实增删测） -->
-                <Expander HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" CornerRadius="14" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}">
+                <Expander x:Name="HooksExpander" Visibility="Collapsed" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" CornerRadius="14" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}">
                     <Expander.Header>
                         <Grid Padding="0,6" ColumnSpacing="16">
                             <Grid.ColumnDefinitions>
@@ -1415,6 +1531,8 @@
                             <TextBox x:Name="HookKeywordBox" Header="自定义关键词（可选）" PlaceholderText="机器人安全设置里的关键词" />
                             <PasswordBox x:Name="HookSecretBox" Grid.Column="1" Header="签名密钥（可选）" PlaceholderText="开启加签时填写" />
                         </Grid>
+
+                        <CheckBox x:Name="ClearHookSecretCheck" Content="清除已保存的签名密钥" Visibility="Collapsed" Click="OnClearHookSecretClick" />
 
                         <!-- Telegram 专属表单 -->
                         <Grid x:Name="HookTelegramGrid" ColumnSpacing="10" Visibility="Collapsed">
@@ -1476,7 +1594,7 @@
                 </Border>
 
                 <!-- 运行日志与诊断（真实 /api/logs 筛选与搜索 + 真实 /api/diagnostics 下载） -->
-                <Expander x:Name="RuntimeLogsExpander" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" CornerRadius="14" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}">
+                <Expander x:Name="RuntimeLogsExpander" Visibility="Collapsed" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" CornerRadius="14" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}">
                     <Expander.Header>
                         <Grid Padding="0,6" ColumnSpacing="16">
                             <Grid.ColumnDefinitions>
@@ -1530,7 +1648,7 @@
                 </Expander>
 
                 <!-- 备份与恢复（移除虚构「校验备份文件」，真实 /api/config/export 与 /api/config/import dry_run 恢复） -->
-                <Expander HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" CornerRadius="14" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}">
+                <Expander x:Name="BackupExpander" Visibility="Collapsed" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" CornerRadius="14" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}">
                     <Expander.Header>
                         <Grid Padding="0,6" ColumnSpacing="16">
                             <Grid.ColumnDefinitions>

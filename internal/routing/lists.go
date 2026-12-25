@@ -232,7 +232,7 @@ func (r *Router) list(ctx context.Context, rt *Route, in intent.Intent) {
 	// Nothing of the library plays: the first online song that can be had leads.
 	for i, id := range more[:min(3, len(more))] {
 		o := rt.outside[id]
-		f, err := r.Online.Take(ctx, o.Key)
+		f, err := r.TakeOnline(ctx, o.Key, o.Title, o.Artist)
 		if err != nil {
 			r.Log.Info("列表　在线歌取不到", "歌名", o.Title, "原因", err)
 			continue

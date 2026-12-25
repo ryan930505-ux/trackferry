@@ -107,7 +107,7 @@ public sealed partial class CoreMusicRepository
             }
             PublishMirrorMetadata(stats, serverKey);
         }
-        catch (Exception error) when (error is IOException or JsonException or ObjectDisposedException) { }
+        catch (Exception error) when (error is IOException or InvalidDataException or JsonException or ObjectDisposedException) { }
     }
 
     private static JsonElement ImportLegacyMirror(SafeTfLibraryHandle mirror, LibrarySnapshotDto snapshot)
@@ -221,7 +221,7 @@ public sealed partial class CoreMusicRepository
             _lastSyncAt = DateTimeOffset.UtcNow;
             return true;
         }
-        catch (Exception error) when (error is IOException or JsonException or ObjectDisposedException)
+        catch (Exception error) when (error is IOException or InvalidDataException or JsonException or ObjectDisposedException)
         {
             return false;
         }
@@ -230,7 +230,7 @@ public sealed partial class CoreMusicRepository
             if (begun)
             {
                 try { MirrorCall(mirror, new { op = "abort" }); }
-                catch (Exception error) when (error is IOException or JsonException or ObjectDisposedException) { }
+                catch (Exception error) when (error is IOException or InvalidDataException or JsonException or ObjectDisposedException) { }
             }
             _syncGate.Release();
         }
@@ -307,7 +307,7 @@ public sealed partial class CoreMusicRepository
             var data = await ReadMirrorAsync(new { op = "search", query, limit = 200 }, ct).ConfigureAwait(false);
             if (data is { } rows) return ParseClientTracks(rows);
         }
-        catch (Exception error) when (error is IOException or JsonException or ObjectDisposedException) { }
+        catch (Exception error) when (error is IOException or InvalidDataException or JsonException or ObjectDisposedException) { }
         return _cachedTracks.Where(track =>
             track.Title.Contains(query, StringComparison.OrdinalIgnoreCase) ||
             track.ArtistName.Contains(query, StringComparison.OrdinalIgnoreCase) ||

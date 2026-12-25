@@ -14,14 +14,18 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -104,20 +108,27 @@ fun DiagnosticsSubPage(onBack: () -> Unit) {
         }
     }
 
-    LazyColumn(
-        flingBehavior = rememberIosFlingBehavior(),
-        contentPadding = PaddingValues(
-            start = DesignTokens.Layout.gutterDp,
-            end = DesignTokens.Layout.gutterDp,
-            top = DesignTokens.Layout.trackCoverRadiusDp,
-            bottom = DesignTokens.Layout.dockHeightDp + DesignTokens.Layout.nowBarHeightDp + DesignTokens.Layout.space6xlDp + DesignTokens.Layout.spaceLgDp + navBarBottom(),
-        ),
-        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space2xlDp),
-        modifier = Modifier.fillMaxSize().statusBarsPadding(),
-    ) {
-        item { GlassBackPill(label = "更多", onClick = onBack) }
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceSmDp)) {
+    val listState = rememberLazyListState()
+    val scrolled by remember {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 48 }
+    }
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            flingBehavior = rememberIosFlingBehavior(),
+            contentPadding = PaddingValues(
+                start = DesignTokens.Layout.gutterDp,
+                end = DesignTokens.Layout.gutterDp,
+                top = statusTop + DesignTokens.Layout.updateBadgeDp + DesignTokens.Layout.spaceMdDp,
+                bottom = DesignTokens.Layout.dockHeightDp + DesignTokens.Layout.nowBarHeightDp + DesignTokens.Layout.space6xlDp + DesignTokens.Layout.spaceLgDp + navBarBottom(),
+            ),
+            verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space2xlDp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceSmDp)) {
                 Text("诊断日志", color = palette.inkBright, fontSize = DesignTokens.TypeSize.displayLarge, lineHeight = DesignTokens.TypeSize.displayLargeLineHeight, fontWeight = FontWeight.SemiBold)
                 Text(
                     "本机日志包含播放、网络、调音参数、限幅前后峰值和系统报错，不记录音频。听到问题时先点「记录此刻」，再导出。分享前请检查曲名、设备信息和服务器地址。",
@@ -186,7 +197,15 @@ fun DiagnosticsSubPage(onBack: () -> Unit) {
                     Box(Modifier.fillMaxWidth().padding(top = DesignTokens.Layout.spaceMdDp).height(DesignTokens.Glass.borderWidth).background(palette.lineSoft))
                 }
             }
+            }
         }
+        SubPageFloatingTopBar(
+            title = "诊断日志",
+            scrolled = scrolled,
+            onBack = onBack,
+            onScrollTop = { scope.launch { listState.animateScrollToItem(0) } },
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
     }
 }
 

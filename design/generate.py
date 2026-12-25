@@ -161,8 +161,14 @@ def generate_kotlin(data: dict) -> str:
     for k, v in data["typography"]["scale"].items():
         lines.append(f"        val {k} = {v['size']}.sp")
         lines.append(f"        val {k}LineHeight = {v['lineHeight']}.sp")
+    lines.append("    }")
+    folder_art = {k: v for k, v in data.get("folderArt", {}).items() if k != "说明"}
+    if folder_art:
+        lines += ["", "    object FolderArt {"]
+        for k, v in folder_art.items():
+            lines.append(f"        val {k} = {hex_to_kotlin(v)}")
+        lines.append("    }")
     lines += [
-        "    }",
         "}",
         "",
     ]
