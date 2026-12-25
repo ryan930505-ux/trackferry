@@ -408,6 +408,8 @@ func serve() error {
 		return err
 	}
 	engine := takeover.New(xm, st, log, takeover.DefaultTiming)
+	// 推送音乐时按歌名匹配小米曲库真实 audio_id，让小爱/小米 App 显示曲目；失败自动回退。
+	engine.MusicIDs = xm
 	engine.Style = func(id string) string {
 		d, err := st.Device(ctx, id)
 		if err != nil {

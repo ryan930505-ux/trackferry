@@ -112,6 +112,7 @@ func (e *Engine) canSwitchAPI() bool {
 }
 
 func (e *Engine) playURL(ctx context.Context, dev, hardware, url, audioID string) error {
+	e.noteAudioID(dev, audioID)
 	if s, ok := e.sp.(audioIDSpeaker); ok && audioID != "" {
 		return s.PlayURLWithAudioID(ctx, dev, hardware, url, audioID)
 	}
@@ -119,6 +120,9 @@ func (e *Engine) playURL(ctx context.Context, dev, hardware, url, audioID string
 }
 
 func (e *Engine) playURLWithAPI(ctx context.Context, dev, hardware, playAPI, url, audioID string) error {
+	// 音乐推送（ctx 带曲目且走 player_play_music）时换成小米曲库真实 ID；其余情况原样。
+	audioID = e.resolvePushAudioID(ctx, dev, playAPI, audioID)
+	e.noteAudioID(dev, audioID)
 	if e.canSwitchAPI() {
 		if s, ok := e.sp.(modeSpeaker); ok {
 			return s.PlayURLWithAPI(ctx, dev, playAPI, url, audioID)

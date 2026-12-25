@@ -183,6 +183,11 @@ type Engine struct {
 	hushed  map[string]int // Mi Home volume each speaker was turned down from
 	checks  []time.Duration
 	volumes map[string]known
+
+	// MusicIDs 按歌名匹配小米曲库真实 audio_id，让小爱/小米 App 显示曲目；nil 时只用固定/封面 ID。
+	MusicIDs MusicIDResolver
+	// audioIDs 记录每台音箱最近实际下发的 audio_id，供 foreign 守护比对。
+	audioIDs audioIDMemory
 }
 
 type device struct {
@@ -768,8 +773,9 @@ func (e *Engine) execute(ctx context.Context, req Request, run *store.TakeoverRu
 		})
 	}
 	push := func(name string) error {
+		musicCtx := withMusicMeta(ctx, req.Song)
 		prof := InspectStreamURL(curURL)
-		err := e.playURLWithAPI(ctx, dev, req.Hardware, curAPI, curURL, req.AudioID)
+		err := e.playURLWithAPI(musicCtx, dev, req.Hardware, curAPI, curURL, req.AudioID)
 		recordAttempt(curAPI, curRoute, prof, err)
 		// 音箱直接拒收（如返回 -32768）时立刻改用互补接口，不等超时。
 		if err != nil && ctx.Err() == nil && canSwitchAPI && !switchedAPI {
@@ -779,7 +785,7 @@ func (e *Engine) execute(ctx context.Context, req Request, run *store.TakeoverRu
 				switchedAPI = true
 				hardRefusal = true
 				r.setPlayAPI(curAPI)
-				err = e.playURLWithAPI(ctx, dev, req.Hardware, curAPI, curURL, req.AudioID)
+				err = e.playURLWithAPI(musicCtx, dev, req.Hardware, curAPI, curURL, req.AudioID)
 				recordAttempt(curAPI, curRoute, prof, err)
 			}
 		}
@@ -788,7 +794,7 @@ func (e *Engine) execute(ctx context.Context, req Request, run *store.TakeoverRu
 			if e.sleep(ctx, 300*time.Millisecond) != nil {
 				break
 			}
-			err = e.playURLWithAPI(ctx, dev, req.Hardware, curAPI, curURL, req.AudioID)
+			err = e.playURLWithAPI(musicCtx, dev, req.Hardware, curAPI, curURL, req.AudioID)
 			recordAttempt(curAPI, curRoute, prof, err)
 		}
 		r.step(name, err == nil, pushStepDetail(curAPI, curRoute, prof, err))
@@ -949,7 +955,7 @@ guard:
 			lastStatusErr = nil
 		}
 		if err == nil {
-			expectedAudioID := xiaomi.EffectiveAudioID(req.AudioID)
+			expectedAudioID := e.ExpectedAudioID(dev, req.AudioID)
 			foreign := p.Playing() && r.usesMusicAPI() && p.AudioID != "" && p.AudioID != expectedAudioID
 			if foreign {
 				if replays >= e.timing.MaxReplays {

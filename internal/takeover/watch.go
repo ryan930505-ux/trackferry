@@ -172,9 +172,10 @@ func (r *runner) watch(fetchedAt time.Time, heard <-chan Heard, seeks <-chan see
 		}
 		n = n.via(r.route) // 这首换过线路时，接着用取得到的那条
 		api := r.curPlayAPI()
-		err := e.playURLWithAPI(ctx, r.req.DeviceID, r.req.Hardware, api, n.URL, r.req.AudioID)
-		for i := 0; !seek && err != nil && i < 3 && e.sleep(ctx, time.Duration(i+1)*400*time.Millisecond) == nil; i++ {
-			err = e.playURLWithAPI(ctx, r.req.DeviceID, r.req.Hardware, api, n.URL, r.req.AudioID)
+		musicCtx := withMusicMeta(ctx, r.req.Song)
+		err := e.playURLWithAPI(musicCtx, r.req.DeviceID, r.req.Hardware, api, n.URL, r.req.AudioID)
+		for i := 0; !seek && err != nil && i < 3 && e.sleep(musicCtx, time.Duration(i+1)*400*time.Millisecond) == nil; i++ {
+			err = e.playURLWithAPI(musicCtx, r.req.DeviceID, r.req.Hardware, api, n.URL, r.req.AudioID)
 		}
 		if err != nil && !seek {
 			r.step(StepResume, false, describe(err))
@@ -610,7 +611,7 @@ func (r *runner) watch(fetchedAt time.Time, heard <-chan Heard, seeks <-chan see
 
 // foreign reports that the speaker plays something that is certainly not ours.
 func (r *runner) foreign(p xiaomi.PlayStatus) bool {
-	return p.Playing() && r.usesMusicAPI() && p.AudioID != "" && p.AudioID != xiaomi.EffectiveAudioID(r.req.AudioID)
+	return p.Playing() && r.usesMusicAPI() && p.AudioID != "" && p.AudioID != r.e.ExpectedAudioID(r.req.DeviceID, r.req.AudioID)
 }
 
 func foreign(hardware string, p xiaomi.PlayStatus) bool {
