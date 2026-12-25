@@ -193,6 +193,11 @@ func (c *Client) PlayStatus(ctx context.Context, s Session, deviceID string) (Pl
 	return parsePlayStatus(data)
 }
 
+// PlayStatusRaw 返回 player_get_play_status 的原始 ubus 报文，供诊断接口核对音箱实际回传字段。
+func (c *Client) PlayStatusRaw(ctx context.Context, s Session, deviceID string) (json.RawMessage, error) {
+	return c.ubus(ctx, s, deviceID, "mediaplayer", "player_get_play_status", map[string]any{})
+}
+
 func parsePlayStatus(data json.RawMessage) (PlayStatus, error) {
 	var wrap struct {
 		Info string `json:"info"`
@@ -268,14 +273,8 @@ func (c *Client) playURLWithAPI(ctx context.Context, s Session, deviceID, playAP
 	}
 	music := map[string]any{
 		"payload": map[string]any{
-			"audio_type": audioType,
-			"audio_items": []any{map[string]any{
-				"item_id": map[string]any{
-					"audio_id": audioID,
-					"cp":       map[string]any{"album_id": "-1", "episode_index": 0, "id": musicCPID, "name": "xiaowei"},
-				},
-				"stream": map[string]any{"url": audioURL},
-			}},
+			"audio_type":  audioType,
+			"audio_items": []any{musicItem(ctx, audioID, audioURL)},
 			"list_params": map[string]any{"listId": "-1", "loadmore_offset": 0, "origin": "xiaowei", "type": "MUSIC"},
 		},
 		"play_behavior": "REPLACE_ALL",
@@ -343,6 +342,17 @@ func (m *Manager) PlayStatus(ctx context.Context, deviceID string) (PlayStatus, 
 }
 
 // PlayerOp sends play / pause / stop.
+// PlayStatusRaw 是带会话续期的原始播放状态查询。
+func (m *Manager) PlayStatusRaw(ctx context.Context, deviceID string) (json.RawMessage, error) {
+	var raw json.RawMessage
+	err := m.withSession(ctx, func(s Session) error {
+		var e error
+		raw, e = m.client.PlayStatusRaw(ctx, s, deviceID)
+		return e
+	})
+	return raw, err
+}
+
 func (m *Manager) PlayerOp(ctx context.Context, deviceID, action string) error {
 	return m.withSession(ctx, func(s Session) error { return m.client.PlayerOp(ctx, s, deviceID, action) })
 }

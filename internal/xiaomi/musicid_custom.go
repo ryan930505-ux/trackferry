@@ -117,7 +117,7 @@ func (m *Manager) ResolveMusicAudioID(ctx context.Context, deviceID, title, arti
 		if id != "" {
 			m.log.Info("小米曲目ID　已匹配", "歌名", title, "歌手", artist, "audio_id", id)
 		} else {
-			m.log.Info("小米曲目ID　未匹配到精确歌曲，沿用默认 audio_id", "歌名", title, "歌手", artist)
+			m.log.Info("小米曲目ID　未匹配到精确歌曲，沿用默认 audio_id", "歌名", title, "歌手", artist, "候选", len(songs))
 		}
 	}
 	return id

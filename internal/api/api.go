@@ -344,6 +344,7 @@ func (s *Server) Handler() http.Handler {
 		})
 	}
 	admin("GET /api/xiaomi", s.xiaomiStatus)
+	admin("GET /api/xiaomi/play-status", s.xiaomiPlayStatusRaw)
 	admin("DELETE /api/xiaomi", s.xiaomiUnlink)
 	admin("POST /api/xiaomi/qr", s.qrStart)
 	admin("GET /api/xiaomi/qr", s.qrStatus)

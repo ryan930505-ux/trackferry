@@ -32,7 +32,13 @@ func withMusicMeta(ctx context.Context, song *store.Song) context.Context {
 	if song == nil || strings.TrimSpace(song.Title) == "" {
 		return ctx
 	}
-	return context.WithValue(ctx, musicMetaKey{}, musicMeta{title: song.Title, artist: song.Artist})
+	ctx = context.WithValue(ctx, musicMetaKey{}, musicMeta{title: song.Title, artist: song.Artist})
+	// 同时把时长带给小米推送报文（duration_in_ms），封面因需鉴权且小米云端无法访问内网，暂不下发。
+	return xiaomi.WithPushMeta(ctx, xiaomi.PushMeta{
+		Title:      song.Title,
+		Artist:     song.Artist,
+		DurationMS: song.DurationMS,
+	})
 }
 
 func musicMetaFromCtx(ctx context.Context) (title, artist string) {
