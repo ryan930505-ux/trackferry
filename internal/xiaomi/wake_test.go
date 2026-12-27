@@ -10,6 +10,7 @@ import (
 )
 
 func TestWakeRequest(t *testing.T) {
+	t.Parallel()
 	var form map[string][]string
 	code := `{"code":0,"result":{"code":0}}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

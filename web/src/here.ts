@@ -118,7 +118,7 @@ let sleepUntil = 0;
 let sleepTimeout = 0;
 let lastHistoryLoad = -1;
 let autoAdvance = false;
-let previousVersion: { song: HereSong; at: number; on: boolean; load: number } | undefined;
+let previousVersion: { song: HereSong; at: number; load: number } | undefined;
 const playerUpdates = new Set<() => void>();
 const changed = () => playerUpdates.forEach((notify) => notify());
 const watchPlayer = (notify: () => void) => { playerUpdates.add(notify); return () => { playerUpdates.delete(notify); }; };
@@ -587,7 +587,9 @@ function element() {
   a.addEventListener('canplay', () => {
     if (!loaded) return;
     syncRanges(a);
-    if (a.paused && !s.on && a.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA && !hasSeekableRange(mediaRanges(a.seekable))) {
+    if (!a.paused || s.on || a.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return;
+    previousVersion = undefined; // 暂停时不会收到 playing，能播就算换好了
+    if (!hasSeekableRange(mediaRanges(a.seekable))) {
       // 原来的位置留到开播再说：现在丢掉就会存成 0
       if (wanted?.reason === 'seek') {
         if (wanted.ms > 0) say('这首歌暂时不能定位');
@@ -650,6 +652,15 @@ function element() {
 async function broken() {
   const x = hereSong(s);
   if (!x || loaded !== x.key) return;
+  if (previousVersion?.load === loadID) {
+    // 换版失败直接回退。缓冲时可能已暂停、继续或拖动到新位置。
+    const before = previousVersion;
+    previousVersion = undefined;
+    line?.swap(before.song);
+    start(s.i, before.at, s.on);
+    say('这个版本暂时放不了，已回到原来的版本');
+    return;
+  }
   const code = audio?.error?.code;
   const load = loadID;
   const action = intent;
@@ -664,9 +675,10 @@ async function broken() {
   try {
     const r = await fetch(url(x), { headers: { Range: 'bytes=0-1' }, credentials: 'same-origin' });
     if (!r.ok) {
-      let body: { message?: string } | null = null;
+      let body: { error?: string; message?: string } | null = null;
       try { body = await r.json(); } catch { /* 非 JSON 多为反代或网关异常 */ }
       if (r.status === 401) { why = body?.message || '登录已过期，请重新登录'; stop = true; }
+      else if (body?.error === 'source_unavailable') why = body.message ?? why; // 只是这一家音源不通，后面的歌多半能放：照常跳过，连着几首都这样才停
       else if (r.status === 429 || r.status === 503 || r.status === 504 || (r.status >= 500 && !body?.message)) {
         why = body?.message || '连不上 TrackFerry';
         stop = true;
@@ -685,15 +697,7 @@ async function broken() {
     if (failingLoad === load) failingLoad = 0;
   }
   if (load !== loadID || action !== intent || hereSong(s)?.key !== x.key) return;
-  if (listen && previousVersion?.load === load) {
-    const before = previousVersion;
-    previousVersion = undefined;
-    line?.swap(before.song);
-    start(s.i, before.at, before.on);
-    say('这个版本暂时放不了，已回到原来的版本');
-    return;
-  }
-  if (stop) {
+  if (stop || s.mode === 'one') {
     missed = 0;
     say(`《${x.title}》${why}`);
     mark({ on: false, waiting: false });
@@ -703,7 +707,7 @@ async function broken() {
   missed++;
   say(`《${x.title}》${why}`);
   const last = missed >= Math.min(5, s.count);
-  if (!last && s.on && (!listen || autoAdvance && s.mode !== 'one')) {
+  if (!last && s.on && (!listen || autoAdvance)) {
     const was = x.key;
     const t = await line?.seek(1, true).catch(() => 'end' as const);
     if (load !== loadID || action !== intent) return;
@@ -858,6 +862,8 @@ export const here = {
       report();
       return;
     }
+    // 回原版时用用户选的位置，不能被新版本较短的可播区间截掉。
+    if (previousVersion?.load === loadID) previousVersion.at = target;
     const ranges = mediaRanges(audio.seekable);
     if (hasSeekableRange(ranges) && reaches(audio, target, ranges)) {
       newIntent();
@@ -951,7 +957,7 @@ export const here = {
     if (!cur) return;
     newIntent();
     const at = Math.round(where());
-    if (listen) previousVersion = { song: cur, at, on: s.on, load: loadID + 1 };
+    previousVersion = { song: cur, at, load: loadID + 1 };
     line?.swap({ ...x, key: `${x.key}@v${Date.now()}` });
     start(s.i, at, s.on);
   },
@@ -1102,6 +1108,15 @@ export function cancelPendingList() { pendingList++; }
 // ---- the lock screen and the keys of a keyboard
 const ms = 'mediaSession' in navigator ? navigator.mediaSession : null;
 let bound = false;
+let mvHasKeys = false;
+/** MV 交还媒体键时，歌可能已经换了，按此刻的曲目和进度恢复锁屏。 */
+export function setMVMediaKeys(held: boolean) {
+  mvHasKeys = held;
+  if (!held) {
+    tell(hereSong(s));
+    position();
+  }
+}
 // The Android app is a WebView, which hands nothing of mediaSession to the phone: its lock screen
 // and notification come from the app, told through this bridge, and send their taps back here.
 type AppBridge = { media(json: string): void };
@@ -1155,7 +1170,7 @@ async function standIn(x: HereSong): Promise<MediaImage | null> {
 }
 function tell(x: HereSong | null) {
   toApp(x);
-  if (!ms) return;
+  if (!ms || mvHasKeys) return;
   if (!x) { ms.metadata = null; ms.playbackState = 'none'; return; }
   const art = coverURL(x.cover, 600);
   const meta = (artwork: MediaImage[]) => new MediaMetadata({ title: x.title, artist: x.artist, album: x.album ?? '', artwork });
@@ -1165,7 +1180,7 @@ function tell(x: HereSong | null) {
     // finds for the same song, else the drawn picture made into a PNG (lock screens take no
     // SVG). Until one is ready, and if neither can be had, the app's icon.
     ms.metadata = meta([{ src: new URL('/icons/512.png', location.href).href, sizes: '512x512', type: 'image/png' }]);
-    standIn(x).then((pic) => { if (pic && hereSong(s)?.key === x.key) ms.metadata = meta([pic]); });
+    standIn(x).then((pic) => { if (pic && !mvHasKeys && hereSong(s)?.key === x.key) ms.metadata = meta([pic]); });
   }
   if (bound) return;
   bound = true;
@@ -1184,7 +1199,7 @@ function tell(x: HereSong | null) {
 function position() {
   if (!hereSong(s)) return;
   toApp(hereSong(s));
-  if (!ms) return;
+  if (!ms || mvHasKeys) return;
   ms.playbackState = s.on && !s.waiting && s.seeking === null ? 'playing' : 'paused';
   if (!s.total) return;
   try { ms.setPositionState({ duration: s.total / 1000, position: Math.max(0, Math.min(where(), s.total)) / 1000, playbackRate: audio?.playbackRate || 1 }); } catch { /* older browsers */ }

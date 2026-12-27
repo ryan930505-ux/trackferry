@@ -22,7 +22,7 @@ export function More({ busy = false, onMore }: { busy?: boolean; onMore: () => v
 }
 
 /** The first rows of a list at hand, growing as it is scrolled. */
-export function useGrow(step = 60) {
-  const [shown, setShown] = useState(step);
+export function useGrow(step = 60, initial = step) {
+  const [shown, setShown] = useState(Math.max(step, initial));
   return { shown, grow: () => setShown((n) => n + step), reset: () => setShown(step) };
 }

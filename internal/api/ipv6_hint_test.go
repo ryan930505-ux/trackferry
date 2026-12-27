@@ -57,6 +57,7 @@ func TestIPv6HintOnlyWhenNothingButIPv6Reaches(t *testing.T) {
 // Only a connection that never got through is blamed on IPv6; a certificate error or an
 // HTTP answer means something is listening.
 func TestConnectFailedOnlyForDialErrors(t *testing.T) {
+	t.Parallel()
 	dial := &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "refused"}}
 	for _, tc := range []struct {
 		err  error

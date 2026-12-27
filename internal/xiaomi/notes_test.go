@@ -3,6 +3,7 @@ package xiaomi
 import "testing"
 
 func TestWantsMP3(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		hw      string
 		on, off bool

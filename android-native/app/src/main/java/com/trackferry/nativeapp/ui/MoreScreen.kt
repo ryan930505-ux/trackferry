@@ -14,6 +14,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -183,6 +185,19 @@ fun MoreScreen(
     pendingSubPage: MoreSubPage? = null,
     onConsumePendingSubPage: () -> Unit = {},
     modifier: Modifier = Modifier,
+    /** 小米账号没关联或登录失效，“设置”上点一个点。 */
+    needsAttention: Boolean = false,
+    /** 打开设置时直接展开小米账号那一项。 */
+    linkXiaomi: Boolean = false,
+    onLinkXiaomi: (Boolean) -> Unit = {},
+    /** 打开流转时直接翻到这一条。 */
+    flowPick: String? = null,
+    /** 每次进流转都换一个号，同一条再点也能重新定位。 */
+    flowPickKey: Int = 0,
+    /** 回到“更多”首页。 */
+    onHome: () -> Unit = {},
+    /** 去别的标签页。 */
+    onGoTab: (RootTab) -> Unit = {},
 ) {
     val context = LocalContext.current
     val app = remember(context) { context.applicationContext as? TrackFerryApp }
@@ -190,6 +205,14 @@ fun MoreScreen(
     val canSettings = currentMe.canSettings
     val canManageAnyAlarm = currentMe.canManageAnyAlarm
     var activeSubPage by remember { mutableStateOf<MoreSubPage?>(null) }
+    var settingsGroup by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(activeSubPage == null) {
+        if (activeSubPage == null) settingsGroup = null
+        if (activeSubPage == null && pendingSubPage == null) {
+            onLinkXiaomi(false)
+            onHome()
+        }
+    }
     LaunchedEffect(activeSubPage) { activeSubPage?.let { com.trackferry.nativeapp.core.DiagLog.i("页面", "更多 · ${it.name}") } }
     LaunchedEffect(canSettings, canManageAnyAlarm) {
         val cur = activeSubPage
@@ -247,12 +270,23 @@ fun MoreScreen(
                         canSettings = canSettings,
                         canManageAnyAlarm = canManageAnyAlarm,
                         onOpenThemeSheet = { actions?.openThemeSheet() },
-                        onOpenSubPage = { activeSubPage = it },
+                        onOpenSubPage = {
+                            // 纯听模式没有设置页，“关于”单独一页；平时就是设置里的“关于”一组
+                            val about = it == MoreSubPage.About && !localPlayerMode
+                            settingsGroup = if (about) "about" else null
+                            activeSubPage = if (about) MoreSubPage.Settings else it
+                        },
+                        needsAttention = needsAttention,
                         onListen = if (localPlayerMode) actions?.openPlayerPanel else null,
                     )
 
                 MoreSubPage.Speakers -> SpeakersAlarmsPage(
                     onBack = { activeSubPage = null },
+                    onLinkAccount = {
+                        onLinkXiaomi(true)
+                        activeSubPage = MoreSubPage.Settings
+                    },
+                    onOpenSettings = { activeSubPage = MoreSubPage.Settings },
                 )
 
                 MoreSubPage.TV -> TVSubPage(
@@ -261,10 +295,15 @@ fun MoreScreen(
 
                 MoreSubPage.Say -> SaySubPage(
                     onBack = { activeSubPage = null },
+                    onGoTab = onGoTab,
+                    onGoSub = { activeSubPage = it },
+                    canGoSub = { canAccessMoreSubPage(it, canSettings = canSettings, canManageAnyAlarm = canManageAnyAlarm) },
                 )
 
                 MoreSubPage.Flow -> FlowSubPage(
                     onBack = { activeSubPage = null },
+                    pick = flowPick,
+                    pickKey = flowPickKey,
                 )
 
                 MoreSubPage.Diagnostics -> DiagnosticsSubPage(
@@ -286,6 +325,8 @@ fun MoreScreen(
                     onOpenEqSheet = onOpenEqSheet,
                     onOpenQualitySheet = onOpenQualitySheet,
                     onUpdateSimulation = onUpdateSimulation,
+                    linkXiaomi = linkXiaomi,
+                    startGroup = settingsGroup,
                     onBack = { activeSubPage = null },
                 )
             }
@@ -293,6 +334,7 @@ fun MoreScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun MoreHomeContent(
     themePreset: ThemePreset,
@@ -301,6 +343,7 @@ internal fun MoreHomeContent(
     canManageAnyAlarm: Boolean = true,
     onOpenThemeSheet: () -> Unit,
     onOpenSubPage: (MoreSubPage) -> Unit,
+    needsAttention: Boolean = false,
     onListen: ((SheetRoute) -> Unit)? = null,
 ) {
     val rows = if (onListen == null) visibleMoreRows(canSettings = canSettings, canManageAnyAlarm = canManageAnyAlarm) else listeningRows
@@ -331,13 +374,13 @@ internal fun MoreHomeContent(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(41.dp),
+                    .heightIn(min = 41.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Box(
                     modifier = Modifier
-                        .height(41.dp)
+                        .heightIn(min = 41.dp)
                         .spec(id = "more.title", font = titleStyle),
                     contentAlignment = Alignment.CenterStart,
                 ) {
@@ -345,6 +388,7 @@ internal fun MoreHomeContent(
                         text = "更多",
                         color = palette.inkBright,
                         style = titleStyle,
+                        modifier = Modifier.wholeLine(titleStyle),
                     )
                 }
                 ThemePillButton(
@@ -358,12 +402,13 @@ internal fun MoreHomeContent(
         // 极简圆角列表卡片：仅 5 项（与 More.tsx 一字不差）
         item {
             val groupRadius = DesignTokens.Layout.chipRadiusDp
-            LiquidGlassSurface(
-                shape = RoundedCornerShape(groupRadius),
-                elevation = DesignTokens.Layout.dockCapsulePaddingDp * 0,
+            // 网页这里是一块深底 `--panel`，不是玻璃
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .spec(id = "more.group", radius = groupRadius),
+                    .spec(id = "more.group", radius = groupRadius)
+                    .clip(RoundedCornerShape(groupRadius))
+                    .background(palette.panel),
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     rows.forEachIndexed { idx, row ->
@@ -371,46 +416,52 @@ internal fun MoreHomeContent(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(rowHeight)
+                                .heightIn(min = rowHeight)
                                 .then(if (row.listen == SheetRoute.PlayerSettings) Modifier.spec("listen.more.settings",
                                     padLeft = DesignTokens.Layout.gutterDp, padRight = DesignTokens.Layout.gutterDp) else Modifier)
                                 .clickable { row.page?.let(onOpenSubPage) ?: row.listen?.let { onListen?.invoke(it) } }
-                                .padding(horizontal = DesignTokens.Layout.gutterDp),
+                                .padding(horizontal = DesignTokens.Layout.deviceIconDp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             SvgPathIcon(
                                 pathData = row.iconPath,
                                 tint = palette.ink,
-                                size = DesignTokens.Layout.controlSecondaryIconDp,
+                                size = DesignTokens.Layout.space5xlDp,
                                 strokeWidthDp = 1.65.dp,
                             )
                             Spacer(Modifier.width(16.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = row.label,
-                                    color = palette.inkBright,
-                                    fontSize = DesignTokens.TypeSize.body,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                                Spacer(Modifier.height(2.dp))
+                                Row {
+                                    Text(
+                                        text = row.label,
+                                        color = palette.ink,
+                                        fontSize = DesignTokens.TypeSize.bodyLarge,
+                                        lineHeight = DesignTokens.TypeSize.bodyLargeLineHeight,
+                                        fontWeight = FontWeight(540),
+                                    )
+                                    if (needsAttention && row.page == MoreSubPage.Settings) AttentionDot(
+                                        Modifier.padding(start = DesignTokens.Layout.folderTagRadiusDp, top = DesignTokens.Layout.spaceXsDp),
+                                    )
+                                }
                                 Text(
                                     text = row.note,
-                                    color = palette.ink2,
+                                    color = palette.ink3,
                                     fontSize = DesignTokens.TypeSize.caption,
+                                    lineHeight = DesignTokens.TypeSize.captionLineHeight,
                                 )
                             }
                             Spacer(Modifier.width(DesignTokens.Layout.trackCoverRadiusDp))
-                            TfVectorIcon(
-                                icon = TfIcon.ChevronRight,
+                            SvgPathIcon(
+                                pathData = "M7.5 3l9 9-9 9",
                                 tint = palette.ink3,
-                                size = 15.dp,
+                                size = DesignTokens.Layout.space2xlDp,
+                                strokeWidthDp = 1.8.dp,
                             )
                         }
                         if (idx < rows.lastIndex) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 58.dp, end = DesignTokens.Layout.gutterDp)
                                     .height(0.5.dp)
                                     .background(palette.lineSoft),
                             )
@@ -422,21 +473,23 @@ internal fun MoreHomeContent(
 
         // 紧跟列表：传声（对齐 More.tsx 的 AnnounceButton）
         if (onListen == null) item { AnnounceButton() }
-        // 最下面一行小字入口：诊断日志（网页没有，放在传声之后，不把光球挤到迷你播放器底下）
+        // 最下面一行小字入口：诊断日志和关于（网页没有，放在传声之后，不把光球挤到迷你播放器底下）
         if (onListen == null) item {
-            Box(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                contentAlignment = Alignment.Center,
+                horizontalArrangement = Arrangement.Center,
             ) {
-                Text(
-                    text = "诊断日志 · 闪退和报错记录",
-                    color = palette.ink3,
-                    fontSize = DesignTokens.TypeSize.caption,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(DesignTokens.Layout.spaceLgDp))
-                        .clickable { onOpenSubPage(MoreSubPage.Diagnostics) }
-                        .padding(horizontal = DesignTokens.Layout.spaceXlDp, vertical = DesignTokens.Layout.spaceMdDp),
-                )
+                listOf("诊断日志 · 闪退和报错记录" to MoreSubPage.Diagnostics, "关于" to MoreSubPage.About).forEach { (label, page) ->
+                    Text(
+                        text = label,
+                        color = palette.ink3,
+                        fontSize = DesignTokens.TypeSize.caption,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(DesignTokens.Layout.spaceLgDp))
+                            .clickable { onOpenSubPage(page) }
+                            .padding(horizontal = DesignTokens.Layout.spaceXlDp, vertical = DesignTokens.Layout.spaceMdDp),
+                    )
+                }
             }
         }
     }

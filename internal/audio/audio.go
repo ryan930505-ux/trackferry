@@ -35,6 +35,14 @@ const maxTag = 8 << 20
 
 var errFormat = errors.New("unrecognised file contents")
 
+// readOrFormat 保留底层读错（如 EIO、ESTALE），文件截断或格式不符仍归为 errFormat。
+func readOrFormat(err error) error {
+	if err == nil || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return errFormat
+	}
+	return err
+}
+
 // ReadMeta reads a file's tags and audio properties. ext is lower case with the dot.
 func ReadMeta(f io.ReadSeeker, ext string, size int64) (Meta, error) {
 	switch ext {
@@ -86,7 +94,7 @@ func readFLAC(f io.ReadSeeker) (Meta, error) {
 	var m Meta
 	var head [10]byte
 	if _, err := io.ReadFull(f, head[:]); err != nil {
-		return m, errFormat
+		return m, readOrFormat(err)
 	}
 	start := int64(0)
 	if string(head[:3]) == "ID3" { // some taggers prepend ID3 to FLAC
@@ -97,19 +105,19 @@ func readFLAC(f io.ReadSeeker) (Meta, error) {
 	}
 	var magic [4]byte
 	if _, err := io.ReadFull(f, magic[:]); err != nil || string(magic[:]) != "fLaC" {
-		return m, errFormat
+		return m, readOrFormat(err)
 	}
 	for range 64 {
 		var h [4]byte
 		if _, err := io.ReadFull(f, h[:]); err != nil {
-			return m, errFormat
+			return m, readOrFormat(err)
 		}
 		n := int64(h[1])<<16 | int64(h[2])<<8 | int64(h[3])
 		switch h[0] & 0x7f {
 		case 0:
 			b := make([]byte, n)
 			if _, err := io.ReadFull(f, b); err != nil || n < 18 {
-				return m, errFormat
+				return m, readOrFormat(err)
 			}
 			v := binary.BigEndian.Uint64(b[10:18])
 			m.SampleRate = int(v >> 44)
@@ -123,7 +131,7 @@ func readFLAC(f io.ReadSeeker) (Meta, error) {
 			}
 			b := make([]byte, n)
 			if _, err := io.ReadFull(f, b); err != nil {
-				return m, errFormat
+				return m, readOrFormat(err)
 			}
 			vorbis(b, &m)
 		case 6:
@@ -581,16 +589,22 @@ func readWAV(f io.ReadSeeker, size int64) (Meta, error) {
 	var m Meta
 	var h [12]byte
 	if _, err := io.ReadFull(f, h[:]); err != nil || string(h[:4]) != "RIFF" || string(h[8:]) != "WAVE" {
-		return m, errFormat
+		return m, readOrFormat(err)
 	}
 	off := int64(12)
 	var perSec uint32
 	for range 100 {
 		var c [8]byte
 		if _, err := f.Seek(off, io.SeekStart); err != nil {
+			if !errors.Is(err, io.EOF) {
+				return m, err
+			}
 			break
 		}
 		if _, err := io.ReadFull(f, c[:]); err != nil {
+			if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+				return m, err
+			}
 			break
 		}
 		n := int64(binary.LittleEndian.Uint32(c[4:]))
@@ -598,7 +612,7 @@ func readWAV(f io.ReadSeeker, size int64) (Meta, error) {
 		case "fmt ":
 			b, err := readAt(f, off+8, n, 4096)
 			if err != nil || len(b) < 16 {
-				return m, errFormat
+				return m, readOrFormat(err)
 			}
 			m.SampleRate = int(binary.LittleEndian.Uint32(b[4:]))
 			perSec = binary.LittleEndian.Uint32(b[8:])

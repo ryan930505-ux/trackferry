@@ -273,16 +273,17 @@ func (s *Server) stereoTest(w http.ResponseWriter, r *http.Request) {
 	})
 	takeover.Follow(h, tr)
 	track := takeover.Track{
-		URL:       h.URL,
-		Label:     h.Label,
-		Fetched:   h.Fetched(),
-		Restarted: h.Restarted(),
-		Duration:  length,
-		Length:    h.Duration,
-		Lost:      h.Lost,
-		Resume:    takeover.RoutedResumer(h, tr, s.Store, d.DeviceID, s.Stream),
-		Seekable:  h.Seekable(),
-		MP3:       convertedMP3,
+		URL:        h.URL,
+		Label:      h.Label,
+		Fetched:    h.Fetched(),
+		Restarted:  h.Restarted(),
+		Duration:   length,
+		Length:     h.Duration,
+		Lost:       h.Lost,
+		Resume:     takeover.RoutedResumer(h, tr, s.Store, d.DeviceID, s.Stream),
+		ResumeWait: h.ResumeWait(),
+		Seekable:   h.Seekable(),
+		MP3:        convertedMP3,
 	}
 	takeover.ApplyTrackRoute(&track, h, d, s.Stream)
 	run, err := s.Engine.Start(r.Context(), takeover.Request{

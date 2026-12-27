@@ -73,6 +73,7 @@ func matchIndex() *index {
 }
 
 func TestMatchVideos(t *testing.T) {
+	t.Parallel()
 	x := matchIndex()
 	min := int64(60 * 1000)
 	for _, c := range []struct {
@@ -215,6 +216,7 @@ func TestMatchVideos(t *testing.T) {
 
 // 跳过正则的判断不能漏掉任何一种字样。
 func TestNoiseHints(t *testing.T) {
+	t.Parallel()
 	for _, s := range []string{"a Official Video", "a Official HD MV", "a Lyric Video", "a official", "a mv", "a 官方版", "a 完整版", "a 高清", "a 超清", "a 蓝光", "a 字幕版", "a 中字",
 		"a 1920x1080", "a 1080P", "a 576i", "a 4K", "a 60 FPS", "a UHD", "a HDR10", "a x.265", "a H264", "a HEVC", "a AVC", "a AV1", "a VP9", "a AAC", "a E-AC3", "a eac3", "a DTS", "a FLAC", "a 10bit", "a WEB-DL", "a webrip", "a Blu-Ray"} {
 		if videoNoise.ReplaceAllString(s, "") == s || !maybeNoisy(s) {
@@ -228,6 +230,7 @@ func TestNoiseHints(t *testing.T) {
 
 // 两万首歌平铺在一个文件夹、两百个视频：以前要两分多钟，现在不到一秒。上限放得很宽，只拦住退回去。
 func TestMatchFlatFolder(t *testing.T) {
+	t.Parallel()
 	rows := make([]store.TrackRow, 20000)
 	for i := range rows {
 		rows[i] = store.TrackRow{ID: int64(i + 1), Path: fmt.Sprintf("华语/%05d 歌手%04d - 曲目%05d.flac", i, i/10, i), Root: "华语",

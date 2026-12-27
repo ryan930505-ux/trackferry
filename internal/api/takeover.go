@@ -105,7 +105,7 @@ func (s *Server) takeoverTest(w http.ResponseWriter, r *http.Request) {
 		release = h.Release
 	}
 	track := takeover.Track{URL: h.URL, Label: h.Label, Fetched: h.Fetched(), Restarted: h.Restarted(), Release: release, Duration: length,
-		Length: h.Duration, Lost: h.Lost, Resume: takeover.RoutedResumer(h, tr, s.Store, d.DeviceID, s.Stream), Seekable: h.Seekable(), MP3: convertedMP3}
+		Length: h.Duration, Lost: h.Lost, Resume: takeover.RoutedResumer(h, tr, s.Store, d.DeviceID, s.Stream), ResumeWait: h.ResumeWait(), Seekable: h.Seekable(), MP3: convertedMP3}
 	takeover.ApplyTrackRoute(&track, h, d, s.Stream)
 	run, err := s.Engine.Start(r.Context(), takeover.Request{DeviceID: d.DeviceID, Hardware: d.Hardware, Kind: kind, Trace: tr, Song: song, Ended: ended,
 		Track: track})

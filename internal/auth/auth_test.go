@@ -8,6 +8,7 @@ import (
 )
 
 func TestHashVerify(t *testing.T) {
+	t.Parallel()
 	if _, _, err := Hash("short"); err != ErrWeakPassword {
 		t.Fatalf("weak: %v", err)
 	}
@@ -21,6 +22,7 @@ func TestHashVerify(t *testing.T) {
 }
 
 func TestSetupCode(t *testing.T) {
+	t.Parallel()
 	p := filepath.Join(t.TempDir(), "private", "setup_code")
 	a, err := LoadOrCreateSetupCode(p)
 	if err != nil || len(a) != 8 {
@@ -42,6 +44,7 @@ func TestSetupCode(t *testing.T) {
 }
 
 func TestLimiter(t *testing.T) {
+	t.Parallel()
 	l := NewLimiter()
 	now := time.Now()
 	for range limitCount {

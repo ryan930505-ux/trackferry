@@ -11,6 +11,7 @@ import (
 )
 
 func TestPasswordLoginLinksDirectly(t *testing.T) {
+	t.Parallel()
 	f := newFake(t)
 	f.pwFlow = "direct"
 	path := filepath.Join(t.TempDir(), "xiaomi.json")
@@ -35,6 +36,7 @@ func TestPasswordLoginLinksDirectly(t *testing.T) {
 }
 
 func TestPasswordLoginWrongPassword(t *testing.T) {
+	t.Parallel()
 	f := newFake(t)
 	f.pwFlow = "direct"
 	m, _ := newManager(t, f, filepath.Join(t.TempDir(), "x.json"))
@@ -48,6 +50,7 @@ func TestPasswordLoginWrongPassword(t *testing.T) {
 }
 
 func TestPasswordLoginCaptcha(t *testing.T) {
+	t.Parallel()
 	f := newFake(t)
 	f.pwFlow = "captcha"
 	m, _ := newManager(t, f, filepath.Join(t.TempDir(), "x.json"))
@@ -77,6 +80,7 @@ func TestPasswordLoginCaptcha(t *testing.T) {
 }
 
 func TestPasswordLoginPhoneVerification(t *testing.T) {
+	t.Parallel()
 	f := newFake(t)
 	f.pwFlow = "verify"
 	m, rec := newManager(t, f, filepath.Join(t.TempDir(), "x.json"))
@@ -106,6 +110,7 @@ func TestPasswordLoginPhoneVerification(t *testing.T) {
 }
 
 func TestMaskAccount(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{"13800001234": "138****1234", "me@example.com": "****@example.com", "alice@x.io": "al****ce@x.io", "123": "****"} {
 		if got := maskAccount(in); got != want {
 			t.Errorf("maskAccount(%q) = %q, want %q", in, got, want)
@@ -116,6 +121,7 @@ func TestMaskAccount(t *testing.T) {
 // Unlinking ends a password login that is still in progress: no step after it may resurrect
 // the account, and the password hash does not linger.
 func TestUnlinkEndsAPasswordLoginInProgress(t *testing.T) {
+	t.Parallel()
 	f := newFake(t)
 	f.pwFlow = "captcha"
 	path := filepath.Join(t.TempDir(), "xiaomi.json")
@@ -143,6 +149,7 @@ func TestUnlinkEndsAPasswordLoginInProgress(t *testing.T) {
 
 // A login that finishes after an Unlink does not write the account or its file back.
 func TestUnlinkBeatsALoginThatIsFinishing(t *testing.T) {
+	t.Parallel()
 	f := newFake(t)
 	f.pwFlow = "captcha"
 	path := filepath.Join(t.TempDir(), "xiaomi.json")

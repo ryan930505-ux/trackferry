@@ -3,6 +3,7 @@ package intent
 import "testing"
 
 func TestGuideTellsTheTruth(t *testing.T) {
+	t.Parallel()
 	g := TheGuide()
 	for _, l := range [][]Example{g.Yes, g.No} {
 		for _, e := range l {
@@ -28,6 +29,7 @@ func TestGuideTellsTheTruth(t *testing.T) {
 }
 
 func TestAnotherVersion(t *testing.T) {
+	t.Parallel()
 	for q, artist := range map[string]string{"放等什么君的": "等什么君", "播放等什么君唱的": "等什么君", "换等什么君的": "等什么君", "换成等什么君的版本": "等什么君",
 		"不是这个，放等什么君的": "等什么君", "不是这个版本，我要等什么君的": "等什么君", "我想听等什么君的": "等什么君", "换个版本": "", "不是这个版本": ""} {
 		if in := Parse(q); in.Kind != KindVersion || in.Artist != artist {
@@ -42,6 +44,7 @@ func TestAnotherVersion(t *testing.T) {
 }
 
 func TestCustomNonMusicWords(t *testing.T) {
+	t.Parallel()
 	t.Cleanup(func() { SetCustomNonMusic(nil) })
 	got := SetCustomNonMusic([]string{" 米小圈 ", "小猪佩奇", "故事", "米小圈", "Peppa Pig", ""})
 	if len(got) != 3 || got[0] != "米小圈" || got[1] != "小猪佩奇" || got[2] != "Peppa Pig" {
@@ -65,6 +68,7 @@ func TestCustomNonMusicWords(t *testing.T) {
 }
 
 func TestEnoughStopsOnlyWhenSpoken(t *testing.T) {
+	t.Parallel()
 	for _, q := range []string{"关机", "小爱同学，闭嘴", "闭嘴吧", "安静", "别唱了", "不听了", "晚安", "停"} {
 		if in := Spoken(q); in.Kind != KindControl || in.Control != "stop" {
 			t.Errorf("%s: %+v", q, in)

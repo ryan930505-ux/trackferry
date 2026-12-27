@@ -11,6 +11,7 @@ import (
 
 // Lossless songs of the library go to a TV as MP3 only where they can be converted.
 func TestCastMP3NeedsAConverter(t *testing.T) {
+	t.Parallel()
 	s, tok := newServer(t)
 	h := s.Handler()
 	if rec := call(h, http.MethodPut, "/api/library/cast", tok, `{"mp3":true}`); rec.Code != http.StatusConflict {
@@ -29,6 +30,7 @@ func TestCastMP3NeedsAConverter(t *testing.T) {
 
 // Navidrome, Jellyfin and Emby convert their own songs like 飞牛 does: one of them linked is enough.
 func TestCastMP3OnAnyLibraryServer(t *testing.T) {
+	t.Parallel()
 	s, tok := newServer(t)
 	s.Library = library.New(filepath.Join(t.TempDir(), "music"), s.Store, s.Log)
 	nd := &readyServer{kind: library.KindNavidrome}

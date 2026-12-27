@@ -161,7 +161,7 @@ func (s *Server) libraryPlaylists(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		p := principalOrFamily(r.Context())
-		writeJSON(w, http.StatusOK, map[string]any{
+		writeListJSON(w, r, len(all), map[string]any{
 			"playlists": s.decorateLists(ctx, p, all), "sources": s.Lists.PlaylistSources(ctx), "unavailable": unavailable, "linked": true,
 			"home": s.Lists.Home(), "writable": source == lists.HomeLocal,
 		})
@@ -184,7 +184,7 @@ func (s *Server) libraryPlaylists(w http.ResponseWriter, r *http.Request) {
 	}
 	// linked: the playlists can be read. writable: they are kept here and can be made here.
 	p := principalOrFamily(r.Context())
-	writeJSON(w, http.StatusOK, map[string]any{"playlists": s.decorateLists(r.Context(), p, out), "linked": ready, "home": home, "writable": ready && home == lists.HomeLocal})
+	writeListJSON(w, r, len(out), map[string]any{"playlists": s.decorateLists(r.Context(), p, out), "linked": ready, "home": home, "writable": ready && home == lists.HomeLocal})
 }
 
 func (s *Server) libraryPlaylist(w http.ResponseWriter, r *http.Request) {
@@ -199,7 +199,7 @@ func (s *Server) libraryPlaylist(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dl := s.decorateList(ctx, principalOrFamily(r.Context()), l)
-	writeJSON(w, http.StatusOK, map[string]any{
+	writeListJSON(w, r, len(es), map[string]any{
 		"name": l.Name, "coverId": l.Cover, "local": l.Local, "from": l.From, "deletable": l.Deletable,
 		"tracks": tracksOf(es), "entries": es, "total": len(es),
 		"random_excluded": s.Lists.RandomExcluded(ctx, l.ID),

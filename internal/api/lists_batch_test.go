@@ -9,6 +9,7 @@ import (
 )
 
 func TestWritePlaylistsBatchAPIAndLocalMode(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s, _, memberTok, _ := setupTransferAPIServer(t)
 	h := s.Handler()

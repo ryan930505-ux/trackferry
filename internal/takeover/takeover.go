@@ -61,6 +61,8 @@ type Track struct {
 	Lost     func() bool   // the speaker hung up before it had everything; optional
 	// Resume prepares the same song from a point and says where it really starts; optional.
 	Resume func(ctx context.Context, at time.Duration) (Track, time.Duration, error)
+	// ResumeWait allows a cold cache to be rebuilt before seeking.
+	ResumeWait time.Duration
 	// Seekable: its format can be started in the middle.
 	Seekable bool
 	// MP3: a lossless song that reaches the speaker converted to 320k MP3.
@@ -204,14 +206,15 @@ type device struct {
 	touched int // counts what was done to the volume
 	// released is closed when the user spoke a command that Xiao AI keeps: the guard must
 	// stop fighting whatever she plays next.
-	released chan struct{}
-	heard    chan Heard
-	watching bool          // the song is past its guard; what is heard takes effect
-	cut      bool          // paused by a stop, so "play" alone does not bring it back
-	hands    chan struct{} // a button was pressed: what is on is what is wanted
-	seeks    chan seek
-	clips    chan interjection // announcements for the run that is on
-	airing   chan struct{}     // one announcement at a time: holds a token while one plays
+	released   chan struct{}
+	heard      chan Heard
+	watching   bool          // the song is past its guard; what is heard takes effect
+	cut        bool          // paused by a stop, so "play" alone does not bring it back
+	hands      chan struct{} // a button was pressed: what is on is what is wanted
+	seeks      chan seek
+	resumeWait time.Duration
+	clips      chan interjection // announcements for the run that is on
+	airing     chan struct{}     // one announcement at a time: holds a token while one plays
 
 	vol     sync.Mutex // one mute at a time
 	quiets  int        // requests being decided on
@@ -257,6 +260,7 @@ func (e *Engine) Start(ctx context.Context, req Request) (store.TakeoverRun, err
 	d.heard = heard
 	hands, seeks := make(chan struct{}, 1), make(chan seek, 4)
 	d.hands, d.seeks = hands, seeks
+	d.resumeWait = req.Track.ResumeWait
 	clips := make(chan interjection, 4)
 	d.clips, req.clips = clips, clips
 	d.watching, d.cut = false, false

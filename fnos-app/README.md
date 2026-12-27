@@ -6,7 +6,7 @@
 
 1. 在飞牛应用中心安装 TrackFerry。也可从 [Releases](https://github.com/madrays/trackferry/releases/latest) 下载应用包，在应用中心选「手动安装」。Intel 和 AMD 选 `trackferry-<版本>-fnos-x86.fpk`，ARM64 选 `trackferry-<版本>-fnos-arm.fpk`。
 2. 启动后点桌面图标，按页面显示的初始化码设置管理密码。「文件管理 → 应用文件 → trackferry」里的 `初始化码.txt` 也有说明。
-3. 在「设置 → 曲库」[连接曲库](../docs/usage.md#曲库从哪来)。用音乐文件夹时，先在应用设置中给目录只读权限。遇到问题先看[常见问题](#常见问题)。
+3. 在「设置 → 曲库」[连接曲库](../docs/usage.md#曲库从哪来)。用音乐文件夹或单独存放的 MV 文件夹时，先在「应用设置 → 授权目录」给目录只读权限。遇到问题先看[常见问题](#常见问题)。
 
 **自己打包**　在 `fnos-app` 目录运行下列命令。
 
@@ -167,10 +167,10 @@ changelog=1.15.0：……            # 应用中心显示，一两句用户看�
 
 | 文件 | 何时出现 | 收集什么 |
 |---|---|---|
-| `wizard/install` | 安装时 | `wizard_cache_dir`、`wizard_music_dir`（都可留空，音乐文件夹要以 `/vol` 开头、不含 `..`）、`wizard_ipv6`（默认 false） |
+| `wizard/install` | 安装时 | `wizard_cache_dir`、`wizard_music_dir`、`wizard_mv_dir`（都可留空，音乐和 MV 文件夹要以 `/vol` 开头、不含 `..`）、`wizard_ipv6`（默认 false） |
 | `wizard/upgrade` | 升级时 | 无，只说明数据会保留 |
 | `wizard/uninstall` | 卸载时 | `wizard_delete_data`（保留 / 删除） |
-| `wizard/config` | 应用设置 | `wizard_cache_dir`（可留空）、`wizard_music_mode`（默认 keep：保持；set：改成 `wizard_music_dir`；clear：不在这里指定）、`wizard_ipv6`（默认 keep：保持现在的设置） |
+| `wizard/config` | 应用设置 | `wizard_cache_dir`（可留空）、`wizard_music_mode`（默认 keep：保持；set：改成 `wizard_music_dir`；clear：不在这里指定）、`wizard_mv_mode`（同上，对应 `wizard_mv_dir`）、`wizard_ipv6`（默认 keep：保持现在的设置） |
 
 字段值会变成同名环境变量交给 `cmd/` 下的脚本，所以字段名改动等于改接口。
 缓存目录另外记在 `var/cache_dir`：应用中心平时起停应用时不保证带着向导的值，
@@ -200,13 +200,13 @@ Packing failed. File "uninstall" is not valid due to JSON format or content vali
 | 脚本 | 职责 |
 |---|---|
 | `install_init` | 认 CPU 架构；检查缓存目录（同 `config_init`） |
-| `install_callback` | 确认包里有这台机器架构的程序；建数据目录；记下缓存目录、音乐文件夹（`var/music_dir`）和 IPv6 开关 |
+| `install_callback` | 确认包里有这台机器架构的程序；建数据目录；记下缓存目录、音乐文件夹（`var/music_dir`）、MV 文件夹（`var/mv_dir`）和 IPv6 开关 |
 | `upgrade_init` | 停服务 |
 | `upgrade_callback` | 同 `install_callback` 的检查；清掉旧 pid 文件 |
 | `uninstall_init` | 停服务 |
 | `uninstall_callback` | 停服务；选了“删掉”才清空应用数据目录 |
 | `config_init` | 检查缓存目录：完整路径、不是系统目录、不是存储空间根、不在应用数据目录里 |
-| `config_callback` | 记下缓存目录；音乐文件夹按 `wizard_music_mode` 处理（keep 不动 `var/music_dir`，set 且填了路径才写，clear 写空文件）；IPv6 选了打开或关闭才改；原本在运行才重启 |
+| `config_callback` | 记下缓存目录；音乐文件夹和 MV 文件夹分别按 `wizard_music_mode`、`wizard_mv_mode` 处理（keep 不动 `var/music_dir` 和 `var/mv_dir`，set 且填了路径才写，clear 写空文件）；IPv6 选了打开或关闭才改；原本在运行才重启 |
 | **`main`** | `start` / `stop` / `restart` / `status` |
 
 失败时给用户看的那句话写进 `$TRIM_TEMP_LOGFILE`，应用中心会弹出来；
@@ -332,6 +332,10 @@ sudo -u trackferry env TRACKFERRY_CONFIG=/var/apps/trackferry/var/data/config.ya
 
 **想用几个音乐文件夹**
 向导里只能填一个主文件夹（飞牛向导没有目录选择器）。其余的先在「应用设置 → 授权目录」授权，再到网页「设置 → 曲库 → 音乐文件夹」点「添加文件夹」。启动时飞牛给的 `TRIM_DATA_ACCESSIBLE_PATHS`（用 `:` 分隔）里的目录会列在最前面；飞牛文档没说启动后新授权的会不会更新到这个变量，所以列表里没有时可以直接粘贴路径，能读就能加。
+
+**单独存放的 MV 文件夹怎么接**
+和歌放在一起的视频会自动找到，不用设。MV 单独放在别处时，在安装向导或「应用设置 → MV 文件夹」填存储空间里的完整路径（以 `/vol` 开头），再到「应用设置 → 授权目录」添加该目录并选只读、重启应用。网页「设置 → 曲库 → MV 文件夹」会显示它并标明「安装时指定」；授权后也可以在网页同一处点「添加文件夹」再加或移除其他目录，互不影响。
+应用设置里 MV 文件夹默认「保持现在的设置」，只改其他设置不会把它清掉。`cmd/main` 只在目录存在且读得到时才把它交给程序（`TRACKFERRY_MV_DIR`），没授权或目录不存在时只在运行日志里写一行提醒，不影响启动和听歌。升级上来的老用户没有这项，行为不变。
 
 **自动找不到飞牛音乐**
 

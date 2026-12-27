@@ -21,6 +21,7 @@ func put(t *testing.T, dir, name string, size int, age time.Duration) string {
 
 // One limit over every part: the oldest go first, whichever part they are in, never the fresh.
 func TestOneLimitForAll(t *testing.T) {
+	t.Parallel()
 	a, c := t.TempDir(), t.TempDir()
 	oldA := put(t, a, "x.mp3", 400<<10, 3*time.Hour)
 	newA := put(t, a, "y.mp3", 400<<10, time.Minute)
@@ -50,6 +51,7 @@ func TestOneLimitForAll(t *testing.T) {
 }
 
 func TestValid(t *testing.T) {
+	t.Parallel()
 	if Valid(0) || Valid(100) || !Valid(NoLimit) || !Valid(DefaultMB) || Valid(MaxMB+1) {
 		t.Fatal()
 	}
@@ -57,6 +59,7 @@ func TestValid(t *testing.T) {
 
 // A folder linked elsewhere is walked where it really is.
 func TestLinkedFolder(t *testing.T) {
+	t.Parallel()
 	real, at := t.TempDir(), t.TempDir()
 	put(t, real, "a.mp3", 10, time.Hour)
 	link := filepath.Join(at, "mp3")

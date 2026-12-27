@@ -58,6 +58,8 @@ type Dispatcher struct {
 	FavoriteReport func(context.Context, lists.Song, bool, []string) ([]lists.WriteTarget, error)
 	// Next is the route of a later song of a list; optional.
 	Next func(track int64, list string) (*routing.Route, bool)
+	// WarmCue checks the index without probing normal songs when MP3 is off.
+	WarmCue func(track int64)
 	// Put adds a song to a playlist named aloud, or takes it out; optional.
 	Put       func(ctx context.Context, s lists.Song, name string, on bool) (list string, changed bool, err error)
 	PutReport func(context.Context, lists.Song, string, bool) (string, []lists.WriteTarget, error)
@@ -343,6 +345,10 @@ func (d *Dispatcher) begin(ctx context.Context, dev string) (context.Context, fu
 
 // TrackOf prepares a route's audio. ok is false when Xiao AI keeps the request.
 func (d *Dispatcher) TrackOf(dev string, rt *routing.Route, tr *live.Trace) (Track, bool, error) {
+	return d.trackOf(context.Background(), dev, rt, tr)
+}
+
+func (d *Dispatcher) trackOf(ctx context.Context, dev string, rt *routing.Route, tr *live.Trace) (Track, bool, error) {
 	var h *stream.Handle
 	var err error
 	converted := false
@@ -350,7 +356,7 @@ func (d *Dispatcher) TrackOf(dev string, rt *routing.Route, tr *live.Trace) (Tra
 	length := time.Duration(rt.DurationMS) * time.Millisecond
 	switch {
 	case rt.Match() != nil:
-		if d.MP3 != nil && d.MP3(dev) {
+		if (rt.Match().Cue == nil || rt.Match().Cue.Local != nil) && d.MP3 != nil && d.MP3(dev) {
 			ctx, cancel := context.WithTimeout(context.Background(), mp3Wait)
 			start := time.Now()
 			h, err = d.Streams.SongMP3(ctx, rt.Path, rt.Label(), length)
@@ -372,7 +378,13 @@ func (d *Dispatcher) TrackOf(dev string, rt *routing.Route, tr *live.Trace) (Tra
 			}
 		}
 		if h == nil || err != nil {
-			h, err = d.Streams.Song(rt.Path, rt.Label(), length)
+			if sc, ok := d.Streams.(interface {
+				SongContext(context.Context, string, string, time.Duration) (*stream.Handle, error)
+			}); ok {
+				h, err = sc.SongContext(ctx, rt.Path, rt.Label(), length)
+			} else {
+				h, err = d.Streams.Song(rt.Path, rt.Label(), length)
+			}
 		}
 		if h != nil && h.Lossless() && d.Store != nil {
 			if dv, e := d.Store.Device(context.Background(), dev); e == nil && xiaomi.NoFLAC(dv.Hardware) {
@@ -400,7 +412,7 @@ func (d *Dispatcher) TrackOf(dev string, rt *routing.Route, tr *live.Trace) (Tra
 	// No Duration: a song the user paused must not be cut off by the clock. Its end is the
 	// speaker asking for the first byte again.
 	track := Track{URL: h.URL, Label: h.Label, Fetched: h.Fetched(), Restarted: h.Restarted(), Release: h.Release,
-		Length: length, Lost: h.Lost, Resume: d.resumerFor(dev, h, tr), Seekable: h.Seekable(), MP3: converted,
+		Length: length, Lost: h.Lost, Resume: d.resumerFor(dev, h, tr), ResumeWait: h.ResumeWait(), Seekable: h.Seekable(), MP3: converted,
 		onStart: func(fetched <-chan struct{}) {
 			d.mu.Lock()
 			if d.sent == nil {
@@ -467,9 +479,6 @@ var mp3Wait = 90 * time.Second
 
 // warm converts the song after the current one of q while it plays.
 func (d *Dispatcher) warm(q *queue) {
-	if d.MP3 == nil || !d.MP3(q.dev) {
-		return
-	}
 	d.mu.Lock()
 	var id int64
 	if len(q.wishes) > 0 {
@@ -479,6 +488,12 @@ func (d *Dispatcher) warm(q *queue) {
 	}
 	d.mu.Unlock()
 	if id <= 0 || d.Next == nil {
+		return
+	}
+	if d.MP3 == nil || !d.MP3(q.dev) {
+		if d.WarmCue != nil {
+			d.WarmCue(id)
+		}
 		return
 	}
 	if rt, ok := d.song(q, id); ok && rt.Match() != nil {
@@ -668,7 +683,7 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 		return
 	}
 	if q := d.queued(c.DeviceID); take && q != nil && (in.Control == "next" || in.Control == "previous") {
-		rt, req, ok := d.skip(q, c, hardware, tr)
+		rt, req, ok := d.skip(ctx, q, c, hardware, tr)
 		if !current() {
 			tr.Done("同一台音箱有了更新的口令")
 			stage(store.StageSkipped, "superseded while preparing")
@@ -787,7 +802,13 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 		stage(store.StageObserved, rt.Decision)
 		return
 	}
-	t, ok, err := d.TrackOf(c.DeviceID, rt, tr)
+	t, ok, err := d.trackOf(ctx, c.DeviceID, rt, tr)
+	// Checked again right before acting: preparing audio takes time too.
+	if !current() {
+		tr.Done("同一台音箱有了更新的口令")
+		stage(store.StageSkipped, "superseded while preparing")
+		return
+	}
 	if err != nil {
 		rt.Reason, rt.Decision = "准备音频失败："+err.Error(), routing.Native
 		d.Log.Warn("点歌　准备音频失败", "记录", c.ID, "原因", err)
@@ -810,12 +831,6 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 			d.Engine.Hear(c.DeviceID, Heard{Audio: true})
 		}
 		stage(store.StageNative, rt.Reason)
-		return
-	}
-	// Checked again right before acting: preparing audio takes time too.
-	if !current() {
-		tr.Done("同一台音箱有了更新的口令")
-		stage(store.StageSkipped, "superseded while preparing")
 		return
 	}
 	var offset time.Duration

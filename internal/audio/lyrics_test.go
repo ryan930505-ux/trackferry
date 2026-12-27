@@ -11,6 +11,7 @@ import (
 )
 
 func TestNormalizedLyrics(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile("../../native-core/testdata/lyrics_normalized.tsv")
 	if err != nil {
 		t.Fatal(err)
@@ -49,6 +50,7 @@ func TestNormalizedLyrics(t *testing.T) {
 }
 
 func TestLyricsKeepUnknownText(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{
 		"1. 从前 (x2) [Live] <3 12:30",
 		"00:01:02,000 --> 损坏\n原文",
@@ -70,6 +72,7 @@ func TestLyricsKeepUnknownText(t *testing.T) {
 }
 
 func TestNormalizeLyricsReviewFixes(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name  string
 		raw   string

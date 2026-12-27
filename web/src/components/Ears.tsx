@@ -1,3 +1,4 @@
+import { scrollBehavior } from '../nav';
 import { useEffect, useRef } from 'react';
 import type { Device } from '../api';
 import { deviceTitle } from '../copy';
@@ -18,7 +19,7 @@ export function Ears({ devices, value, onChange }: { devices: Device[]; value: s
   // The chosen one may lie off the edge of a narrow rail.
   useEffect(() => {
     const b = box.current, a = b?.querySelector<HTMLElement>('[aria-pressed=true]');
-    if (b && a) b.scrollTo({ left: a.offsetLeft - (b.clientWidth - a.offsetWidth) / 2, behavior: 'smooth' });
+    if (b && a) b.scrollTo({ left: a.offsetLeft - (b.clientWidth - a.offsetWidth) / 2, behavior: scrollBehavior() });
   }, [value, list.length]);
   if (list.length < 2) return null;
   const busy = list.filter((d) => onSpeaker(live.flows, d.device_id)).length;

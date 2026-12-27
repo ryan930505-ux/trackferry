@@ -1,7 +1,5 @@
 package com.trackferry.tv
 
-import android.animation.ValueAnimator
-import android.os.Build
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -14,14 +12,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -29,15 +23,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 
 /*
  * 看 MV 时从画面上部飘过的热评，节奏和网页 Comments.tsx 的 Drift 一样，字按电视的观看距离放大。
@@ -113,53 +103,18 @@ internal class DriftRun(items: List<TvComment>, private val width: Float, privat
     }
 }
 
-/** 连着两秒跟不上屏幕，这次开着应用时就不再飘。只管弹幕，不影响别处的动效。 */
-internal class DriftPace {
-    private val state = MutableStateFlow(false)
-    val slow: StateFlow<Boolean> = state
-    private var frames = 0
-    private var total = 0L
-
-    /** 离上一帧 [ns]；[period] 是屏幕自己刷新一次要多久，24 帧的输出不算慢。 */
-    fun frame(ns: Long, period: Long) {
-        if (ns > 250_000_000L) { frames = 0; total = 0; return } // 停过，不是慢
-        frames++; total += ns
-        if (total < 2_000_000_000L) return
-        if (total / frames > maxOf(28_000_000L, period * 17 / 10)) state.value = true
-        frames = 0; total = 0
-    }
-}
-private val pace = DriftPace()
-
-/** 系统里关了动画。 */
-private fun animationsOff() = Build.VERSION.SDK_INT >= 26 && !ValueAnimator.areAnimatorsEnabled()
-
 /** [controls]：按钮和「回到歌曲」正显示着，第一行要让到它们下面。 */
 @Composable
 internal fun CommentDrift(items: List<TvComment>, still: Boolean, controls: Boolean, modifier: Modifier = Modifier) {
     if (items.isEmpty()) return
-    val slow by pace.slow.collectAsState()
-    val full = LocalGlassEffects.current
-    val off = remember { animationsOff() }
-    val stay = !full || slow || off
-    val view = LocalView.current
+    val stay = !LocalGlassEffects.current
     BoxWithConstraints(modifier.clipToBounds()) {
         val tall = maxHeight >= 560.dp
         val width = maxWidth
         val lanes = if (tall) 3 else 2
         val run = remember(items, width, lanes, stay) { DriftRun(items, width.value, lanes, stay) }
-        LaunchedEffect(run, still) {
-            if (still) return@LaunchedEffect
-            if (stay) while (true) { delay(50); run.tick(50f) }
-            val period = (1e9 / (view.display?.refreshRate ?: 60f).coerceAtLeast(20f)).toLong()
-            var last = 0L
-            var warm = 0L // 刚开始那两秒解码器还在准备，不算
-            while (true) withFrameNanos { now ->
-                val step = if (last == 0L) 0L else now - last
-                last = now
-                run.tick(step.coerceAtMost(100_000_000L) / 1e6f)
-                if (warm < 2_000_000_000L) warm += step else pace.frame(step, period)
-            }
+        MotionTick(!still, interval = if (stay) 50_000_000L else 0L, sample = true, video = true, maxStep = 100_000_000L) { dt ->
+            run.tick(dt * 1000f)
         }
         val top = animateFloatAsState(if (tall) 72f else if (controls) 62f else 27f, if (stay) snap() else tween(500, easing = Settle), label = "drift top")
         run.up.forEach { f -> key(f.key) { FlyLine(f, width, stay) { top.value } } }

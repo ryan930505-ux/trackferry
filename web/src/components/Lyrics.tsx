@@ -140,7 +140,7 @@ export function FindLyricsButton({ trackID, onlineKey, title }: { trackID?: numb
   };
   return (
     <>
-      <button type="button" className="act-btn" aria-haspopup="dialog" aria-label="手动查找歌词" title="手动查找歌词" onClick={() => setOpen(true)}>
+      <button type="button" className="heart" aria-haspopup="dialog" aria-label="手动查找歌词" title="手动查找歌词" onClick={() => setOpen(true)}>
         <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M4 6h11M4 11h8M4 16h6" />
           <circle cx="17.5" cy="15.5" r="3.2" />

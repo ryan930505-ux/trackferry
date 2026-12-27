@@ -120,6 +120,16 @@
 
 ## 曲库与音源
 
+目录树、目录详情和整份返回的大列表支持按请求头 `Accept-Encoding: gzip` 压缩，并返回 `Vary: Accept-Encoding`。大目录首批歌曲写完就刷新压缩流和 HTTP 响应。后续每写完一块数据，服务端重新计写入超时。默认期限为 30 秒。
+
+音乐文件夹的 CUE 单曲使用普通曲目的接口和鉴权。原音质、时长、长度、Range 和 media_version 对应独立单曲。配置转码时只将这首的音频送入已有转码器。扫描报告在 skipped_by 和 skipped_some 说明未分轨的原因和示例。
+
+飞牛 CUE 分轨和 DTS 歌曲沿用现有曲目编号、鉴权和取流地址。同步报告的可选字段 `cue_pending` 表示待核验首数，多来源时飞牛的明细在 `parts`。核验失败的原因和例子仍在 `skipped_by`、`skipped_some`。
+
+`/api/tech` 和 `/api/versions` 的音质信息中，`cue: true` 表示飞牛分轨，`dts: true` 表示飞牛转码的 DTS 歌曲，`from` 描述原文件，`missing_tail_ms` 只在缺尾时给出。曲库同步的大小和时长按实际单曲计算。网页、电视、音箱和原生客户端的播放与下载都返回同一份 MP3 320k，忽略其他有效音质档位。原生曲目的 `media_version` 与文件的 ETag 对应，Range 相对单曲开头计算。取不到完整单曲时返回 502。
+
+从残留 CUE 找回的单曲按完整文件播放。省流转码由本机 ffmpeg 完成。没有 ffmpeg 时，网页的 `/api/tech` 返回可选字段 `original_only: true`，表示只能播放原文件，无需轮询转码结果。
+
 | 接口 | 说明 |
 | --- | --- |
 | `GET /api/library` · `POST /api/library/scan` | 状态，含自动同步间隔 `every_minutes`；同步 |
@@ -130,7 +140,7 @@
 | `POST /api/library/servers/{kind}` `{"url":"","user":"","password":""}` | 连接并设为曲库；Jellyfin、Emby 可以给 `key`（API 密钥）代替 `password`，此时 `user` 可空。回 `report` 逐步说明 |
 | `DELETE /api/library/servers/{kind}` | 断开，删除保存的令牌，这家的歌从曲库清掉 |
 | `GET /api/library/shelf?seed=&from=` | 曲库页的新专辑、歌手和随手翻到的歌。带 `seed` 时 `picks` 是这一轮从第 `from` 首起的 12 首，`round` 是这一轮的总数，和播放会话的 `shelf` 来源同一个顺序；不带时每次随机抽 |
-| `GET /api/here` · `GET /api/here/audio?track=\|online=` | 在浏览器里放：要放的列表（`source=random` 是随机的 30 首），超过 20,000 首返回 400 `large_queue`；音频，`index=1` 时 FLAC 装进带索引的 MP4，不重新编码，给跳不准 FLAC 的浏览器；`kbps=320\|192\|128` 时转小再放，加 `codec=aac` 转成 AAC（.m4a，要 ffmpeg，没有时仍是 MP3）。在线音源超时或连不上时返回 503 `source_unavailable`，网页停在当前歌曲并提示原因 |
+| `GET /api/here` · `GET /api/here/audio?track=\|online=` | 在浏览器里放：要放的列表（`source=random` 是随机的 30 首），超过 20,000 首返回 400 `large_queue`；音频，`index=1` 时 FLAC 装进带索引的 MP4，不重新编码，给跳不准 FLAC 的浏览器；`kbps=320\|192\|128` 时转小再放，加 `codec=aac` 转成 AAC（.m4a，要 ffmpeg，没有时仍是 MP3）。在线音源超时或连不上时返回 503 `source_unavailable`，网页提示原因并跳过这首，连续 5 首（列表不足 5 首时为全部）都放不了才停下 |
 | `GET /api/library/search?q=` · `/shelf` · `/albums/{id}` · `/artist` | 搜索与浏览 |
 | `GET /api/library/artists` · `/api/library/albums` | 完整目录，每页 24 项。`page` 从 1 开始，超出范围时返回末页。`sort=name` 按名称，`tracks` 按歌曲数（歌手默认），`added` 按收录时间（专辑默认）。返回 `items`、`page`、`pages`、`total`。`GET /api/library/albums/{id}` 是一张专辑和它的歌：曲库服务器给了曲目号时按碟号、曲目号排，否则按文件名；`order=title` 按歌名排 |
 | `GET /api/library/favorites` · `/playlists` · `/playlists/{guid}` | 收藏、歌单、歌单详情。列表查询 `source` 可选 `local` 或具体曲库，`playlists?source=all` 读取全部。收藏条目的 `locations` 列出收藏位置，`unavailable` 列出未能读取的曲库 |
@@ -144,7 +154,7 @@
 | `GET·PUT /api/library/tracks/{id}/lyrics` | 管理员和家庭成员都可用 PUT `{"offset_ms":500}` 保存曲库歌曲的偏移，正数表示提前。纯听模式下，家庭成员在网页上的调整只存本机 |
 | `GET /api/library/tracks/{id}/lyrics/candidates?q=` · `PUT /api/library/tracks/{id}/lyrics/choice` | 换歌词：列出曲库自带和各平台的候选，`q` 为自己写的搜索词；选定一份，`mode` 为 `auto`、`builtin` 或 `online` |
 | `GET /api/online/lyrics/candidates?key=&q=` · `PUT /api/online/lyrics/choice` `{"key":"","source":"","lyrics":""}` | 在线歌的同样两步 |
-| `GET /api/library/folders/tree` · `GET /api/library/folders/{id}?sort=&child_sort=&only=direct\|recursive` | 文件夹树；一个文件夹的子目录、歌曲、播放规则和续播位置。树带 `?summary=1` 只回开关和可用状态 |
+| `GET /api/library/folders/tree` · `GET /api/library/folders/{id}?sort=&child_sort=&only=direct\|recursive` | 文件夹树；一个文件夹的子目录、歌曲、播放规则和续播位置。树带 `?summary=1` 只回开关和可用状态。大目录的歌曲按同一份曲库快照分批写入一个 JSON 响应。客户端可以先展示已读的行，读完整份响应后再把它用作播放列表。 |
 | `PUT /api/library/folders/setting` `{"enabled":true}` · `PUT /api/library/folder/dir` `{"dir":"","move":false}` | 文件夹视图开关；换音乐文件夹的路径，`dir` 为空恢复默认，`move` 表示整体搬迁、保留原来的收藏和规则（都要管理员） |
 | `POST /api/library/folder/extra` `{"dir":"/vol2/1000/Live"}` · `DELETE /api/library/folder/extra/{name}` | 在主文件夹之外再加一个音乐文件夹，或移出曲库（不动文件）。它在曲库里是一个叫 `name` 的顶层文件夹；移除后再加回来还用原名，除非主文件夹里已经有了同名的目录。收藏、歌单和规则认的是文件夹本身，不受名字影响。和已有的文件夹相同或互相包含时回 400（管理员） |
 | `GET /api/library/folder/browse?dir=` | 选文件夹时列出 `dir` 里的子文件夹，只有名字，不列系统目录；不带 `dir` 时给出起点，飞牛另有 `authorized`（已授权的目录）（管理员） |
@@ -188,9 +198,10 @@
 | `GET /api/mv/{track}/stream?v=视频编号` | 原文件，不转码，支持 Range、If-Range、HEAD 和 ETag；省略 `v` 给默认那个。没配给这首歌的返回 404 `no_mv` |
 | `PUT /api/mv/{track}` `{"video":7}` | 指定这首歌的 MV，只剩这一个；`0` 是不要，`null` 恢复自动。指定的文件不在了先用自动配的，回来后照旧。返回同 `GET`（管理员） |
 | `GET /api/mv/pool?q=` | 按文件名找扫到的视频，最多 50 个，`total` 是一共扫到多少（管理员） |
-| `GET·PUT /api/mv/folders` `{"folders":["/vol1/MV"]}` | 「MV 文件夹」，只找视频不收歌。`PUT` 要写整份名单，保存后自动扫描。返回 `folders` 和 `auto`，每项是 `dir`、`videos` 和 `error`（`missing`、`denied`、`empty`，`covered` 是音乐文件夹本身或其子目录）；后台正在扫描文件夹或读取视频信息时另带 `scanning: true`。`auto` 是不用添加、自动会找的音乐文件夹，没配置过时是空数组；Docker 没挂载时写 `missing`。`PUT` 的 `covered` 列出不单独保存的目录，包括音乐文件夹本身、其子目录和其他 MV 文件夹已包含的目录。音乐文件夹的上级目录可以保存，扫描时跳过其中的音乐文件夹（管理员） |
+| `GET·PUT /api/mv/folders` `{"folders":["/vol1/MV"]}` | 「MV 文件夹」，只找视频不收歌。`PUT` 要写整份名单，保存后自动扫描。返回 `folders` 和 `auto`，每项是 `dir`、`videos` 和 `error`（`missing`、`denied`、`empty`，`covered` 是音乐文件夹本身、其子目录，或已包含在启动时指定的目录里）；启动时由 `TRACKFERRY_MV_DIR` 指定的目录在 `folders` 里带 `deploy: true`，保存时略过。此前手动添加的同路径记录仍保留，已被启动目录包含的手动子目录仍随整份名单保存或移除。后台正在扫描文件夹或读取视频信息时另带 `scanning: true`。`auto` 是不用添加、自动会找的音乐文件夹，没配置过时是空数组；Docker 没挂载时写 `missing`。`PUT` 的 `covered` 列出不单独保存的目录，包括音乐文件夹本身、其子目录、启动时指定的目录和其他 MV 文件夹已包含的目录。音乐文件夹的上级目录可以保存，扫描时跳过其中的音乐文件夹（管理员） |
 
 - 三个读取接口在原生端是 `/api/client/v1/mv…`，在电视是 `/api/tv/v1/mv…`。纯听模式也能看。`GET /api/client/v1/ping` 的 `capabilities` 里有 `mv` 才有。
+- 管理接口在原生端也有：`GET·PUT /api/client/v1/mv/folders`、`GET /api/client/v1/mv/pool`、`PUT /api/client/v1/mv/{track}`，字段、返回和说明同上，只给全功能管理员，普通成员返回 403 `forbidden`。电视没有管理接口。
 - 每个分段请求都核对登录，传到一半退出或被踢下线，十几秒内断开。地址里不带令牌，不能直接交给投屏设备。
 - `video`、`audio` 为空或 `duration_ms` 为 0 表示不知道：网盘上的文件不去读，AVI、TS 这类封装读不懂。
 - 新扫到的视频要先在后台读过文件头才出现在清单里，第一次扫描后视频多时会分批出现。

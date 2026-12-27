@@ -810,7 +810,7 @@ func (d *Dispatcher) pushAt(ctx context.Context, dev store.Device, rt *routing.R
 		return store.TakeoverRun{}, err
 	}
 	tr := d.Live.Begin(live.Flow{Kind: "push", DeviceID: dev.DeviceID, Device: d.name(dev.DeviceID), Said: rt.Label()})
-	t, ok, err := d.TrackOf(dev.DeviceID, rt, tr)
+	t, ok, err := d.trackOf(ctx, dev.DeviceID, rt, tr)
 	if err == nil && !ok {
 		err = errors.New("没有可放的音频")
 	}
@@ -1018,7 +1018,7 @@ func (d *Dispatcher) play(ctx context.Context, q *queue, rt *routing.Route, over
 	d.mu.Unlock()
 	auto := over && !asked
 	tr := d.Live.Begin(live.Flow{Kind: "push", DeviceID: q.dev, Device: d.name(q.dev), Said: rt.Label(), By: by, Auto: auto})
-	t, _, err := d.TrackOf(q.dev, rt, tr)
+	t, _, err := d.trackOf(ctx, q.dev, rt, tr)
 	if err != nil {
 		tr.Done("准备音频失败")
 		return errors.New("准备音频失败：" + err.Error())
@@ -1063,7 +1063,7 @@ func (d *Dispatcher) name(dev string) string {
 }
 
 // skip answers "下一首" and "上一首" while a list plays.
-func (d *Dispatcher) skip(q *queue, c store.Command, hardware string, tr *live.Trace) (*routing.Route, Request, bool) {
+func (d *Dispatcher) skip(ctx context.Context, q *queue, c store.Command, hardware string, tr *live.Trace) (*routing.Route, Request, bool) {
 	by := 1
 	if c.IntentControl == "previous" {
 		by = -1
@@ -1071,11 +1071,11 @@ func (d *Dispatcher) skip(q *queue, c store.Command, hardware string, tr *live.T
 	start := time.Now()
 	q.move.Lock()
 	defer q.move.Unlock()
-	rt, ok := d.choose(context.Background(), q, by)
+	rt, ok := d.choose(ctx, q, by)
 	if !ok {
 		return nil, Request{}, false
 	}
-	t, _, err := d.TrackOf(q.dev, rt, tr)
+	t, _, err := d.trackOf(ctx, q.dev, rt, tr)
 	if err != nil {
 		return nil, Request{}, false
 	}

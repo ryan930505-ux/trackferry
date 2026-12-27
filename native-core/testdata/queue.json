@@ -10,5 +10,11 @@
   {"name":"append","request":{"op":"append_unique","additions":["d","c","c"]},"expected":{"current":1,"position":-1,"appended":[1]}},
   {"name":"jump","request":{"op":"play_or_append","id":"c"},"expected":{"current":3,"position":3}},
   {"name":"arrange back in order","request":{"op":"arrange","shuffle":false},"expected":{"current":3,"position":3,"order":[0,1,2,3]}},
+  {"name":"restore shuffled","request":{"op":"reset","ids":["c","a","b"],"index":0,"seed":1,"ranks":[2,0,1]},"expected":{"current":0,"position":0}},
+  {"name":"inspect original order","request":{"op":"original_order"},"expected":{"current":0,"position":-1,"order":[1,2,0]}},
+  {"name":"edit restored shuffle","request":{"op":"move","from":1,"to":2},"expected":{"current":0,"position":2}},
+  {"name":"restore after edit","request":{"op":"arrange","shuffle":false},"expected":{"current":2,"position":2,"order":[2,1,0]}},
+  {"name":"ignore incomplete ranks","request":{"op":"reset","ids":["a","b"],"index":1,"seed":1,"ranks":[1]},"expected":{"current":1,"position":1}},
+  {"name":"no saved shuffle","request":{"op":"original_order"},"expected":{"current":1,"position":-1}},
   {"name":"reject malformed","request":{"op":"select"},"error":true}
 ]

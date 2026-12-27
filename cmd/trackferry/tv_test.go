@@ -8,6 +8,7 @@ import (
 )
 
 func TestServerName(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"Coco":         "Coco",
 		" fnos.local ": "fnos",
@@ -27,6 +28,7 @@ func TestServerName(t *testing.T) {
 }
 
 func TestMDNSTXTRecords(t *testing.T) {
+	t.Parallel()
 	got := mdnsTXTRecords("pin1234567890", "客厅 NAS", "1.2.3", "srv-uuid-001", 18561)
 	want := []string{
 		"protocol=1",
@@ -48,6 +50,7 @@ func TestMDNSTXTRecords(t *testing.T) {
 }
 
 func TestLANAddressesSkipsContainerBridges(t *testing.T) {
+	t.Parallel()
 	up := net.FlagUp | net.FlagMulticast
 	all := []lanInterface{
 		{iface: net.Interface{Name: "lo", Flags: up | net.FlagLoopback}, ips: []net.IP{net.ParseIP("127.0.0.1")}},

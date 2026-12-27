@@ -47,6 +47,7 @@ func rms(x []float32) float64 {
 }
 
 func TestPrepareEvensOutRecordings(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		rate, channels int
 		amp            float64
@@ -74,6 +75,7 @@ func TestPrepareEvensOutRecordings(t *testing.T) {
 
 // What the lower rate cannot hold must be gone, not folded back into the voice.
 func TestResampleDoesNotAlias(t *testing.T) {
+	t.Parallel()
 	x, _, _ := decode(wav(48000, 1, tone(48000, 16000, 0.5, time.Second)), time.Hour)
 	if r := rms(resample(x, 48000, Rate)[1000:20000]); r > 0.002 {
 		t.Fatalf("aliased at %.4f", r)
@@ -85,6 +87,7 @@ func TestResampleDoesNotAlias(t *testing.T) {
 }
 
 func TestPrepareRefuses(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		b    []byte
 		want error
@@ -107,6 +110,7 @@ func FuzzDecode(f *testing.F) {
 }
 
 func TestMP3(t *testing.T) {
+	t.Parallel()
 	b, err := MP3(wav(24000, 1, tone(24000, 440, 0.3, 2*time.Second)), time.Minute)
 	if err != nil {
 		t.Fatal(err)

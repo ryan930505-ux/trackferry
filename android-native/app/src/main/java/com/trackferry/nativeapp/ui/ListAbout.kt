@@ -40,7 +40,7 @@ internal fun ListAboutBlock(about: ListAbout?, modifier: Modifier = Modifier) {
         Text(
             text = buildAnnotatedString {
                 append(about.summary)
-                if (more) withStyle(SpanStyle(color = palette.stone)) { append(if (open) "  收起 ▴" else "  怎么来的 ▾") }
+                if (more) withStyle(SpanStyle(color = palette.stone)) { append(if (open) "  怎么来的 ▴" else "  怎么来的 ▾") }
             },
             color = palette.ink2,
             fontSize = DesignTokens.TypeSize.caption,

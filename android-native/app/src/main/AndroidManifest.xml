@@ -17,6 +17,13 @@
         android:name="android.hardware.microphone"
         android:required="false" />
 
+    <!-- 检查这台手机有没有系统投屏设置页，没有就不显示“从这台设备投放” -->
+    <queries>
+        <intent>
+            <action android:name="android.settings.CAST_SETTINGS" />
+        </intent>
+    </queries>
+
     <application
         android:name=".TrackFerryApp"
         android:allowBackup="true"
@@ -36,6 +43,7 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
             android:exported="true"
             android:launchMode="singleTop"
+            android:supportsPictureInPicture="true"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

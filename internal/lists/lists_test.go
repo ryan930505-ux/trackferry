@@ -82,6 +82,7 @@ func (s playlistLibrary) PlaylistSongs(context.Context, string) ([]library.Remot
 }
 
 func TestBrowsePlaylistsBySource(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := service(t, nil)
 	s.Lib.Servers = []library.Server{playlistLibrary{kind: library.KindFeiniu}, playlistLibrary{kind: library.KindJellyfin}}
@@ -110,6 +111,7 @@ func TestBrowsePlaylistsBySource(t *testing.T) {
 }
 
 func TestFindChart(t *testing.T) {
+	t.Parallel()
 	s := &Service{Online: sources{"kugou": true, "kuwo": true}}
 	for _, c := range []struct{ name, platform, want string }{
 		{"热歌榜", "", "kugou/hot"}, // the first in the order that has it
@@ -131,6 +133,7 @@ func TestFindChart(t *testing.T) {
 }
 
 func TestByName(t *testing.T) {
+	t.Parallel()
 	s := service(t, sources{"kuwo": true})
 	es := s.chartEntries(online.ChartSongs{Songs: []online.Saved{
 		{Source: "qq", ID: "m1", Title: "晴天", Artist: "周杰伦"},     // the library has it
@@ -154,6 +157,7 @@ func TestByName(t *testing.T) {
 }
 
 func TestMirror(t *testing.T) {
+	t.Parallel()
 	var fail atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if fail.Load() {
@@ -248,6 +252,7 @@ func TestMirror(t *testing.T) {
 // 我喜欢的音乐 is the account's own, whole however long; those of others it follows are playlists
 // like any other.
 func TestMirrorLiked(t *testing.T) {
+	t.Parallel()
 	const songs = 3600
 	names := map[string]string{"7001": "本人喜欢的音乐", "7002": "友人喜欢的音乐"}
 	owners := map[string]int{"7001": 1, "7002": 2}
@@ -323,6 +328,7 @@ func TestMirrorLiked(t *testing.T) {
 }
 
 func TestImport(t *testing.T) {
+	t.Parallel()
 	s := service(t, sources{})
 	ctx := context.Background()
 	l, added, err := s.Import(ctx, "导入", []Song{{Title: "晴天", Artist: "周杰伦"}, {Title: "没有的歌", Artist: "谁"}, {}})
@@ -340,6 +346,7 @@ func TestImport(t *testing.T) {
 
 // A batch 网易云 answers with trouble (HTTP 200 all the same) leaves the whole copy as it was.
 func TestMirrorKeptWhenPartFails(t *testing.T) {
+	t.Parallel()
 	var fail atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		song := func(id int) map[string]any { return map[string]any{"id": id, "name": fmt.Sprint("歌", id)} }

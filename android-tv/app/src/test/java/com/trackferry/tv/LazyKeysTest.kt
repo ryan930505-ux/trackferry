@@ -1,11 +1,55 @@
 package com.trackferry.tv
 
+import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.runtime.Composable
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LazyKeysTest {
+    @Test fun longSongListReadsOnlyRequestedKeysAndAllowsRepeats() {
+        val reads = mutableListOf<Int>()
+        val songs = object : AbstractList<String>() {
+            override val size = 5000
+            override fun get(index: Int): String {
+                reads.add(index)
+                return "暮色回声"
+            }
+        }
+        val rowKey = captureKey { keyedItemsIndexed(songs, "song", { it }) { _, _ -> } }
+        assertTrue(reads.isEmpty())
+        val last = rowKey(4999)
+        assertTrue(last != rowKey(0))
+        assertEquals(last, rowKey(4999))
+        assertEquals(listOf(4999, 0, 4999), reads)
+    }
+
+    @Test fun insertingOrRemovingFirstSongKeepsOtherKeysStableAndUnique() {
+        fun keys(songs: List<String>): List<Any> {
+            val cached = distinctKeys(songs) { _, song -> song }
+            val rowKey = captureKey { keyedItemsIndexed(songs, keys = cached) { _, _ -> } }
+            return songs.indices.map(rowKey)
+        }
+        val songs = listOf("a", "b", "a")
+        val withFirst = keys(listOf("c") + songs)
+        assertEquals(keys(songs), withFirst.drop(1))
+        assertEquals(withFirst.size, withFirst.toSet().size)
+    }
+
+    private fun captureKey(content: LazyListScope.() -> Unit): (Int) -> Any {
+        lateinit var rowKey: (Int) -> Any
+        val scope = object : LazyListScope {
+            override fun items(count: Int, key: ((Int) -> Any)?, contentType: (Int) -> Any?,
+                               itemContent: @Composable LazyItemScope.(Int) -> Unit) {
+                rowKey = checkNotNull(key)
+            }
+        }
+        scope.content()
+        return rowKey
+    }
+
     @Test fun duplicatesGetSuffixAndFirstKeepsOriginal() {
         val keys = distinctKeys(listOf("晴天", "晴天", "七里香", "晴天")) { _, it -> it }
         assertEquals(listOf<Any>("晴天", "晴天#1", "七里香", "晴天#2"), keys)

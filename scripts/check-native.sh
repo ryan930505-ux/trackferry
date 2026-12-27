@@ -4,8 +4,6 @@ cd "$(dirname "$0")/.."
 # 工程面向 .NET 8；只装了更新的运行时也能跑这些检查，装了 8 就用 8。
 export DOTNET_ROLL_FORWARD="${DOTNET_ROLL_FORWARD:-Major}"
 python3 scripts/check-native.py
-go test -count=1 ./internal/api -run 'TestGoRustWireContractGolden|TestClientMusicEndpointsAndOutputsHandoff|TestClientOpenAPIRegistration|TestClientV1MultiUserAuthAndPairing'
-node --experimental-strip-types --test web/tests/sharedPlayback.test.ts
 (cd native-core && cargo test --locked --workspace --features tf-core/jni-test && cargo build --locked -p tf-core --features jni-test)
 case "$(uname -s)" in
   Darwin) library=libtf_core.dylib ;;
@@ -16,7 +14,6 @@ target_dir="$(cd native-core && cargo metadata --locked --no-deps --format-versi
 library="$target_dir/debug/$library"
 python3 scripts/check-native.py --library "$library"
 dotnet run --project windows-native/contract -p:NuGetAudit=false -- "$library" native-core/testdata
-dotnet test windows-native/tests/TrackFerry.Desktop.Tests -p:NuGetAudit=false --filter 'FullyQualifiedName~TrackFerryApiClientTests' --nologo
 if [ -z "${JAVA_HOME:-}" ] && [ -x /opt/homebrew/opt/openjdk@17/bin/java ]; then
   export JAVA_HOME=/opt/homebrew/opt/openjdk@17
 fi

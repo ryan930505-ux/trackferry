@@ -131,7 +131,14 @@ export function Search({ devices, navigate }: { devices: Device[]; navigate: Nav
     setError(null);
     if (!key) { setFound(null); return; }
     let on = true;
-    const t = setTimeout(() => api.searchLibrary(key).then((r) => on && setFound({ q: key, tracks: r.tracks ?? [], artists: r.artists ?? [], albums: r.albums ?? [] }), (e) => on && setError((e as ApiError).message)), 160);
+    const t = setTimeout(() => api.searchLibrary(key).then((r) => {
+      if (on) setFound({ q: key, tracks: r.tracks ?? [], artists: r.artists ?? [], albums: r.albums ?? [] });
+    }, (e) => {
+      if (!on) return;
+      // 等结果时保留上一次的列表，失败后别让旧歌一直挂在新词下面。
+      setFound(null);
+      setError((e as ApiError).message);
+    }), 160);
     return () => { on = false; clearTimeout(t); };
   }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -293,7 +300,7 @@ export function Search({ devices, navigate }: { devices: Device[]; navigate: Nav
           {q && <button type="button" onClick={() => { setQ(''); input.current?.focus(); }} aria-label="清空"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M2 2l12 12M14 2L2 14" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" /></svg></button>}
         </form>
       </div>
-      {error && <p className="field-error" role="alert">{error}</p>}
+      {here && error && <p className="field-error" role="alert">{error}</p>}
 
       {!key && (
         <>
@@ -315,7 +322,9 @@ export function Search({ devices, navigate }: { devices: Device[]; navigate: Nav
             {KINDS.map(([k, label]) => {
               const n = count[k];
               const known = k === 'artist' ? (here ? ready : !!artistsOnline.res) : k === 'album' ? (here ? ready : !!albumsOnline.res) : ready;
-              return <button key={k} type="button" aria-pressed={kind === k} disabled={kind !== k && known && n === 0} onClick={() => setKind(k)}>{label}{n !== undefined && known && <small className="num">{n}{k === 'song' ? plus(songsMore) : ''}</small>}</button>;
+              return <button key={k} type="button" aria-pressed={kind === k} disabled={kind !== k && known && n === 0} onClick={() => setKind(k)}>
+                {label}{n !== undefined && <small className="num">{known && <>{n}{k === 'song' ? plus(songsMore) : ''}</>}</small>}
+              </button>;
             })}
           </div>
           {!here && !online.res && !online.busy && <button type="button" className="btn ask-online" onClick={() => { ask(); input.current?.blur(); }}>{online.error ? '再搜一次' : `在线搜“${key}”`}</button>}
@@ -345,7 +354,7 @@ export function Search({ devices, navigate }: { devices: Device[]; navigate: Nav
       {more && (
         <Sheet title={more.title} className="track-menu-sheet" onClose={() => setMore(null)}>
           <p className="sheet-by">
-            {joinParts([
+            <span>{joinParts([
               more.artist,
               more.track
                 ? length(more.track.duration_ms)
@@ -356,8 +365,8 @@ export function Search({ devices, navigate }: { devices: Device[]; navigate: Nav
                   </span>
                 ),
               more.online && length(more.online.duration_ms),
-            ])}
-            {(more.track || more.online && !more.online.restricted && !more.online.dead) && <Heart trackID={more.track?.id} online={more.online?.key} title={more.title} />}
+            ])}</span>
+            {(more.track || more.online && !more.online.restricted && !more.online.dead) && <Heart inline trackID={more.track?.id} online={more.online?.key} title={more.title} />}
           </p>
           {(connected(devices).length > 0 || tvs.some((item) => item.online)) && <div className="track-menu-output"><SpeakerChip devices={devices} value={target} onChange={setTarget} title="播放到" showTitle televisions inline /></div>}
           <div className="send">

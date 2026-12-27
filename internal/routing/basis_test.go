@@ -8,6 +8,7 @@ import (
 )
 
 func TestHeardSaysWhy(t *testing.T) {
+	t.Parallel()
 	for q, want := range map[string]string{
 		"播放周杰伦的晴天": "歌手 周杰伦，歌名 晴天",
 		"播放新闻":     "有“新闻”",

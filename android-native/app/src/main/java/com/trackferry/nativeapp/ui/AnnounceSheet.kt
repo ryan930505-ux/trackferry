@@ -107,14 +107,14 @@ internal fun AnnounceButton() {
         Modifier
             .fillMaxWidth()
             .alpha(shown)
-            .padding(bottom = DesignTokens.Layout.spaceXlDp)
+            .padding(top = DesignTokens.Layout.folderIndentDp, bottom = DesignTokens.Layout.spaceXlDp)
             .spec("more.announce"),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         // 和网页一样只给看得见的光球留位置，光晕溢出到四周，不把下面的字和整页往下挤
         Box(
             Modifier
-                .padding(bottom = DesignTokens.Layout.spaceMdDp)
+                .padding(bottom = DesignTokens.Layout.spaceXlDp)
                 .size(DesignTokens.Layout.auroraButtonDp * AURORA_BALL),
             contentAlignment = Alignment.Center,
         ) {
@@ -130,9 +130,11 @@ internal fun AnnounceButton() {
                     .clickable(remember { MutableInteractionSource() }, indication = null, role = Role.Button) { open = true },
             )
         }
-        Text("传声", color = palette.ink, fontSize = DesignTokens.TypeSize.bodyLarge, fontWeight = FontWeight.Medium)
-        Spacer(Modifier.height(DesignTokens.Layout.space2xsDp))
-        Text("说一句话，在家里的音箱上播出来", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
+        Text("传声", color = palette.ink, fontSize = DesignTokens.TypeSize.bodyLarge,
+            lineHeight = DesignTokens.TypeSize.bodyLargeLineHeight, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(DesignTokens.Layout.folderChipPadDp))
+        Text("说一句话，在家里的音箱上播出来", color = palette.ink2, fontSize = DesignTokens.TypeSize.folderNote,
+            lineHeight = DesignTokens.TypeSize.folderNoteLineHeight)
     }
     if (open) AnnounceSheet { open = false }
 }

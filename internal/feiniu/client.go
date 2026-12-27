@@ -31,6 +31,7 @@ var (
 	ErrAuth      = errors.New("飞牛音乐登录已失效")
 	ErrCert      = errors.New("飞牛的证书和登录时不一样")
 	ErrNotLinked = errors.New("还没有连接飞牛音乐")
+	ErrTooLarge  = errors.New("飞牛音乐单页返回的数据过大")
 	errHTMLReply = errors.New("这个地址返回的是网页。请核对飞牛音乐的地址和端口")
 	errForbidden = errors.New("飞牛音乐返回 HTTP 403。请检查飞牛的访问设置")
 )
@@ -43,6 +44,60 @@ type APIError struct {
 
 func (e *APIError) Error() string {
 	return fmt.Sprintf("飞牛音乐拒绝了请求（%d %s）", e.Code, e.Msg)
+}
+
+// HTTPError is a non-200 HTTP status returned by 飞牛音乐.
+type HTTPError struct {
+	Status int
+}
+
+func (e *HTTPError) Error() string {
+	return fmt.Sprintf("飞牛音乐返回 HTTP %d", e.Status)
+}
+
+// IsParamError reports whether 飞牛音乐 rejected the request parameters (such as an oversized
+// page or a page number past its ceiling) rather than an auth or transport failure.
+func IsParamError(err error) bool {
+	if errors.Is(err, ErrTooLarge) {
+		return true
+	}
+	var ae *APIError
+	if errors.As(err, &ae) {
+		return true
+	}
+	var he *HTTPError
+	return errors.As(err, &he) && (he.Status == http.StatusBadRequest || he.Status == http.StatusUnprocessableEntity)
+}
+
+// CanFallbackPageSize reports whether a page-1 error with a large page size should be retried
+// once with the default smaller page size. Auth, certificate, gate, cancellation, and
+// non-timeout transport failures must not be retried; timeouts may be caused by an oversized
+// page and are allowed to fall back (callers check ctx.Err() == nil before retrying).
+func CanFallbackPageSize(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrAuth) || errors.Is(err, ErrCert) || errors.Is(err, ErrNotLinked) ||
+		errors.Is(err, ErrGate) || errors.Is(err, ErrGateCode) ||
+		errors.Is(err, context.Canceled) {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var ne net.Error
+	if errors.As(err, &ne) {
+		return ne.Timeout()
+	}
+	var te *transportError
+	if errors.As(err, &te) {
+		return te.timeout
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return ue.Timeout()
+	}
+	return true
 }
 
 // Session is what a login leaves behind. The password is not part of it.
@@ -159,6 +214,16 @@ func (c *client) request(ctx context.Context, method, path string, q url.Values,
 	return req, nil
 }
 
+type transportError struct {
+	msg     string
+	err     error
+	timeout bool
+}
+
+func (e *transportError) Error() string { return e.msg }
+func (e *transportError) Unwrap() error { return e.err }
+func (e *transportError) Timeout() bool { return e.timeout }
+
 // clean hides the address and certificate chain details of a transport error.
 func clean(err error) error {
 	if errors.Is(err, ErrCert) {
@@ -167,9 +232,9 @@ func clean(err error) error {
 	var ue *url.Error
 	if errors.As(err, &ue) {
 		if ue.Timeout() {
-			return errors.New("连接飞牛音乐超时")
+			return &transportError{msg: "连接飞牛音乐超时", err: ue.Err, timeout: true}
 		}
-		return fmt.Errorf("连不上飞牛音乐：%w", ue.Err)
+		return &transportError{msg: fmt.Sprintf("连不上飞牛音乐：%v", ue.Err), err: ue.Err}
 	}
 	return err
 }
@@ -180,12 +245,15 @@ type envelope struct {
 	Data json.RawMessage `json:"data"`
 }
 
-const maxJSON = 16 << 20
+const maxJSON = 32 << 20
 
 func decode(body io.Reader, out any) error {
-	raw, err := io.ReadAll(io.LimitReader(body, maxJSON))
+	raw, err := io.ReadAll(io.LimitReader(body, maxJSON+1))
 	if err != nil {
 		return err
+	}
+	if len(raw) > maxJSON {
+		return ErrTooLarge
 	}
 	var e envelope
 	if err := json.Unmarshal(raw, &e); err != nil {
@@ -224,7 +292,7 @@ func readAPIResponse(resp *http.Response, out any) error {
 		return errors.New("这个地址会跳转，请填写浏览器最终打开的飞牛地址和端口")
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("飞牛音乐返回 HTTP %d", resp.StatusCode)
+		return &HTTPError{Status: resp.StatusCode}
 	}
 	if htmlReply(resp) {
 		return errHTMLReply
@@ -259,7 +327,7 @@ func (c *client) media(ctx context.Context, hc *http.Client, path string, q url.
 		if resp.StatusCode == http.StatusUnauthorized {
 			return nil, ErrAuth
 		}
-		return nil, fmt.Errorf("飞牛音乐返回 HTTP %d", resp.StatusCode)
+		return nil, &HTTPError{Status: resp.StatusCode}
 	}
 	return resp, nil
 }
@@ -296,22 +364,29 @@ type Song struct {
 	} `json:"audioSpec"`
 }
 
+// A WAV container can hold DTS instead of PCM.
+func (s Song) DTS() bool {
+	return strings.Contains(strings.ToLower(s.Audio.Codec), "dts") || strings.EqualFold(s.Audio.Format, "dts") || strings.EqualFold(s.Audio.Container, "dts")
+}
+
 type songPage struct {
 	List  []Song `json:"list"`
 	Total int    `json:"total"`
 }
 
-func (c *client) songs(ctx context.Context, page, size int) (songPage, error) {
+func (c *client) songsSorted(ctx context.Context, page, size int, sort string) (songPage, error) {
 	var out songPage
-	err := c.call(ctx, http.MethodGet, "/track/list", url.Values{"page": {strconv.Itoa(page)}, "size": {strconv.Itoa(size)}, "sort": {"createdAt,asc"}}, nil, &out)
+	err := c.call(ctx, http.MethodGet, "/track/list", url.Values{"page": {strconv.Itoa(page)}, "size": {strconv.Itoa(size)}, "sort": {sort}}, nil, &out)
 	return out, err
+}
+
+func (c *client) songs(ctx context.Context, page, size int) (songPage, error) {
+	return c.songsSorted(ctx, page, size, "createdAt,asc")
 }
 
 // recentSongs 按入库时间倒序读取最新曲目，用于转存后的快速增量定位。
 func (c *client) recentSongs(ctx context.Context, size int) (songPage, error) {
-	var out songPage
-	err := c.call(ctx, http.MethodGet, "/track/list", url.Values{"page": {"1"}, "size": {strconv.Itoa(size)}, "sort": {"createdAt,desc"}}, nil, &out)
-	return out, err
+	return c.songsSorted(ctx, 1, size, "createdAt,desc")
 }
 
 func (c *client) lyrics(ctx context.Context, guid string) (string, bool, error) {

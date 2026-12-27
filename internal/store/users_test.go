@@ -9,6 +9,7 @@ import (
 )
 
 func TestUsersLifecycleGrantsAndListManagers(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(ctx, filepath.Join(t.TempDir(), "users.db"))
 	if err != nil {

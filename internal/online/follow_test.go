@@ -7,6 +7,7 @@ import (
 
 // A list as long as the whole library says nothing of online songs: the ones known stay known.
 func TestLongLibraryListKeepsWhatFollows(t *testing.T) {
+	t.Parallel()
 	s := &Service{}
 	s.Follow([]Want{{Key: "kuwo:1", Title: "甲"}, {Key: "kuwo:2", Title: "乙"}})
 	s.Follow(make([]Want, 171188))

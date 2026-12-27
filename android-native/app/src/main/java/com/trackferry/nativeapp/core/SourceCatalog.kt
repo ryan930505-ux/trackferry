@@ -115,6 +115,16 @@ object SourceCatalog {
         return if (isServer(k)) "我的服务器" else originLabels[k] ?: source?.trim().orEmpty()
     }
 
+    /** 转存从哪几台下：一台写「名字」，几台写「名字」等 N 台，还不知道时写音乐服务器。同网页 `serversSaid`。 */
+    fun serversSaid(snapshot: SourceCatalogState = _state.value): String {
+        val on = snapshot.entries.values.filter { isServer(it.source) && it.enabled && it.label.isNotBlank() }
+        return when (on.size) {
+            0 -> "音乐服务器"
+            1 -> "「${on[0].label}」"
+            else -> "「${on[0].label}」等 ${on.size} 台"
+        }
+    }
+
     /** 优先展示上游来源分类名称（如 QQ 音乐、汽水音乐），否则回退为音源或服务器名称。 */
     fun sourceDisplayName(
         source: String?,

@@ -1,5 +1,9 @@
 package com.trackferry.nativeapp.design
 
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
 import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -49,6 +53,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -108,6 +113,15 @@ internal fun dialogBackdrop(visible: Boolean): Boolean {
 
 /** 是否启用实时液态玻璃背景模糊（中/高画质档开启，省电档或低版本自动降级）。 */
 val LocalGlassBlurEnabled = staticCompositionLocalOf { true }
+
+/**
+ * 浮在列表上面的底栏、搜索圆钮和迷你播放条用的底色。能模糊时用通透的 [glass]；
+ * 省电档、旧系统没有模糊，透明的底会让列表的字叠上来，就用抽屉的实底，同网页“减少透明度”。
+ */
+@Composable
+internal fun floatingFill(glass: Color = LocalPalette.current.glassFill): Color =
+    if (LocalHazeState.current != null && LocalGlassBlurEnabled.current) glass
+    else glass.compositeOver(LocalPalette.current.sheetSolid)
 
 /**
  * 液态玻璃容器：
@@ -342,10 +356,14 @@ fun GlassBottomSheet(
     visible: Boolean,
     title: String,
     subtitle: String? = null,
+    subtitleColor: Color? = null,
     onDismiss: () -> Unit,
     headerAction: (@Composable () -> Unit)? = null,
     showBack: Boolean = false,
     onBack: (() -> Unit)? = null,
+    /** 内容离抽屉两边的距离。选项行自己带内边距的抽屉（播放列表、播放设备）用网页的 10。 */
+    bodyPadding: Dp = DesignTokens.Layout.gutterDp,
+    subtitleMaxLines: Int = 1,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val p = LocalPalette.current
@@ -355,6 +373,7 @@ fun GlassBottomSheet(
     }
     val dragOffsetY = remember { Animatable(0f) }
     val dragScope = rememberCoroutineScope()
+    val dismissOnDrag by rememberUpdatedState(onDismiss)
     LaunchedEffect(visible) {
         if (!visible) dragOffsetY.snapTo(0f)
     }
@@ -421,15 +440,13 @@ fun GlassBottomSheet(
                         .pointerInput(Unit) {
                             detectVerticalDragGestures(
                                 onDragEnd = {
-                                    if (dragOffsetY.value > 140f) {
-                                        onDismiss()
-                                    } else {
-                                        dragScope.launch {
-                                            dragOffsetY.animateTo(
-                                                targetValue = 0f,
-                                                animationSpec = spring(dampingRatio = 0.76f, stiffness = 460f),
-                                            )
-                                        }
+                                    if (dragOffsetY.value > 140f) dismissOnDrag()
+                                    // 写入中不让关时也要弹回原位，真关掉时下面的 visible 会直接归零
+                                    dragScope.launch {
+                                        dragOffsetY.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = spring(dampingRatio = 0.76f, stiffness = 460f),
+                                        )
                                     }
                                 },
                                 onDragCancel = {
@@ -451,7 +468,7 @@ fun GlassBottomSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .animateContentSize(animationSpec = TfMotion.sheetSpring())
-                            .padding(horizontal = DesignTokens.Layout.gutterDp, vertical = 12.dp),
+                            .padding(top = DesignTokens.Layout.spaceMdDp, bottom = DesignTokens.Layout.spaceXlDp),
                     ) {
                         // 顶部手势条
                         Box(
@@ -466,18 +483,23 @@ fun GlassBottomSheet(
                                     .background(p.ink3.copy(alpha = 0.45f)),
                             )
                         }
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(DesignTokens.Layout.nowBarCoverRadiusDp))
+                        // 标题左边离屏幕 32，关闭按钮右边 28（网页 `.sheet-head`）
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = DesignTokens.Layout.sheetCloseDp)
+                                .padding(start = DesignTokens.Layout.controlSecondaryIconDp, end = DesignTokens.Layout.deviceIconDp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (showBack) {
                                 Box(
                                     modifier = Modifier
-                                        .size(34.dp)
+                                        .size(DesignTokens.Layout.sheetCloseDp)
                                         .clip(CircleShape)
                                         .background(p.ink.copy(alpha = 0.11f))
-                                        .clickable { (onBack ?: onDismiss).invoke() },
+                                        .semantics { contentDescription = "返回" }
+                                        .clickable(role = Role.Button) { (onBack ?: onDismiss).invoke() },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     TfVectorIcon(icon = TfIcon.Back, tint = p.ink, size = 16.dp)
@@ -498,10 +520,10 @@ fun GlassBottomSheet(
                                     Spacer(Modifier.height(2.dp))
                                     Text(
                                         text = subtitle,
-                                        color = p.ink2,
+                                        color = subtitleColor ?: p.ink2,
                                         fontSize = DesignTokens.TypeSize.caption,
                                         lineHeight = DesignTokens.TypeSize.captionLineHeight,
-                                        maxLines = 1,
+                                        maxLines = subtitleMaxLines,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
@@ -511,23 +533,25 @@ fun GlassBottomSheet(
                                 headerAction()
                             }
                             Spacer(Modifier.width(8.dp))
-                            // 右侧 34dp 圆形关闭按钮（关闭整个弹窗栈）
+                            // 右侧 36dp 圆形关闭按钮（关闭整个弹窗栈）
                             Box(
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .size(DesignTokens.Layout.sheetCloseDp)
                                     .clip(CircleShape)
                                     .background(p.ink.copy(alpha = 0.11f))
-                                    .clickable(onClick = onDismiss),
+                                    .semantics { contentDescription = "关闭" }
+                                    .clickable(role = Role.Button, onClick = onDismiss),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 TfVectorIcon(icon = TfIcon.Close, tint = p.ink2, size = 15.dp)
                             }
                         }
-                        Spacer(Modifier.height(14.dp))
+                        Spacer(Modifier.height(DesignTokens.Layout.spaceLgDp))
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .weight(1f, fill = false),
+                                .weight(1f, fill = false)
+                                .padding(horizontal = bodyPadding),
                         ) {
                             content()
                         }

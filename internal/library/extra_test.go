@@ -40,6 +40,7 @@ func at(l *Library, path string) (store.TrackRow, bool) {
 }
 
 func TestExtraFolders(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	l, main := newLib(t, map[string][]byte{"Live/晴天.flac": flac("晴天", "周杰伦", 269)})
 	scan(t, l, 1)
@@ -105,6 +106,7 @@ func TestExtraFolders(t *testing.T) {
 // A folder of the music folder may take the name of one taken out. What was kept of the old
 // folder's songs, and its rules, are not for the new one; they come back with the old folder.
 func TestNameTakenAfterRemoval(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	l, main := newLib(t, map[string][]byte{"A/start.flac": flac("初始", "甲", 199)})
 	other := filepath.Join(t.TempDir(), "Live")
@@ -150,6 +152,7 @@ func TestNameTakenAfterRemoval(t *testing.T) {
 
 // Neither folder going away takes the songs of the other, nor its own at once.
 func TestFoldersGoOfflineApart(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	l, main := newLib(t, map[string][]byte{"A/晴天.flac": flac("晴天", "周杰伦", 269)})
 	other := filepath.Join(t.TempDir(), "Live")
@@ -183,6 +186,7 @@ func TestFoldersGoOfflineApart(t *testing.T) {
 }
 
 func TestFoldersIn(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	put(t, dir, "Music/a.mp3", nil)
 	put(t, dir, "@eaDir/a.mp3", nil)
@@ -194,6 +198,7 @@ func TestFoldersIn(t *testing.T) {
 }
 
 func TestBrowseHidesSystem(t *testing.T) {
+	t.Parallel()
 	for _, d := range []string{"/etc", "/etc/ssh", "/proc/1", "/usr/bin", "/none-such"} {
 		if got, err := Browse(d); err == nil {
 			t.Fatalf("%s: %+v", d, got)

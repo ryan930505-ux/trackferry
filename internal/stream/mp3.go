@@ -62,18 +62,40 @@ type MP3 struct {
 
 	mu      sync.Mutex
 	moved   atomic.Pointer[string]
+	tmpSeq  atomic.Uint64
 	running map[string]*conversion
 	slot    chan struct{} // one ffmpeg at a time: a small NAS is not to be swamped
 }
 
 type conversion struct {
-	done chan struct{}
-	path string
-	err  error
+	done      chan struct{}
+	path      string
+	err       error
+	waiters   int
+	started   bool
+	abandoned bool
+	cancel    context.CancelFunc // 非 nil 表示尚未开始且无人等待时可撤销排队
+}
+
+// cleanParts 在启动或切入新目录前清理异常退出残留的 *.part 临时文件。
+func cleanParts(dir string) {
+	if dir == "" {
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".part") {
+			os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
 }
 
 // NewMP3 prepares the converter; dir is created when needed.
 func NewMP3(ffmpeg, dir string, capBytes int64) *MP3 {
+	cleanParts(dir)
 	return &MP3{FFmpeg: ffmpeg, Dir: dir, Cap: capBytes, Limit: 3 * time.Minute, running: map[string]*conversion{}, slot: make(chan struct{}, 1)}
 }
 
@@ -93,6 +115,7 @@ func (m *MP3) SetDir(dir string) {
 	if dir == old {
 		return
 	}
+	cleanParts(dir)
 	m.moved.Store(&dir)
 	go func() {
 		entries, _ := os.ReadDir(old)
@@ -230,7 +253,9 @@ func (m *MP3) Make(ctx context.Context, key string, fill func(ctx context.Contex
 		go func() {
 			c.path, c.err = m.make(key, fill)
 			m.mu.Lock()
-			delete(m.running, key)
+			if m.running[key] == c {
+				delete(m.running, key)
+			}
 			m.mu.Unlock()
 			close(c.done)
 		}()
@@ -243,6 +268,66 @@ func (m *MP3) Make(ctx context.Context, key string, fill func(ctx context.Contex
 		return c.path, c.err
 	case <-ctx.Done():
 		return "", ctx.Err() // the conversion goes on and is kept for the next time
+	}
+}
+
+// MakeQueued 同 Make，但在任务调用 start() 拿到执行槽位前若已无任何等待者，会立即取消其 ctx
+// 并移出排队，避免切歌残留任务阻塞后续播放；一旦 start() 返回 true，即使无人等待仍照旧完成并缓存。
+func (m *MP3) MakeQueued(ctx context.Context, key string, fill func(ctx context.Context, start func() bool, tmp string) error) (string, error) {
+	if p, ok := m.Cached(key); ok {
+		return p, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	m.mu.Lock()
+	c, ok := m.running[key]
+	if !ok {
+		jobCtx, jobCancel := context.WithTimeout(context.Background(), m.Limit)
+		waitCtx, waitCancel := context.WithCancel(jobCtx)
+		c = &conversion{done: make(chan struct{}), waiters: 1, cancel: waitCancel}
+		m.running[key] = c
+		start := func() bool {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if c.abandoned {
+				return false
+			}
+			c.started = true
+			return true
+		}
+		go func() {
+			defer jobCancel()
+			defer waitCancel()
+			c.path, c.err = m.makeQueued(waitCtx, key, func(tctx context.Context, tmp string) error {
+				return fill(tctx, start, tmp)
+			})
+			m.mu.Lock()
+			if m.running[key] == c {
+				delete(m.running, key)
+			}
+			m.mu.Unlock()
+			close(c.done)
+		}()
+	} else {
+		c.waiters++
+	}
+	m.mu.Unlock()
+	select {
+	case <-c.done:
+		return c.path, c.err
+	case <-ctx.Done():
+		m.mu.Lock()
+		c.waiters--
+		if c.waiters == 0 && !c.started && c.cancel != nil {
+			c.abandoned = true
+			if m.running[key] == c {
+				delete(m.running, key)
+			}
+			c.cancel()
+		}
+		m.mu.Unlock()
+		return "", ctx.Err()
 	}
 }
 
@@ -262,6 +347,27 @@ func (m *MP3) make(key string, fill func(ctx context.Context, tmp string) error)
 		}
 		return "", err
 	}
+	return m.finish(tmp, out)
+}
+
+func (m *MP3) makeQueued(ctx context.Context, key string, fill func(ctx context.Context, tmp string) error) (string, error) {
+	if err := os.MkdirAll(m.Where(), 0o755); err != nil {
+		return "", err
+	}
+	out := m.pathOf(key)
+	tmp := fmt.Sprintf("%s.%d.part", out, m.tmpSeq.Add(1))
+	os.Remove(tmp)
+	if err := fill(ctx, tmp); err != nil {
+		os.Remove(tmp)
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return "", fmt.Errorf("转码超过 %d 秒", int(m.Limit.Seconds()))
+		}
+		return "", err
+	}
+	return m.finish(tmp, out)
+}
+
+func (m *MP3) finish(tmp, out string) (string, error) {
 	if fi, err := os.Stat(tmp); err != nil || fi.Size() == 0 {
 		os.Remove(tmp)
 		return "", errors.New("转码没有输出")
@@ -401,6 +507,9 @@ func (s *Server) SongMP3(ctx context.Context, rel, label string, d time.Duration
 	if err := s.Ready(); err != nil {
 		return nil, err
 	}
+	if m := s.representation(rel); m != nil && !m.Local {
+		return s.registerMedia(ctx, m, label)
+	}
 	out, err := s.mp3Of(ctx, rel)
 	if err != nil {
 		return nil, err
@@ -419,6 +528,12 @@ func (s *Server) WarmMP3(rel string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), s.MP3.Limit)
 		defer cancel()
+		if m := s.representation(rel); m != nil && !m.Local {
+			if f, err := m.Open(ctx); err == nil {
+				f.Close()
+			}
+			return
+		}
 		if _, err := s.mp3Of(ctx, rel); err != nil && !errors.Is(err, ErrNotLossless) && !errors.Is(err, ErrNoConverter) && s.Log != nil {
 			s.Log.Warn("转码　提前转下一首失败", "原因", err)
 		}
@@ -440,6 +555,10 @@ func (s *Server) AAC() bool { return s.MP3 != nil && s.MP3.FFmpeg != "" }
 func (s *Server) SongHereAt(w http.ResponseWriter, r *http.Request, rel, label string, kbps int, aac bool) error {
 	if !Rate(kbps) {
 		return fmt.Errorf("码率只能是 %v", Rates)
+	}
+	if m := s.representation(rel); m != nil && !m.Local {
+		s.heard(w, r, mediaItem(m, label), rel)
+		return nil
 	}
 	aac = aac && s.AAC()
 	out, err := s.mp3At(r.Context(), rel, kbps, true, aac)
@@ -464,6 +583,13 @@ func (s *Server) HasAt(rel string, kbps int, aac bool) bool {
 		return false
 	}
 	aac = aac && s.AAC()
+	if m := s.representation(rel); m != nil {
+		if !m.Local {
+			return false
+		}
+		_, ok := s.MP3.Cached(variantAs(m.Version, kbps, aac))
+		return ok
+	}
 	if s.remote(rel) {
 		_, ok := s.MP3.Cached(variantAs(rel, kbps, aac))
 		return ok
@@ -608,19 +734,28 @@ func (s *Server) mp3At(ctx context.Context, rel string, kbps int, any, aac bool)
 	if s.MP3 == nil {
 		return "", errors.New("没有 ffmpeg")
 	}
+	if m := s.representation(rel); m != nil {
+		if !m.Local {
+			return "", ErrNoConverter
+		}
+		return s.MP3.ConvertOpenAt(ctx, variantAs(m.Version, kbps, aac), func(ctx context.Context) (io.ReadCloser, error) {
+			r, _, err := mediaItem(m, "").mediaSource(ctx, 0, -1)
+			return r, err
+		}, kbps)
+	}
 	if s.remote(rel) {
 		open, ext := s.Remote(rel)
 		if open == nil {
 			return "", errors.New("song is no longer in the library")
 		}
-		if !any && !Lossless(ext) {
+		if !any && !Lossless(ext) && ext != ".alac" {
 			return "", ErrNotLossless
 		}
 		key := variantAs(rel, kbps, aac)
 		if p, ok := s.MP3.Cached(key); ok {
 			return p, nil
 		}
-		if s.Transcode != nil && !aac {
+		if s.Transcode != nil && !aac && (s.OriginalOnly == nil || !s.OriginalOnly(rel)) {
 			// The library server converts its own songs: no ffmpeg needed, and nothing to pull through here.
 			p, err := s.MP3.Make(ctx, key, func(ctx context.Context, tmp string) error {
 				f, err := os.Create(tmp)

@@ -38,6 +38,7 @@ func (f *batchFakeServer) PutInPlaylist(_ context.Context, listGUID, songGUID st
 }
 
 func TestWritePlaylistsBatchLocalAndRemote(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s := service(t, nil)
 	root := s.Lib.Dir()
@@ -168,6 +169,7 @@ func (f *bulkFakeServer) AddToPlaylist(_ context.Context, _ string, guids []stri
 }
 
 func TestWritePlaylistsBatchBulkRemote(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s := service(t, nil)
 	rows := []store.TrackRow{}
@@ -238,6 +240,7 @@ func (r *rejectBatchServer) AddToPlaylist(_ context.Context, _ string, ids []str
 	return 0, context.DeadlineExceeded
 }
 func TestBatchCountsAtCapacityAndRemoteAliases(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s := service(t, nil)
 	l, e := s.CreateLocal(ctx, "模拟满歌单")
@@ -278,6 +281,7 @@ func TestBatchCountsAtCapacityAndRemoteAliases(t *testing.T) {
 }
 
 func TestPlaylistLockIsCancellableAndPerTarget(t *testing.T) {
+	t.Parallel()
 	s := &Service{}
 	release, err := s.lockPlaylist(t.Context(), "test~a")
 	if err != nil {

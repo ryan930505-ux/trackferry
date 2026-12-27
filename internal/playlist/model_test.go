@@ -160,6 +160,7 @@ func (m *flat) check(l *List, r *rand.Rand) error {
 
 // 随便怎么操作，都和普通数组逐步一致。
 func TestMatchesPlainArrays(t *testing.T) {
+	t.Parallel()
 	for seed := range uint64(24) {
 		r := rand.New(rand.NewPCG(seed, 9))
 		n, steps := 1+r.IntN(20), 800

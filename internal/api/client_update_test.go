@@ -14,6 +14,7 @@ import (
 )
 
 func TestClientUpdateMemberCannotInstallServer(t *testing.T) {
+	t.Parallel()
 	s, _, _ := setupClientTestServer(t)
 	s.Update = update.New("owner/repo", "1.20.0", false, nil)
 	s.Update.SetClientAppDir(t.TempDir())
@@ -56,6 +57,7 @@ func TestClientUpdateMemberCannotInstallServer(t *testing.T) {
 }
 
 func TestClientUpdateFileRespondsWithRangeAndEntityTag(t *testing.T) {
+	t.Parallel()
 	request := httptest.NewRequest(http.MethodGet, "/", nil)
 	request.Header.Set("Range", "bytes=4-")
 	request.Header.Set("If-Range", `"test-sha"`)
@@ -71,6 +73,7 @@ func TestClientUpdateFileRespondsWithRangeAndEntityTag(t *testing.T) {
 }
 
 func TestClientUpdateEventUsesTheSameMemberViewAsPolling(t *testing.T) {
+	t.Parallel()
 	server := &Server{Update: update.New("owner/repo", "1.20.0", false, nil)}
 	server.Update.SetClientAppDir(t.TempDir())
 	for _, platform := range []string{"android&arch=universal", "windows&arch=x64"} {

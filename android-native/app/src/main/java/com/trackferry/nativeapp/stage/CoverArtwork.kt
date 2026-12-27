@@ -1,5 +1,6 @@
 package com.trackferry.nativeapp.stage
 
+import android.animation.ValueAnimator
 import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
 import android.os.Build
@@ -52,7 +53,7 @@ val LocalCoverAuthToken = staticCompositionLocalOf { "" }
 /**
  * 零延迟高品质封面组件：
  * - 当 `coverUrl` 非空时，通过 Coil `AsyncImage` 携带 `Authorization: Bearer <token>` 异步加载真实网络封面，
- *   开启 280ms crossfade 及内存/磁盘缓存；
+ *   大图在系统允许动画时淡入，使用内存/磁盘缓存；
  * - 加载中、加载失败或无图时无缝兜底展示原版 TrackFerry 艺术水花封面，0ms 首帧即呈现。
  */
 @Composable
@@ -86,7 +87,7 @@ fun CoverArtwork(
                     size <= DesignTokens.Layout.playerCoverDp * 2 -> 320
                     else -> 640
                 }
-                val enableCrossfade = size > DesignTokens.Layout.dockOrbSizeDp
+                val enableCrossfade = size > DesignTokens.Layout.dockOrbSizeDp && ValueAnimator.areAnimatorsEnabled()
                 val request = remember(context, coverUrl, authToken, targetPx, enableCrossfade) {
                     ImageRequest.Builder(context)
                         .data(coverUrl)
@@ -189,9 +190,10 @@ fun ReflectedPlayerCover(
     hideArtwork: Boolean,
     modifier: Modifier = Modifier,
     coverUrl: String? = null,
+    animateReflection: Boolean = true,
 ) {
-    val tabActive = LocalTabActive.current
-    val waveTimeState = if (tabActive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    val animate = animateReflection && LocalTabActive.current && ValueAnimator.areAnimatorsEnabled()
+    val waveTimeState = if (animate && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         rememberInfiniteTransition(label = "CoverReflectionWave").animateFloat(
             initialValue = 0f,
             targetValue = 62.83185f,
@@ -200,8 +202,9 @@ fun ReflectedPlayerCover(
         )
     } else null
     // 外层仅持 Any?，彻底隔离 RuntimeShader/RenderEffect 引用，避免 Android 9 ART 类验证异常
-    val reflectionShaderHolder: Any? = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    // 省电档同旧系统走渐隐遮罩，布局或播放状态更新时也不重建着色器效果。
+    val reflectionShaderHolder: Any? = remember(animateReflection) {
+        if (animateReflection && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             Api33ReflectionShader.create()
         } else null
     }

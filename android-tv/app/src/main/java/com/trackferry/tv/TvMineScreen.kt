@@ -1,5 +1,6 @@
 package com.trackferry.tv
 
+import androidx.compose.runtime.mutableIntStateOf
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -12,6 +13,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
@@ -34,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -78,7 +81,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private enum class SettingItem { Server, Sound, HomeQuality, AwayQuality, Screen, Update, About }
+internal enum class SettingItem { Server, Sound, HomeQuality, AwayQuality, Screen, Car, Update, About }
+
+/** 左栏列哪些。电视上没有「车机模式」。 */
+internal fun settingItems(both: Boolean, car: Boolean): List<SettingItem> = buildList {
+    add(SettingItem.Server)
+    add(SettingItem.Sound)
+    add(SettingItem.HomeQuality)
+    if (both) add(SettingItem.AwayQuality)
+    add(SettingItem.Screen)
+    if (car) add(SettingItem.Car)
+    add(SettingItem.Update)
+    add(SettingItem.About)
+}
 
 private val OnlineGreen = Color(0xFF6FE0B8)
 
@@ -96,6 +111,9 @@ internal fun TvMineScreen(
     short: Boolean,
     open: (Collection) -> Unit,
     settings: () -> Unit,
+    spot: CarSpot? = null,
+    landed: () -> Unit = {},
+    openKeep: () -> Unit = {},
 ) {
     @Suppress("UNUSED_VARIABLE")
     val unusedShelf = shelf
@@ -110,7 +128,13 @@ internal fun TvMineScreen(
     val sound by SoundSettings.preset.collectAsState()
     val awake by ScreenSettings.awake.collectAsState()
     val step by TvUpdate.step.collectAsState()
-    var shown by remember { mutableStateOf(SettingItem.Server) }
+    val offered by CarMode.offered.collectAsState()
+    val carOn by CarMode.on.collectAsState()
+    val carSize by CarMode.size.collectAsState()
+    val car = LocalCarFrame.current
+    val touching = carTouching()
+    var aboutPresses by remember { mutableIntStateOf(0) }
+    var shown by remember { mutableStateOf(if (CarMode.takeReturn() || spot != null) SettingItem.Car else SettingItem.Server) }
     var inRightPane by remember { mutableStateOf(false) }
     val railRequesters = remember { SettingItem.entries.associateWith { FocusRequester() } }
     val rightTarget = remember { FocusRequester() }
@@ -139,17 +163,7 @@ internal fun TvMineScreen(
     }
 
     val both = link.hasBothRoutes
-    val items = remember(both) {
-        buildList {
-            add(SettingItem.Server)
-            add(SettingItem.Sound)
-            add(SettingItem.HomeQuality)
-            if (both) add(SettingItem.AwayQuality)
-            add(SettingItem.Screen)
-            add(SettingItem.Update)
-            add(SettingItem.About)
-        }
-    }
+    val items = remember(both, offered) { settingItems(both, offered) }
 
     fun titleOf(item: SettingItem): String = when (item) {
         SettingItem.Server -> "曲库连接"
@@ -157,6 +171,7 @@ internal fun TvMineScreen(
         SettingItem.HomeQuality -> if (both) "在家音质" else "音质"
         SettingItem.AwayQuality -> "在外音质"
         SettingItem.Screen -> "屏保"
+        SettingItem.Car -> "车机模式"
         SettingItem.Update -> "应用更新"
         SettingItem.About -> "关于"
     }
@@ -167,6 +182,7 @@ internal fun TvMineScreen(
         SettingItem.HomeQuality -> qualityName(if (both) link.homeKbps else link.activeKbps)
         SettingItem.AwayQuality -> qualityName(link.awayKbps)
         SettingItem.Screen -> if (awake) "播放常亮" else "跟随系统"
+        SettingItem.Car -> if (carOn) "已打开" else "已关闭"
         SettingItem.Update -> when (val s = step) {
             is TvUpdate.Step.Available -> "新版 ${s.version}"
             is TvUpdate.Step.Current -> "已是最新"
@@ -181,7 +197,7 @@ internal fun TvMineScreen(
         SettingItem.Server -> TvGlyph.Home
         SettingItem.Sound -> TvGlyph.Volume
         SettingItem.HomeQuality, SettingItem.AwayQuality -> TvGlyph.Discover
-        SettingItem.Screen -> TvGlyph.Screen
+        SettingItem.Screen, SettingItem.Car -> TvGlyph.Screen
         SettingItem.Update -> TvGlyph.Download
         SettingItem.About -> TvGlyph.About
     }
@@ -204,7 +220,7 @@ internal fun TvMineScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(if (short) 2.dp else 4.dp),
         ) {
-            items.forEach { item ->
+            for (item in items) key(item) {
                 if (item == SettingItem.Sound || item == SettingItem.Update) {
                     Spacer(Modifier.height(if (short) 8.dp else 12.dp))
                 }
@@ -216,13 +232,14 @@ internal fun TvMineScreen(
                 SettingNavRow(
                     title = titleOf(item),
                     // 右边正开着的这一项，值就写在右边的标题下面，左边不再重复
-                    value = if (shown == item) "" else valueOf(item),
+                    value = if (shown == item || car?.slim == true) "" else valueOf(item),
                     glyph = glyphOf(item),
                     selected = shown == item,
                     alertDot = item == SettingItem.Update && hasUpdate,
                     short = short,
                     modifier = Modifier
                         .focusRequester(railRequesters.getValue(item))
+                        .onFocusChanged { if (item == SettingItem.About && !it.isFocused) aboutPresses = 0 }
                         .onPreviewKeyEvent { event ->
                             if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionRight) {
                                 if (item != SettingItem.About) {
@@ -240,14 +257,22 @@ internal fun TvMineScreen(
                         inRightPane = false
                     },
                     onClick = {
-                        if (item == SettingItem.Server) settings()
+                        // 手指点左边只换页面，旋钮接手时停在这一项。
+                        if (touching || car == null && item != shown) {
+                            shown = item
+                            if (touching) railRequesters.getValue(item).take()
+                        }
+                        else if (item == SettingItem.Server) settings()
                         else enterRight()
+                        // 谎称自己是电视、又没有触屏的车机，从这里找出「车机模式」
+                        aboutPresses = if (item == SettingItem.About) aboutPresses + 1 else 0
+                        if (aboutPresses >= 5) CarMode.offer()
                     },
                 )
             }
         }
 
-        Box(Modifier.padding(horizontal = if (short) 22.dp else 36.dp).fillMaxHeight().padding(bottom = 18.dp).width(1.dp)
+        Box(Modifier.padding(horizontal = if (car?.slim == true) 14.dp else if (short) 22.dp else 36.dp).fillMaxHeight().padding(bottom = 18.dp).width(1.dp)
             .background(Brush.verticalGradient(0f to Color.Transparent, .2f to Color.White.copy(alpha = .16f), .75f to Color.White.copy(alpha = .10f), 1f to Color.Transparent)))
 
         Box(
@@ -256,7 +281,7 @@ internal fun TvMineScreen(
                 .fillMaxHeight()
                 .onFocusChanged { inRightPane = it.hasFocus }
                 .focusProperties {
-                    onEnter = { if (canEnterRight) rightTarget.requestFocus() }
+                    onEnter = { if (canEnterRight && spot == null) rightTarget.requestFocus() } // 车机要落在某一行时，焦点另有落点
                     onExit = {
                         if (requestedFocusDirection == FocusDirection.Left) {
                             railRequesters[shown]?.requestFocus()
@@ -272,10 +297,11 @@ internal fun TvMineScreen(
                 // 按钮往左挂出去一点才和标题对齐，两头留出它的光的位置，不然会被滚动的边裁掉
                 modifier = Modifier.focusBleed().fillMaxSize(),
             ) { active ->
+                val scroll = rememberScrollState()
                 Column(
                     Modifier
                         .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
+                        .verticalScroll(scroll)
                         .padding(horizontal = FocusBleed),
                     verticalArrangement = Arrangement.spacedBy(if (short) 10.dp else 18.dp),
                 ) {
@@ -290,6 +316,7 @@ internal fun TvMineScreen(
                             }
                         }
                         SettingItem.Screen -> ScreenPane(awake, short, rightTarget) { ScreenSettings.choose(context, it) }
+                        SettingItem.Car -> CarPane(nas, scroll, carOn, carSize, short, rightTarget, spot, landed, openKeep)
                         SettingItem.Update -> UpdatePane(nas, version, short, rightTarget)
                         SettingItem.About -> AboutPane(link.server.name, version, short)
                     }
@@ -332,16 +359,16 @@ private fun SettingNavRow(
     onFocused: () -> Unit,
     onClick: () -> Unit,
 ) {
-    var focused by remember { mutableStateOf(false) }
+    val (focused, light) = rememberFocusLight()
     val ink = if (focused || selected) Ink else Ink.copy(alpha = .66f)
     Surface(
         onClick = onClick,
         modifier = modifier
             .tapToClick(onClick = onClick)
             .fillMaxWidth()
-            .height(if (short) 40.dp else 46.dp)
+            .height((if (short) 40.dp else 46.dp).forTouch(LocalCarFrame.current))
             .onFocusChanged {
-                focused = it.isFocused
+                light(it.isFocused)
                 if (it.isFocused) onFocused()
             }
             .lightMark(focused, selected, LightAxis.Beside),
@@ -560,7 +587,9 @@ private fun QualityPane(title: String, away: Boolean, chosen: Int, short: Boolea
 /* ==================== 4. 屏保 ==================== */
 
 @Composable
-private fun ScreenPane(awake: Boolean, short: Boolean, focus: FocusRequester, onChoose: (Boolean) -> Unit) {
+internal fun ScreenPane(awake: Boolean, short: Boolean, focus: FocusRequester, onChoose: (Boolean) -> Unit) {
+    val context = LocalContext.current
+    val mode by ScreenSettings.motion.collectAsState()
     PaneTitle("屏保", short, "暂停后始终按系统时间进入屏保")
     Column {
         OptionRow(
@@ -580,6 +609,37 @@ private fun ScreenPane(awake: Boolean, short: Boolean, focus: FocusRequester, on
             onClick = { onChoose(false) },
         )
     }
+    PaneTitle("画面动效", short, LocalFrames.current?.motion?.status ?: "系统关闭动画时，动效会简化")
+    Column {
+        MotionMode.entries.forEach { option ->
+            OptionRow(option.label, option.description, mode == option, short) { ScreenSettings.choose(context, option) }
+        }
+    }
+}
+
+/* ==================== 车机模式 ==================== */
+
+@Composable
+private fun CarPane(nas: NasConnection, scroll: ScrollState, on: Boolean, size: CarSize, short: Boolean, focus: FocusRequester, spot: CarSpot?, landed: () -> Unit, openKeep: () -> Unit) {
+    val context = LocalContext.current
+    PaneTitle("车机模式", short, if (on) "已打开，手指和旋钮都能用" else "装在车上用时打开")
+    // 存歌的主要入口，放在最上面，进来不用滚。从左栏进来先停在它上面，不停在开关上
+    val keeps = LocalCarFrame.current != null
+    if (keeps) {
+        LaunchedEffect(spot) { if (spot == CarSpot.Keep) { scroll.land(focus) { 0 }; landed() } }
+        KeepEntry(short, Modifier.focusRequester(focus), openKeep)
+    }
+    Column {
+        listOf(Triple(true, "打开", "按钮放大，能点能滑，适应各种形状的屏幕"), Triple(false, "关闭", "和电视上一样，用遥控器操作")).forEach { (want, label, desc) ->
+            OptionRow(label, desc, on == want, short, if (on == want && !keeps) Modifier.focusRequester(focus) else Modifier) { if (on != want) CarMode.choose(context, want) }
+        }
+    }
+    if (on) Column {
+        Text("界面大小", Modifier.padding(start = 16.dp, top = 6.dp, bottom = 4.dp), color = Muted, fontSize = if (short) 13.sp else 15.sp)
+        CarSize.entries.forEach { s -> OptionRow(s.label, s.note, s == size, short) { CarMode.choose(context, s) } }
+        Text("屏幕放不下时会自动收小一些。", Modifier.padding(start = 16.dp, top = 8.dp), color = Muted, fontSize = 13.sp)
+    }
+    if (keeps) CarKeepSettings(nas, scroll, short, spot, landed) { label, desc, chosen, choose -> OptionRow(label, desc, chosen, short, onClick = choose) }
 }
 
 /* ==================== 5. 应用更新 ==================== */
@@ -675,7 +735,7 @@ private fun UpdatePane(nas: NasConnection, version: String, short: Boolean, focu
             }
         }
         if (inProgress) {
-            Text("更新会在后台继续，按左键可先逛别的设置", color = Muted, fontSize = 12.5.sp, maxLines = 1)
+            Text(handText("更新会在后台继续，按左键可先逛别的设置", "更新会在后台继续，可以先去别处"), color = Muted, fontSize = 12.5.sp, maxLines = 1)
         }
     }
 }
@@ -686,7 +746,7 @@ private fun formatUpdatePct(done: Long, total: Long): String =
 @Composable
 private fun ThinProgressLine(fraction: Float?, pulsing: Boolean) {
     val t = rememberClock(pulsing)
-    val calm by Motion.calm.collectAsState()
+    val calm = !LocalGlassEffects.current
     Canvas(Modifier.fillMaxWidth().height(4.dp)) {
         val h = size.height
         val r = CornerRadius(h / 2f)

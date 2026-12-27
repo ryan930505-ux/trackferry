@@ -7,6 +7,7 @@ import (
 )
 
 func TestIDsStayOnImageHosts(t *testing.T) {
+	t.Parallel()
 	ok := online.CoverID("https://img1.kuwo.cn/star/albumcover/500/x.jpg")
 	if ok == "" {
 		t.Fatal("kuwo refused")

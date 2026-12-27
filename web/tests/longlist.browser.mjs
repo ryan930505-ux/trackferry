@@ -83,6 +83,15 @@ try {
   assert.ok(t.asked.length && t.asked.every((q) => q.startsWith('from=')), '长列表只能一段段要：' + t.asked);
   assert.ok(t.asked.length <= 3, '打开列表只该要眼前这几段：' + t.asked);
   assert.deepEqual(t.errors, []);
+  // 逐页往后，取数仍按原队列的下标。
+  for (let page = 2; page <= 6; page++) {
+    await t.page.locator('.q').evaluate(el => {
+      const body = el.closest('.sheet-body');
+      body.scrollTop = body.scrollHeight;
+    });
+    await t.page.getByText('虚构歌曲' + (AT + (page - 1) * PAGE + 2), { exact: true }).first().waitFor();
+  }
+  assert.deepEqual(t.errors, []);
   await t.close();
   // 本机：点哪首从哪首放起，整份在服务端；转到音箱时由服务端直接交过去，这里不经手。
   const h = await open('here', '#/library/tracks');

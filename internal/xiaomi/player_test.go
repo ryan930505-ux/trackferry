@@ -9,6 +9,7 @@ import (
 )
 
 func TestPlayerCallsRelayThroughUbus(t *testing.T) {
+	t.Parallel()
 	f := newFake(t)
 	m, _ := newManager(t, f, filepath.Join(t.TempDir(), "xiaomi.json"))
 	ctx := context.Background()
@@ -104,6 +105,7 @@ func TestPlayerCallsRelayThroughUbus(t *testing.T) {
 }
 
 func TestParsePlayStatusRejectsMissingState(t *testing.T) {
+	t.Parallel()
 	if _, err := parsePlayStatus(json.RawMessage(`{"code":0,"info":"{}"}`)); err == nil {
 		t.Fatal("status without state accepted")
 	}
@@ -120,6 +122,7 @@ func TestParsePlayStatusRejectsMissingState(t *testing.T) {
 }
 
 func TestPlayURLWithAPIMusicTypeSetsAudioTypeMUSIC(t *testing.T) {
+	t.Parallel()
 	f := newFake(t)
 	m, _ := newManager(t, f, filepath.Join(t.TempDir(), "xiaomi.json"))
 	ctx := context.Background()

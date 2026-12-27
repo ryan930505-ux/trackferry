@@ -1135,38 +1135,80 @@ public sealed partial class MainWindow : Window
             if (!targets.Local) return false;
             var lists = (await _services.ActiveRepository.GetPlaylistsAsync()).Where(targets.CanAdd).ToList();
             var choices = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
-            foreach (var p in lists) choices.Items.Add($"{p.Name} · {p.DisplayTrackCount} 首");
-            choices.Items.Add("新建本地歌单");
+            choices.ItemsSource = lists.Select(p => $"{p.Name} · {p.DisplayTrackCount} 首").Append("新建本地歌单").ToList();
             var name = new TextBox { PlaceholderText = "歌单名称", MaxLength = 40 };
+            var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
+            var creations = new PlaylistCreations();
+            var busy = false;
             var dialog = new ContentDialog
             {
                 XamlRoot = Content.XamlRoot, Title = $"把已选的 {tracks.Count} 首歌加入",
-                Content = new StackPanel { Spacing = 10, Children = { choices, name } },
+                Content = new StackPanel { Spacing = 10, Children = { choices, name, status } },
                 PrimaryButtonText = "加入歌单", CloseButtonText = "取消"
             };
             void Update()
             {
                 var creating = choices.SelectedIndex == lists.Count;
                 name.Visibility = creating ? Visibility.Visible : Visibility.Collapsed;
-                dialog.IsPrimaryButtonEnabled = choices.SelectedIndex >= 0 && (!creating || !string.IsNullOrWhiteSpace(name.Text));
+                dialog.IsPrimaryButtonEnabled = !busy && choices.SelectedIndex >= 0 && (!creating || !string.IsNullOrWhiteSpace(name.Text));
             }
             choices.SelectionChanged += (_, _) => Update();
             name.TextChanged += (_, _) => Update();
             choices.SelectedIndex = 0;
             Update();
-            if (await dialog.ShowAsync() != ContentDialogResult.Primary) return false;
-            if (_services.IsSandboxMode || api != _services.LiveApiClient) { ShowToast("服务器已切换，请重新选择"); return false; }
-            var target = choices.SelectedIndex < lists.Count ? lists[choices.SelectedIndex]
-                : await _services.ActiveRepository.CreatePlaylistAsync(name.Text.Trim(), "");
-            return api == _services.LiveApiClient && await AddSelectedTracksAsync(tracks, target);
+            dialog.Closing += (_, args) => args.Cancel = busy;
+            dialog.PrimaryButtonClick += async (_, args) =>
+            {
+                args.Cancel = true;
+                if (busy || choices.SelectedIndex < 0) return;
+                var deferral = args.GetDeferral();
+                busy = true;
+                choices.IsEnabled = name.IsEnabled = dialog.IsPrimaryButtonEnabled = false;
+                status.Text = "正在加入歌单…";
+                try
+                {
+                    if (_services.IsSandboxMode || api != _services.LiveApiClient) { status.Text = "服务器已切换，请重新选择"; return; }
+                    var title = name.Text.Trim();
+                    var target = choices.SelectedIndex < lists.Count ? lists[choices.SelectedIndex]
+                        : await creations.GetOrCreateAsync("local", title, () => _services.ActiveRepository.CreatePlaylistAsync(title, ""));
+                    if (api != _services.LiveApiClient) { status.Text = "服务器已切换，请重新选择"; return; }
+                    if (choices.SelectedIndex == lists.Count)
+                    {
+                        var index = lists.FindIndex(p => p.Id == target.Id);
+                        if (index < 0)
+                        {
+                            index = lists.Count;
+                            lists.Add(target);
+                            choices.ItemsSource = lists.Select(p => $"{p.Name} · {p.DisplayTrackCount} 首").Append("新建本地歌单").ToList();
+                        }
+                        choices.SelectedIndex = index;
+                    }
+                    args.Cancel = !await AddSelectedTracksAsync(tracks, target, reason => status.Text = $"未能加入「{target.Name}」：{reason}");
+                }
+                catch (Exception ex) { status.Text = $"未能加入歌单：{ex.Message}"; }
+                finally
+                {
+                    busy = false;
+                    choices.IsEnabled = name.IsEnabled = true;
+                    Update();
+                    deferral.Complete();
+                }
+            };
+            return await dialog.ShowAsync() == ContentDialogResult.Primary;
         }
         catch (Exception ex) { ShowToast($"未能加入歌单。{ex.Message}"); return false; }
     }
 
-    public async Task<bool> AddSelectedTracksAsync(IReadOnlyList<TrackItem> tracks, PlaylistItem target)
+    public async Task<bool> AddSelectedTracksAsync(IReadOnlyList<TrackItem> tracks, PlaylistItem target, Action<string>? onFailure = null)
     {
-        if (_batchSaving) { ShowToast("上一批还在写入，请稍候"); return false; }
-        if (tracks.Count > 2000) { ShowToast("一次最多选 2,000 首，请分批加入"); return false; }
+        bool Fail(string reason)
+        {
+            if (onFailure is null) ShowToast(reason);
+            else onFailure(reason);
+            return false;
+        }
+        if (_batchSaving) return Fail("上一批还在写入，请稍候");
+        if (tracks.Count > 2000) return Fail("一次最多选 2,000 首，请分批加入");
         _batchSaving = true;
         try
         {
@@ -1174,16 +1216,16 @@ public sealed partial class MainWindow : Window
             var targets = await PlaylistTargets.ForAsync(_services.ActiveRepository, tracks);
             if (client != _services.ApiClient || !targets.CanAdd(target))
             {
-                ShowToast("当前无法加入这张歌单，请重新选择");
-                return false;
+                return Fail("当前无法加入这张歌单，请重新选择");
             }
             if (tracks.Count > 1 && !_services.IsSandboxMode && _services.LiveApiClient is { } api &&
                 tracks.All(track => long.TryParse(track.Id, out var id) && id > 0))
             {
                 ShowToast($"正在加入 {tracks.Count} 首…");
                 var result = await api.AddTracksToPlaylistAsync(target.Id, tracks);
-                if (api != _services.LiveApiClient) return false;
-                ShowToast($"「{target.Name}」{result.Message}");
+                if (api != _services.LiveApiClient) return Fail("服务器已切换，请重新选择");
+                if (result.Ok) ShowToast($"「{target.Name}」{result.Message}");
+                else Fail(result.Message);
                 _services.CoreRepository.NotifyPlaylistsChanged();
                 await LoadSidebarPlaylistsAsync();
                 return result.Ok;
@@ -1192,11 +1234,12 @@ public sealed partial class MainWindow : Window
             var anySuccess = false;
             foreach (var track in tracks)
             {
-                if (client != _services.ApiClient) return false;
+                if (client != _services.ApiClient) return Fail("服务器已切换，请重新选择");
                 var result = await targets.AddAsync(client, track, target);
                 if (_services.IsSandboxMode && result.Ok)
                     await _services.ActiveRepository.AddTrackToPlaylistAsync(target.Id, track.Id);
-                ShowToast(result.Message);
+                if (result.Ok) ShowToast(result.Message);
+                else Fail(result.Message);
                 success &= result.Ok;
                 anySuccess |= result.Ok;
             }
@@ -1204,7 +1247,7 @@ public sealed partial class MainWindow : Window
             await LoadSidebarPlaylistsAsync();
             return success;
         }
-        catch (Exception ex) { ShowToast($"未能加入歌单。{ex.Message}"); return false; }
+        catch (Exception ex) { return Fail($"未能加入歌单。{ex.Message}"); }
         finally { _batchSaving = false; }
     }
 
@@ -1698,8 +1741,11 @@ public sealed partial class MainWindow : Window
             var paged = store.HasPreviousQueuePage || store.HasNextQueuePage;
             var coming = ListRules.Upcoming(store.Queue.Count, curIdx, paged || _queueReorderMode ? "order" : store.PlaybackModeWire);
             var shown = Math.Min(coming.Count, _queueShown);
-            for (var k = 0; k < shown; k++)
-                QueueItemsPanel.Children.Add(BuildQueueRow(store.Queue[coming[k]], coming[k], isCurrent: false));
+            if (shown > 0)
+            {
+                var tracks = coming.Take(shown).Select(i => store.Queue[i]).ToArray();
+                VirtualRows.AddTo(QueueItemsPanel, shown, k => BuildQueueRow(tracks[k], coming[k], isCurrent: false));
+            }
             if (coming.Count > shown || store.HasMoreRemoteQueue)
             {
                 var more = new Button { Content = "再显示一些", HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 8, 0, 8) };
@@ -1948,7 +1994,7 @@ public sealed partial class MainWindow : Window
         }
         else if (GlobalPlaylistSheet.IsOpen)
         {
-            GlobalPlaylistSheet.Close();
+            GlobalPlaylistSheet.Dismiss();
             args.Handled = true;
         }
         else if (GlobalThemePanel.IsOpen)

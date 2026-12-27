@@ -27,6 +27,13 @@ class AppPreferences(private val context: Context) {
         prefs.edit().putBoolean("mv_away_ok", true).apply()
     }
 
+    /** 手机横屏看 MV 的画面偏好：true 铺满画面（默认），false 完整画面。 */
+    fun mvFitCover(): Boolean = prefs.getBoolean("mv_fit_cover", true)
+
+    fun saveMvFitCover(cover: Boolean) {
+        prefs.edit().putBoolean("mv_fit_cover", cover).apply()
+    }
+
     fun loadThemePreset(): ThemePreset {
         val key = prefs.getString("theme_preset", ThemePreset.Night.key)
         return ThemePreset.entries.firstOrNull { it.key == key } ?: ThemePreset.Night
@@ -210,10 +217,21 @@ class AppPreferences(private val context: Context) {
         prefs.edit().putBoolean("wifi_only_dl", enabled).apply()
     }
 
+    fun loadHideVoiceHint(): Boolean = prefs.getBoolean("hide_voice_hint", false)
+
+    fun saveHideVoiceHint() {
+        prefs.edit().putBoolean("hide_voice_hint", true).apply()
+    }
+
     fun loadLyricFontSize(): String = prefs.getString("lyric_font_size", "Medium") ?: "Medium"
 
     fun saveLyricFontSize(name: String) {
         prefs.edit().putString("lyric_font_size", name).apply()
+    }
+
+    fun lastChart(owner: String) = prefs.getString("chart.$owner", "").orEmpty()
+    fun saveLastChart(owner: String, platform: String, board: String) {
+        prefs.edit().putString("chart.$owner", "$platform/$board").apply()
     }
 
     private fun historyKey(owner: String) = if (owner.isEmpty()) "search_history" else "search_history.$owner"
@@ -229,8 +247,9 @@ class AppPreferences(private val context: Context) {
         prefs.edit().putString(historyKey(owner), items.take(12).joinToString("\u001F")).apply()
     }
 
-    fun loadRecentSentTracks(): List<com.trackferry.nativeapp.model.Track> {
-        val raw = prefs.getString("search_sent_tracks", "").orEmpty()
+    fun loadRecentSentTracks(owner: String): List<com.trackferry.nativeapp.model.Track> {
+        if (owner.isBlank()) return emptyList()
+        val raw = prefs.getString("search_sent_tracks.$owner", "").orEmpty()
         if (raw.isBlank()) return emptyList()
         return runCatching {
             val arr = org.json.JSONArray(raw)
@@ -255,6 +274,8 @@ class AppPreferences(private val context: Context) {
                             streamUrl = o.optString("stream_url").ifBlank { null },
                             sourcePlatform = o.optString("source_platform", "曲库"),
                             sourceKey = o.optString("source_key", "library"),
+                            origin = o.optString("origin"), note = o.optString("note"), also = o.optString("also"),
+                            restricted = o.optBoolean("restricted"), dead = o.optString("dead"),
                         ),
                     )
                 }
@@ -262,7 +283,8 @@ class AppPreferences(private val context: Context) {
         }.getOrDefault(emptyList())
     }
 
-    fun saveRecentSentTracks(tracks: List<com.trackferry.nativeapp.model.Track>) {
+    fun saveRecentSentTracks(owner: String, tracks: List<com.trackferry.nativeapp.model.Track>) {
+        if (owner.isBlank()) return
         val arr = org.json.JSONArray()
         tracks.take(12).forEach { t ->
             arr.put(
@@ -277,10 +299,11 @@ class AppPreferences(private val context: Context) {
                     .put("cover_url", t.coverUrl.orEmpty())
                     .put("stream_url", t.streamUrl.orEmpty())
                     .put("source_platform", t.sourcePlatform)
-                    .put("source_key", t.sourceKey),
+                    .put("origin", t.origin).put("note", t.note).put("also", t.also)
+                    .put("restricted", t.restricted).put("dead", t.dead).put("source_key", t.sourceKey),
             )
         }
-        prefs.edit().putString("search_sent_tracks", arr.toString()).apply()
+        prefs.edit().putString("search_sent_tracks.$owner", arr.toString()).apply()
     }
 
     private companion object {

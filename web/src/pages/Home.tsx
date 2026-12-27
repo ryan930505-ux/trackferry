@@ -35,7 +35,7 @@ import { playOn, type Playback } from '../playback';
 import { onSpeaker, phaseText, sounding, useLive, type Flow, type Sounding } from '../live';
 import { Buttons, HereButtons, watchText } from '../components/Speaker';
 import { clock, day, deviceTitle, length, singer } from '../copy';
-import type { Place } from '../nav';
+import { scrollBehavior, type Place } from '../nav';
 import { isServer, learnSources, line, ms, onlineFrom, outcome, pushed, resolveOrigin, sourceDisplayName, stopLabel, tally } from '../route';
 import { brandPicture, playingPicture, useWater } from '../stage/Stage';
 import { useBrand } from '../brand';
@@ -397,7 +397,7 @@ export function Home({ devices, navigate, onRelink }: HomeProps) {
     setCard(null);
     setHistory(false);
     setTried(null);
-    scrollTo({ top: 0, behavior: 'smooth' });
+    scrollTo({ top: 0, behavior: scrollBehavior() });
     if (speaker) say({ tone: 'ok', text: `已送往${where}${tookNote()}` });
   };
 

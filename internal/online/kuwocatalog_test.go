@@ -8,6 +8,7 @@ import (
 )
 
 func TestKuwoQueryPutsStypeFirst(t *testing.T) {
+	t.Parallel()
 	q := kuwoQuery(url.Values{"artistid": {"336"}, "stype": {"artist2music"}, "pn": {"0"}})
 	if !strings.HasPrefix(q, "stype=artist2music&") || !strings.Contains(q, "artistid=336") {
 		t.Fatalf("query = %s", q)
@@ -18,6 +19,7 @@ func TestKuwoQueryPutsStypeFirst(t *testing.T) {
 }
 
 func TestDoubleQuoted(t *testing.T) {
+	t.Parallel()
 	var v struct {
 		A string `json:"a"`
 		B string `json:"b"`
@@ -32,6 +34,7 @@ func TestDoubleQuoted(t *testing.T) {
 }
 
 func TestMergeShowsTheSameAlbumOnce(t *testing.T) {
+	t.Parallel()
 	a := ShelfPage{Total: 2, Items: []Shelf{{Kind: "album", Source: "kuwo", ID: "1", Name: "范特西", Artist: "周杰伦"}, {Kind: "album", Source: "kuwo", ID: "2", Name: "八度空间", Artist: "周杰伦"}}}
 	b := ShelfPage{Total: 3, More: true, Items: []Shelf{{Kind: "album", Source: "netease", ID: "9", Name: "范特西", Artist: "周杰伦/某人"}, {Kind: "album", Source: "netease", ID: "8", Name: "叶惠美", Artist: "周杰伦"}}}
 	p, err := merge([]ShelfPage{a, b, {}}, []error{nil, nil, errNoShelfTest})

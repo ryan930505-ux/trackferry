@@ -15,6 +15,9 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\TrackFerry.CoreBridge\TrackFerry.CoreBridge.csproj" />
+    <Compile Include="..\..\src\TrackFerry.Desktop\ViewModels\LibraryViewModel.cs" Link="ViewModels\LibraryViewModel.cs" />
+    <Compile Include="..\..\src\TrackFerry.Desktop\ViewModels\FolderTreeIndex.cs" Link="ViewModels\FolderTreeIndex.cs" />
+    <Compile Include="..\..\src\TrackFerry.Desktop\Controls\VirtualRows.cs" Link="Controls\VirtualRows.cs" />
     <Compile Include="..\..\src\TrackFerry.Desktop\Controls\IconMotion.cs" Link="Controls\IconMotion.cs" />
     <Compile Include="..\..\src\TrackFerry.Desktop\Controls\FramePacer.cs" Link="Controls\FramePacer.cs" />
     <Compile Include="..\..\src\TrackFerry.Desktop\Controls\BrandAnimation.cs" Link="Controls\BrandAnimation.cs" />

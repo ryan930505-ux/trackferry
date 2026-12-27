@@ -22,6 +22,25 @@ internal data class FlowLayerProbe(
     val trouble: Boolean = false,
     /** 命中的是哪首，外文歌带译名。 */
     val song: String = "",
+    /** 服务端给的状态：hit、miss、asking…… */
+    val state: String = if (isHit) "hit" else "",
+    /** 只问了原唱是谁，没有取歌。 */
+    val opinion: Boolean = false,
+    /** 音乐服务器里有哪些平台的歌。 */
+    val origins: List<String> = emptyList(),
+    val candidates: List<FlowCandidate> = emptyList(),
+) {
+    val showsTime: Boolean get() = state != "skipped" && state != "disabled" && state.isNotEmpty()
+}
+
+/** 一个来源给出的一首歌。detail 是没用它的原因。 */
+internal data class FlowCandidate(
+    val song: String,
+    val coverUrl: String?,
+    val artwork: ArtworkPalette,
+    val origin: String,
+    val detail: String,
+    val durationMs: Long,
 )
 
 internal data class FlowTakeoverStep(
@@ -30,6 +49,8 @@ internal data class FlowTakeoverStep(
     val ok: Boolean = true,
     val detail: String = "",
     val atMs: Int = ((atSec.removeSuffix("s").toFloatOrNull() ?: 0f) * 1000f).roundToInt(),
+    /** 服务端的步骤名：play、confirmed…… */
+    val key: String = "",
 )
 
 internal data class FlowRecord(
@@ -76,8 +97,36 @@ internal data class FlowRecord(
     val elapsedMs: Long = 0L,
     val phaseAtMs: Long = 0L,
     val durationMs: Long = 0L,
+    /** 有没有接管记录；没有的就没动过音箱。 */
+    val hasRun: Boolean = takeoverMs > 0,
+    /** 想好之后隔了多久才开始接管。 */
+    val leadMs: Int = 0,
+    /** 没出声的，最后一步之后留的一段。 */
+    val tailMs: Int = 0,
+    val note: String = "",
+    /** 为什么交给小爱。 */
+    val reason: String = "",
+    /** 只观察，没有出声。 */
+    val previewOnly: Boolean = false,
+    /** 曲库里还有谁唱过。 */
+    val others: List<String> = emptyList(),
+    /** 决定的依据，一条一条：名字和内容。 */
+    val basisItems: List<Pair<String, String>> = emptyList(),
+    /** 开始接管多久后放上；没放上是空。 */
+    val landedAfterMs: Int? = null,
+    /** 从小爱听清到开始接管。 */
+    val sinceHeardMs: Int = 0,
+    val runDetail: String = "",
+    /** 小爱自己也放了音频。 */
+    val answeredAudio: Boolean = false,
+    val trackId: Long = 0,
+    val onlineKey: String = "",
+    val album: String = "",
 ) {
-    val totalMs: Int get() = (heardMs + lookupMs + takeoverMs + soundMs).coerceAtLeast(1)
+    val totalMs: Int get() = (heardMs + lookupMs + takeoverMs + soundMs + tailMs).coerceAtLeast(1)
+    val runAtMs: Int get() = heardMs + lookupMs + leadMs
+    /** 有歌可说：没有交给小爱，也已经想好。 */
+    val hasSong: Boolean get() = decided && !isNative
     val isNative: Boolean get() = hitSourceKey == "xiaomi"
     val isPush: Boolean get() = kind == "push"
     val landed: Boolean get() = !isNative && soundMs > 0
@@ -193,20 +242,61 @@ internal fun buildFlowLanes(activeOnline: List<String>, record: FlowRecord?): Li
 
 internal val flowPhaseText = mapOf("playing" to "正在播放", "paused" to "停着", "talking" to "小爱在说话", "resuming" to "正在接着放")
 
-internal fun flowPhase(r: FlowRecord, t: Float): String = when {
-    t < r.heardMs -> "等小爱的对话记录"
-    !r.decided || t < r.heardMs + r.lookupMs -> "正在查找"
-    r.isNative -> "交给小爱"
-    r.landed && t >= r.landedMs -> flowPhaseText[r.phase].takeIf { r.open } ?: "已出声"
-    r.landed -> "正在接管"
-    r.failed && t >= r.landedMs -> "没有接管成功"
-    r.outcome == "cancelled" && t >= r.landedMs -> "已取消"
-    r.fetchedMs != null && t >= r.fetchedMs -> if (r.open) "音箱在取歌" else "已取流，播放未确认"
-    r.outcome == "dispatched" && t >= r.landedMs -> "已下发，播放未确认"
-    r.open || t < r.landedMs -> "正在接管"
-    r.isTry -> "只看怎么走，没有出声"
-    else -> "没有接管"
+/** 第 t 毫秒正在问谁：曲库先问，其余一起问。 */
+private fun flowAsking(r: FlowRecord, t: Float): List<FlowLayerProbe> {
+    val libraryMs = r.probes.firstOrNull { it.sourceKey == "library" }?.ms ?: 0
+    return r.probes.filter { p ->
+        val from = r.heardMs + if (p.sourceKey == "library") 0 else libraryMs
+        p.asked && t >= from && (p.state == "asking" || t < from + p.ms.coerceAtLeast(1))
+    }.sortedBy { if (it.sourceKey == "library") 0 else if (SourceCatalog.isServer(it.sourceKey)) 1 else 2 }
 }
+
+/** 一句话说清第 t 毫秒在做什么，先后和说法同网页 story.ts 的 phase。 */
+internal fun flowPhase(r: FlowRecord, t: Float): String {
+    if (t < r.heardMs) return "等小爱的对话记录"
+    if (r.kind != "test" && !r.isPush && (!r.decided || t < r.heardMs + r.lookupMs)) {
+        val asking = flowAsking(r, t)
+        if (asking.any { it.opinion }) return "曲库里有同名歌，正在问原唱是谁"
+        return if (asking.isEmpty()) "正在想" else "正在问${asking.joinToString("和") { it.name }}"
+    }
+    if (r.isNative) return r.reason.ifBlank { "交给小爱" }
+    if (!r.hasRun) return r.note.ifBlank { if (r.previewOnly) "只观察，没有出声" else if (r.open) "准备音频" else "没有接管" }
+    val landed = r.landed && t >= r.landedMs
+    if (landed && r.open) flowPhaseText[r.phase]?.let { return it }
+    val done = r.steps.filter { it.ok && r.heardMs + r.lookupMs + it.atMs <= t }.mapTo(mutableSetOf()) { it.key }
+    val settled = !r.pending && t >= r.landedMs
+    return when {
+        "ended" in done -> "放完了"
+        "stopped" in done -> "停下了"
+        "cancelled" in done -> "被新口令取代"
+        "released" in done -> "让给小爱"
+        landed -> if (r.open) "已经放上" else "放过了"
+        r.failed && settled -> "没有接管成功"
+        r.outcome == "cancelled" && settled -> "已取消"
+        "fetched" in done -> if (r.open) "音箱在取歌" else "已取流，播放未确认"
+        !r.open && r.outcome == "dispatched" && settled -> "已下发，播放未确认"
+        "play" in done -> "已推给音箱，等它来取"
+        "mute" in done -> "小爱已静音，正在停下"
+        else -> "正在接管"
+    }
+}
+
+/** 时间条上的一段：从第几毫秒到第几毫秒。 */
+internal data class FlowPart(val label: String, val fromMs: Int, val toMs: Int)
+
+/** 接管从开始动手算到确认在播，没放上的算到最后一步；出声是剩下的。同网页 FlowPage.tsx 的 Scrub。 */
+internal fun flowParts(r: FlowRecord): List<FlowPart> = listOfNotNull(
+    FlowPart("听到", 0, r.heardMs),
+    if (r.decided) FlowPart("查找", r.heardMs, r.heardMs + r.lookupMs) else null,
+    if (r.hasRun) FlowPart("接管", r.runAtMs, r.landedMs) else null,
+    if (r.landed) FlowPart("出声", r.landedMs, r.totalMs) else null,
+).filter { it.toMs > it.fromMs }
+
+internal fun flowSecs(ms: Int): String = String.format(Locale.US, "%.1f", ms / 1000f)
+
+/** 时间条上标出来的步骤，歌开始放之后的不算。 */
+internal fun flowMarks(r: FlowRecord): List<Int> =
+    r.steps.filter { it.key !in afterwards }.map { r.heardMs + r.lookupMs + it.atMs }.filter { it <= r.totalMs }
 
 /** 歌曲之后才发生的事，不算接管。 */
 private val afterwards = setOf("ended", "paused", "continued", "talked", "resume", "clip", "stopped")
@@ -219,43 +309,66 @@ private val stepNames = mapOf(
     "seek" to "换到另一处", "clip" to "停下来播一段话",
 )
 
-internal fun flowProbes(layers: JSONArray?): List<FlowLayerProbe> = layers.objects().map { l ->
+internal fun flowProbes(layers: JSONArray?, cover: (String) -> String? = { null }): List<FlowLayerProbe> = layers.objects().map { l ->
     val name = l.text("name").ifBlank { "library" }
     val state = l.text("state")
     val ms = l.optInt("ms", 0)
+    val server = SourceCatalog.isServer(name)
+    val candidates = l.optJSONArray("candidates").objects().map { c ->
+        FlowCandidate(
+            song = flowSong(c),
+            coverUrl = c.text("cover").takeIf { it.isNotBlank() }?.let(cover),
+            artwork = ClientApiService.paletteForSeed(c.text("title") + c.text("artist")),
+            origin = if (server) SourceCatalog.resolveOrigin(c.text("origin")).orEmpty() else "",
+            detail = c.text("detail"),
+            durationMs = c.optLong("duration_ms", 0L),
+        )
+    }
     FlowLayerProbe(
         sourceKey = name,
         name = SourceCatalog.stopLabel(name),
-        stateLabel = when (state) {
-            "hit" -> "命中"
-            "miss" -> "未找到"
-            "ambiguous" -> "同名，分不清"
-            "restricted" -> "只有会员或试听"
-            "timeout" -> "超时"
-            "error" -> "出错"
-            "disabled" -> "已关闭"
-            "open" -> "暂停使用"
-            "asking" -> "正在问"
-            else -> "跳过"
+        stateLabel = l.text("detail").ifBlank {
+            when (state) {
+                "hit" -> "命中"
+                "miss" -> "没有这首歌"
+                "ambiguous" -> "有同名歌曲，分不清"
+                "restricted" -> "只有会员或试听版本"
+                "timeout" -> "超时没答上来"
+                "error" -> "出错了"
+                "disabled" -> "已关闭"
+                "open" -> "连续失败，暂停使用"
+                "asking" -> "正在问"
+                else -> "没有查"
+            }
         },
         ms = ms,
         isHit = state == "hit",
         asked = state !in setOf("skipped", "disabled", "open", "") || ms > 0,
         trouble = state in setOf("restricted", "timeout", "error"),
         song = if (state == "hit") flowCandidate(l.optJSONArray("candidates")) else "",
+        state = state,
+        opinion = l.optBoolean("opinion", false),
+        origins = candidates.map { it.origin }.filter { it.isNotBlank() }.distinct(),
+        candidates = candidates,
     )
+}
+
+private fun flowSong(c: JSONObject): String {
+    val also = c.text("also")
+    return listOf(c.text("title") + if (also.isBlank()) "" else "（$also）", c.text("artist")).filter { it.isNotBlank() }.joinToString(" · ")
 }
 
 /** 没有写不合适原因的第一首，就是这一家给出的歌。 */
 private fun flowCandidate(list: JSONArray?): String {
-    val c = list.objects().firstOrNull { it.text("detail").isBlank() } ?: return ""
-    val also = c.text("also")
-    return listOf(c.text("title") + if (also.isBlank()) "" else "（$also）", c.text("artist")).filter { it.isNotBlank() }.joinToString(" · ")
+    return list.objects().firstOrNull { it.text("detail").isBlank() }?.let(::flowSong).orEmpty()
 }
 
 internal fun flowBasis(route: JSONObject?): String = route?.optJSONArray("basis").objects().mapNotNull { f ->
     listOf(f.text("name"), f.text("text")).filter { it.isNotBlank() }.joinToString("：").ifBlank { null }
 }.joinToString(" · ")
+
+internal fun flowBasisItems(route: JSONObject?): List<Pair<String, String>> =
+    route?.optJSONArray("basis").objects().map { it.text("name") to it.text("text") }
 
 /** 决定停在哪里。没有来源时不猜成曲库。 */
 internal fun flowLane(route: JSONObject?): String = when {
@@ -272,11 +385,14 @@ internal fun flowLaneOfSong(song: JSONObject): String = when {
     else -> "link"
 }
 
+/** 走完之后再留一小段，看得清停在哪里。 */
+private const val FLOW_TAIL_MS = 900
+
 private fun flowRecord(
     id: String, kind: String, said: String, deviceId: String, device: String, startMs: Long, seenMs: Long,
     route: JSONObject?, run: JSONObject?, probes: List<FlowLayerProbe>, cover: (String) -> String?,
     clock: (Long) -> String, answer: String = "", fallbackBasis: String = "", by: String = "", auto: Boolean = false,
-    open: Boolean = false, player: JSONObject? = null, nowMs: Long = 0L,
+    open: Boolean = false, player: JSONObject? = null, nowMs: Long = 0L, note: String = "", answeredAudio: Boolean = false,
 ): FlowRecord {
     val song = run?.optJSONObject("song")
     val lane = if (route == null && song != null) flowLaneOfSong(song) else if (route == null && (kind == "push" || open)) "" else flowLane(route)
@@ -321,7 +437,7 @@ private fun flowRecord(
         heardMs = heard,
         lookupMs = lookup,
         takeoverMs = takeover,
-        soundMs = if (landedAt != null && lane != "xiaomi") 900 else 0,
+        soundMs = if (landedAt != null && lane != "xiaomi") FLOW_TAIL_MS else 0,
         playAtMs = lead + (at("play") ?: 0),
         basis = flowBasis(route).ifBlank { route?.text("reason").orEmpty() }.ifBlank { fallbackBasis },
         xiaoaiAnswer = answer,
@@ -334,6 +450,7 @@ private fun flowRecord(
                 ok = it.optBoolean("ok", true),
                 detail = it.text("detail"),
                 atMs = lead + ms,
+                key = it.text("step"),
             )
         },
         isTry = kind == "try",
@@ -346,13 +463,30 @@ private fun flowRecord(
         elapsedMs = player?.optLong("elapsed", 0L) ?: 0L,
         phaseAtMs = player?.optLong("at_ms", 0L) ?: 0L,
         durationMs = info?.optLong("duration_ms", 0L) ?: 0L,
+        hasRun = run != null,
+        leadMs = lead,
+        note = note,
+        reason = route?.text("reason").orEmpty(),
+        previewOnly = route?.optBoolean("preview", false) ?: false,
+        others = route?.optJSONArray("others")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } }.orEmpty(),
+        basisItems = flowBasisItems(route),
+        landedAfterMs = listOf("confirmed", "fetched").firstNotNullOfOrNull { name -> steps.firstOrNull { it.text("step") == name }?.optInt("at_ms", 0) },
+        sinceHeardMs = run?.optLong("upstream_ms", 0L)?.takeIf { it > 0L }?.let { (runStarted - it).coerceIn(0L, 600_000L).toInt() } ?: 0,
+        runDetail = run?.text("detail").orEmpty(),
+        answeredAudio = answeredAudio,
+        trackId = route?.optLong("track_id") ?: 0,
+        onlineKey = route?.text("online").orEmpty().takeIf { !route?.text("source").isNullOrBlank() }.orEmpty(),
+        album = route?.text("album").orEmpty(),
     )
     if (base.pending) return base
     // 留够时间让最后一段线走完。
     val times = FlowTimes(base)
     val end = if (base.landed) times.trunkTo + 300f else if (base.isNative) times.atGate + 300f else times.atGate
-    return base.copy(soundMs = if (base.landed) maxOf(base.soundMs, (end - base.landedMs).roundToInt()) else 0,
-        takeoverMs = if (base.landed || base.isNative || base.takeoverMs == 0) base.takeoverMs else maxOf(base.takeoverMs, (end - heard - lookup).roundToInt()))
+    val spare = maxOf(FLOW_TAIL_MS, (end - base.landedMs).roundToInt())
+    if (!base.landed) return base.copy(tailMs = spare)
+    // 刚放上之后的收尾步骤（恢复音量）也算进去，最多往后看 1.5 秒
+    val last = steps.filter { it.text("step") !in afterwards }.map { it.optInt("at_ms", 0) }.filter { it <= landedAt!! + 1_500 }.max()
+    return base.copy(soundMs = maxOf(spare, last - landedAt!! + FLOW_TAIL_MS))
 }
 
 internal fun flowOfPush(run: JSONObject, cover: (String) -> String?, clock: (Long) -> String): FlowRecord {
@@ -378,8 +512,9 @@ internal fun flowOfCommand(c: JSONObject, run: JSONObject?, cover: (String) -> S
     val route = c.optJSONObject("route")
     return flowRecord(
         "c${c.optLong("id")}", "command", c.text("query").ifBlank { c.text("text") }, c.text("device_id"), c.text("device_name"),
-        if (up in 1 until seen) up else seen, seen, route, run, flowProbes(route?.optJSONArray("layers")), cover, clock,
+        if (up in 1 until seen) up else seen, seen, route, run, flowProbes(route?.optJSONArray("layers"), cover), cover, clock,
         answer = c.text("answer"),
+        answeredAudio = c.optJSONArray("answer_types")?.let { a -> (0 until a.length()).any { a.optString(it) == "AUDIO" } } == true,
         fallbackBasis = when (c.text("stage")) {
             "taken_over" -> "已接管播放"
             "observed" -> "仅观察记录"
@@ -409,7 +544,7 @@ internal fun flowOfLive(f: JSONObject, nowMs: Long, cover: (String) -> String?, 
             else -> "f${f.optLong("id")}"
         },
         kind, f.text("said"), f.text("device_id"), f.text("device"), if (up in 1 until seen) up else seen, seen,
-        route, run, flowProbes(layers), cover, clock, by = f.text("by"), auto = f.optBoolean("auto", false), open = !f.optBoolean("done", false),
+        route, run, flowProbes(layers, cover), cover, clock, note = f.text("note"), by = f.text("by"), auto = f.optBoolean("auto", false), open = !f.optBoolean("done", false),
         player = f.optJSONObject("player"), nowMs = nowMs,
     )
 }

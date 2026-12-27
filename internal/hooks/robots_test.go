@@ -19,6 +19,7 @@ func (transport robotTestTransport) RoundTrip(request *http.Request) (*http.Resp
 }
 
 func TestRobotRequests(t *testing.T) {
+	t.Parallel()
 	now := time.Unix(1796349600, 0)
 	event := body(Command, map[string]any{"device": "客厅音箱", "said": "<!everyone> 放歌"})
 	cases := []struct {
@@ -86,6 +87,7 @@ func TestRobotRequests(t *testing.T) {
 }
 
 func TestRobotDeliveryUsesBusinessReceipt(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name     string
 		address  string
@@ -139,6 +141,7 @@ func TestRobotDeliveryUsesBusinessReceipt(t *testing.T) {
 }
 
 func TestRobotAddressAndSettingsEdit(t *testing.T) {
+	t.Parallel()
 	service := &Service{File: filepath.Join(t.TempDir(), "hooks.json")}
 	address := "https://open.feishu.cn/open-apis/bot/v2/hook/example"
 	hook, err := service.Put(Hook{URL: address})
@@ -170,6 +173,7 @@ func TestRobotAddressAndSettingsEdit(t *testing.T) {
 }
 
 func TestTelegramDeliversTemplateToTopic(t *testing.T) {
+	t.Parallel()
 	address, err := TelegramURL("123456:example-token")
 	if err != nil {
 		t.Fatal(err)
@@ -218,6 +222,7 @@ func TestTelegramDeliversTemplateToTopic(t *testing.T) {
 }
 
 func TestQueuedDeliveryUsesCurrentSecret(t *testing.T) {
+	t.Parallel()
 	const address = "http://example.invalid/webhook"
 	received := make(chan string, 2)
 	release := make(chan struct{})

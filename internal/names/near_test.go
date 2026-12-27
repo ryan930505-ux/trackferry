@@ -3,6 +3,7 @@ package names
 import "testing"
 
 func TestNearTitle(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		a, b          string
 		singer, plain bool

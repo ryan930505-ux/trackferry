@@ -50,5 +50,6 @@ internal class TvCredentials(context: Context) {
         val blob = cipher.iv + cipher.doFinal(payload.toString().toByteArray())
         check(preferences.edit().putString("link", Base64.encodeToString(blob, Base64.NO_WRAP)).commit()) { "无法保存电视配对" }
     }
+    fun clearNow() { preferences.edit().remove("link").commit() }
     fun clear() { preferences.edit().remove("link").apply() }
 }

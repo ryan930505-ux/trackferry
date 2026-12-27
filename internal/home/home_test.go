@@ -107,6 +107,7 @@ func title(s Speaker) string {
 }
 
 func TestOursFromStartToEnd(t *testing.T) {
+	t.Parallel()
 	tr, hub, w := start(t)
 	ch, stop := tr.Subscribe(context.Background())
 	defer stop()
@@ -141,6 +142,7 @@ func TestOursFromStartToEnd(t *testing.T) {
 }
 
 func TestOthersAreNotGuessed(t *testing.T) {
+	t.Parallel()
 	tr, _, w := start(t)
 	w.status = xiaomi.PlayStatus{Status: xiaomi.PlayPlaying, Volume: 20, AudioID: "77", Position: 1000, Duration: 90000}
 	ch, stop := tr.Subscribe(context.Background())
@@ -163,6 +165,7 @@ func TestOthersAreNotGuessed(t *testing.T) {
 }
 
 func TestAsksOnlyWhileListenedTo(t *testing.T) {
+	t.Parallel()
 	tr, _, w := start(t)
 	time.Sleep(100 * time.Millisecond)
 	if w.asked != 0 {
@@ -187,6 +190,7 @@ func TestAsksOnlyWhileListenedTo(t *testing.T) {
 }
 
 func TestReconnectBeginsWithEverything(t *testing.T) {
+	t.Parallel()
 	tr, hub, _ := start(t)
 	_, stop := tr.Subscribe(context.Background())
 	stop()
@@ -197,6 +201,7 @@ func TestReconnectBeginsWithEverything(t *testing.T) {
 }
 
 func TestSilentSpeakerIsStale(t *testing.T) {
+	t.Parallel()
 	tr, _, w := start(t)
 	w.err = errors.New("no")
 	if s := tr.Snapshot(context.Background()).Speakers[0]; !s.Stale || s.Volume != nil || s.State != Idle {
@@ -205,6 +210,7 @@ func TestSilentSpeakerIsStale(t *testing.T) {
 }
 
 func TestLyrics(t *testing.T) {
+	t.Parallel()
 	ok, l := Lyrics("\ufeff[ti:x]\n[offset:500]\n[00:10.00][00:01.5]甲\r\n[00:05.123]乙\n[00:06]\n")
 	if !ok || len(l) != 3 || *l[0].T != 1000 || l[0].Text != "甲" || *l[1].T != 4623 || *l[2].T != 9500 {
 		t.Fatal(ok, l)
@@ -222,6 +228,7 @@ func TestLyrics(t *testing.T) {
 }
 
 func TestColors(t *testing.T) {
+	t.Parallel()
 	img := image.NewRGBA(image.Rect(0, 0, 100, 100))
 	for y := range 100 {
 		for x := range 100 {

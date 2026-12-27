@@ -637,4 +637,281 @@ class MvControllerTest {
         assertTrue(host.player.playing)
         collector.cancel()
     }
+
+    private fun TestScope.unmatchedVideos(hasVideos: () -> Boolean): MvController {
+        val server = object : MvHost by host {
+            override suspend fun list(
+                etag: String, canAdmin: Boolean, adminSupported: Boolean?, recheckAdmin: Boolean,
+            ): MvList? {
+                if (etag == "\"r1\"") return null // 304：没有歌配上，清单版本不变
+                return MvList("\"r1\"", emptySet(), rev = "r1", anyVideo = canAdmin && hasVideos(),
+                    adminSupported = if (canAdmin) true else adminSupported)
+            }
+        }
+        return MvController(server, backgroundScope, StandardTestDispatcher(testScheduler))
+    }
+
+    @Test
+    fun clearingUnmatchedVideosElsewhereHidesThemOnNextRefresh() = runTest {
+        host.canAdmin = true
+        var videos = true
+        val mv = unmatchedVideos { videos }
+        mv.refresh()
+        runCurrent()
+        assertTrue(mv.owned.value.isEmpty())
+        assertTrue(mv.anyVideo.value)
+
+        videos = false
+        mv.refresh()
+        runCurrent()
+        assertFalse(mv.anyVideo.value)
+    }
+
+    @Test
+    fun returningToAdminChecksUnmatchedVideosEvenWithTheSameTag() = runTest {
+        var videos = 1
+        var poolChecks = 0
+        val mv = unmatchedVideos { poolChecks++; videos > 0 }
+        fun refresh(admin: Boolean) {
+            host.canAdmin = admin
+            mv.refresh()
+            runCurrent()
+        }
+
+        refresh(true)
+        assertTrue(mv.anyVideo.value)
+        refresh(false)
+        refresh(true)
+        assertTrue(mv.adminSupported.value)
+        assertTrue(mv.anyVideo.value)
+        assertEquals(2, poolChecks)
+
+        // 清空文件夹也可能不改变配对清单，扫描后仍须核对视频池。
+        videos = 0
+        mv.trackFolderScan(folders("empty"), saved = true) { error("扫描已结束") }
+        runCurrent()
+        assertFalse(mv.anyVideo.value)
+        assertEquals(3, poolChecks)
+        refresh(true)
+        assertEquals(3, poolChecks)
+    }
+
+    @Test
+    fun adminUnsupportedRechecksAfterFiveMinutesWithoutTimer() = runTest {
+        host.canAdmin = true
+        host.clockNow = 10_000L
+        val mv = controller()
+
+        // 首次刷新：旧服务端管理接口 404 -> 记为不支持
+        host.lists += Result.success(MvList("\"r1\"", setOf(7L), rev = "r1", anyVideo = true, adminSupported = false))
+        mv.refresh()
+        runCurrent()
+        assertFalse(mv.adminSupported.value)
+        assertEquals(listOf(""), host.etags)
+        assertEquals(listOf(false), host.listRechecks)
+
+        // 未满 5 分钟刷新：带 ETag，不触发重查
+        host.clockNow = 10_000L + 5 * 60_000L - 1L
+        host.lists += Result.success(null)
+        mv.refresh()
+        runCurrent()
+        assertFalse(mv.adminSupported.value)
+        assertEquals("\"r1\"", host.etags.last())
+        assertFalse(host.listRechecks.last())
+
+        // 满 5 分钟后再次刷新：跳过 ETag 重查管理能力，服务端升级后恢复为支持
+        host.clockNow = 10_000L + 5 * 60_000L
+        host.lists += Result.success(MvList("\"r1\"", setOf(7L), rev = "r1", anyVideo = true, adminSupported = true))
+        mv.refresh()
+        runCurrent()
+        assertTrue(mv.adminSupported.value)
+        assertEquals("", host.etags.last())
+        assertTrue(host.listRechecks.last())
+    }
+
+    @Test
+    fun folderScanRefreshesMvListAfterCompletionWithoutUiAndCancelsOnAccountReset() = runTest {
+        host.canAdmin = true
+        val mv = controller()
+        host.lists += Result.success(MvList("\"r1\"", emptySet(), rev = "r1"))
+        host.lists += Result.success(MvList("\"r2\"", setOf(11L), rev = "r2"))
+        host.lists += Result.success(MvList("\"r3\"", setOf(11L, 12L), rev = "r3"))
+
+        var polls = 0
+        mv.trackFolderScan(
+            initial = MvController.MvFolderSnapshot(scanning = true, videos = 0, payload = "s0"),
+            saved = true,
+            waitsMs = longArrayOf(100L),
+        ) {
+            polls += 1
+            if (polls == 1) MvController.MvFolderSnapshot(scanning = true, videos = 1, payload = "s1")
+            else MvController.MvFolderSnapshot(scanning = false, videos = 2, payload = "s2")
+        }
+        // 保存时先刷新一次
+        runCurrent()
+        assertEquals(1, host.etags.size)
+
+        // 第一次轮询视频数增长：刷新一次
+        advanceTimeBy(100L)
+        runCurrent()
+        assertEquals(1, polls)
+        assertEquals(setOf(11L), mv.owned.value)
+        assertEquals("s1", mv.folderScanPayload.value)
+
+        // 第二次轮询扫完：再刷新一次并停止轮询
+        advanceTimeBy(100L)
+        runCurrent()
+        assertEquals(2, polls)
+        assertEquals(setOf(11L, 12L), mv.owned.value)
+        assertEquals("s2", mv.folderScanPayload.value)
+
+        advanceTimeBy(500L)
+        runCurrent()
+        assertEquals(2, polls)
+
+        // 换账号（reset）后必须取消进行中的扫描跟踪，不再发请求
+        var afterResetPolls = 0
+        mv.trackFolderScan(
+            initial = MvController.MvFolderSnapshot(scanning = true, videos = 0, payload = "a0"),
+            saved = false,
+            waitsMs = longArrayOf(100L),
+        ) {
+            afterResetPolls += 1
+            MvController.MvFolderSnapshot(scanning = false, videos = 3, payload = "a1")
+        }
+        mv.reset()
+        advanceTimeBy(500L)
+        runCurrent()
+        assertEquals(0, afterResetPolls)
+        assertEquals(null, mv.folderScanPayload.value)
+    }
+
+    private fun folders(label: String, scanning: Boolean = false) = MvController.MvFolderSnapshot(scanning, 0, label)
+
+    @Test fun savingOutlivesPickerAndRejectsLateGetAndPreviousScan() = runTest {
+        host.canAdmin = true
+        val mv = controller()
+        val old = CompletableDeferred<Unit>()
+        val put = CompletableDeferred<Unit>()
+        mv.trackFolderScan(folders("cached", true), waitsMs = longArrayOf(10L)) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { old.await() }
+            folders("old scan")
+        }
+        advanceTimeBy(11)
+        launch { assertFalse(mv.readFolders { old.await(); folders("old get") }) }
+        runCurrent()
+        var saves = 0
+        val picker = launch {
+            mv.saveFolders({ saves++; put.await(); folders("new", true) }) { folders("complete") }
+        }
+        runCurrent()
+        picker.cancel()
+        runCurrent()
+        assertTrue(runCatching { mv.saveFolders({ saves++; folders("duplicate") }) { folders("bad") } }.isFailure)
+        assertEquals(1, saves)
+        put.complete(Unit)
+        runCurrent()
+        old.complete(Unit)
+        runCurrent()
+        assertEquals("new", mv.folderScanPayload.value)
+        advanceTimeBy(1001)
+        assertEquals("complete", mv.folderScanPayload.value)
+    }
+
+    @Test fun scanPausesWhileInvisibleAndRetriesThroughFinalRefresh() = runTest {
+        host.canAdmin = true
+        val mv = controller()
+        var polls = 0
+        mv.trackFolderScan(folders("start", true), waitsMs = longArrayOf(100L)) {
+            if (++polls == 1) throw java.io.IOException("offline")
+            folders("done")
+        }
+        runCurrent()
+        mv.setVisible(false)
+        advanceTimeBy(1000)
+        assertEquals(0, polls)
+        mv.setVisible(true)
+        runCurrent()
+        assertEquals(1, polls)
+        advanceTimeBy(101)
+        assertEquals("done", mv.folderScanPayload.value)
+        assertEquals(1, host.etags.size)
+        assertNull(mv.folderScanError.value)
+    }
+
+    @Test fun scanGetsANewRetryBudgetOnForegroundAfterThreeFailures() = runTest {
+        host.canAdmin = true
+        val mv = controller()
+        var polls = 0
+        mv.trackFolderScan(folders("start", true), waitsMs = longArrayOf(10L)) {
+            if (++polls <= 4) throw java.io.IOException("offline")
+            folders("done")
+        }
+        advanceTimeBy(1000)
+        assertEquals(3, polls)
+        mv.setVisible(false)
+        mv.setVisible(true)
+        runCurrent()
+        assertEquals(4, polls)
+        advanceTimeBy(11)
+        assertEquals("done", mv.folderScanPayload.value)
+        assertNull(mv.folderScanError.value)
+        assertEquals(1, host.etags.size)
+    }
+
+    @Test fun accountResetCancelsPendingSaveAndForgetsPausedScan() = runTest {
+        host.canAdmin = true
+        val mv = controller()
+        var polls = 0
+        mv.trackFolderScan(folders("old", true), waitsMs = longArrayOf(1)) {
+            polls++
+            error("offline")
+        }
+        advanceTimeBy(10)
+        assertEquals(3, polls)
+        val put = CompletableDeferred<Unit>()
+        val saving = launch { mv.saveFolders({ put.await(); folders("late") }) { folders("done") } }
+        runCurrent()
+        mv.reset()
+        put.complete(Unit)
+        mv.setVisible(false)
+        mv.setVisible(true)
+        advanceTimeBy(10)
+        assertTrue(saving.isCancelled)
+        assertNull(mv.folderScanPayload.value)
+        assertNull(mv.folderScanError.value)
+        assertEquals(3, polls)
+    }
+
+    @Test fun failedSaveDoesNotCancelControllerScope() = runTest {
+        host.canAdmin = true
+        val mv = MvController(host, this)
+        val result = runCatching { mv.saveFolders({ error("rejected") }) { folders("unused") } }
+        assertEquals("rejected", result.exceptionOrNull()?.message)
+        assertTrue(mv.readFolders { folders("retry") })
+    }
+
+    @Test fun scanStopsAfterRepeatedFailureOrLossOfPermission() = runTest {
+        host.canAdmin = true
+        val mv = controller()
+        var polls = 0
+        fun start() = mv.trackFolderScan(folders("start", true), waitsMs = longArrayOf(10L)) {
+            polls++
+            throw java.io.IOException("offline")
+        }
+        start()
+        advanceTimeBy(1000)
+        assertEquals(3, polls)
+        assertEquals("offline", mv.folderScanError.value)
+        start()
+        host.canAdmin = false
+        advanceTimeBy(1000)
+        assertEquals(3, polls)
+        assertNull(mv.folderScanPayload.value)
+        host.canAdmin = true
+        mv.setVisible(false)
+        mv.setVisible(true)
+        advanceTimeBy(1000)
+        assertEquals(3, polls)
+    }
 }

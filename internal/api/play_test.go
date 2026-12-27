@@ -19,6 +19,7 @@ import (
 )
 
 func TestBrowserCollectionIsIndependentOfTheDisplayPage(t *testing.T) {
+	t.Parallel()
 	s, tok := newServer(t)
 	ctx := context.Background()
 	const count = 205
@@ -65,6 +66,7 @@ func TestBrowserCollectionIsIndependentOfTheDisplayPage(t *testing.T) {
 }
 
 func TestLibraryRandomIgnoresSingleFollowAndSkipsExcludedTracks(t *testing.T) {
+	t.Parallel()
 	server, _ := newServer(t)
 	rows := make([]store.TrackRow, listrules.Follow+8)
 	for index := range rows {
@@ -108,6 +110,7 @@ func TestLibraryRandomIgnoresSingleFollowAndSkipsExcludedTracks(t *testing.T) {
 }
 
 func TestPlayingSettings(t *testing.T) {
+	t.Parallel()
 	s, tok := newServer(t)
 	h := s.Handler()
 	for _, c := range []struct {
@@ -135,6 +138,7 @@ func TestPlayingSettings(t *testing.T) {
 }
 
 func TestVoiceFormatSettings(t *testing.T) {
+	t.Parallel()
 	s, tok, _ := homeServer(t)
 	s.Library = library.New(t.TempDir(), s.Store, s.Log)
 	h := s.Handler()
@@ -177,6 +181,7 @@ func TestVoiceFormatSettings(t *testing.T) {
 }
 
 func TestDeviceHush(t *testing.T) {
+	t.Parallel()
 	s, tok, _ := homeServer(t)
 	h := s.Handler()
 	for body, want := range map[string]int{`{"hush":"loud"}`: 400, `{"hush":""}`: 400, `{"hush":"strong"}`: 409, `{"hush":"normal"}`: 200} {
@@ -192,6 +197,7 @@ func TestDeviceHush(t *testing.T) {
 // Only an artist, an album, the favourites or a playlist is a list of its own; anything else,
 // the few songs shown at random among them, goes on with the library at random.
 func TestPicksAndSingleSongsGoOnAtRandom(t *testing.T) {
+	t.Parallel()
 	s, _ := newServer(t)
 	ctx := context.Background()
 	rows := make([]store.TrackRow, 0, 40)

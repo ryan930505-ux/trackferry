@@ -1,5 +1,6 @@
 package com.trackferry.nativeapp.design
 
+import androidx.compose.ui.graphics.Color
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -46,7 +47,7 @@ fun TfSwitch(
         animationSpec = tween(durationMillis = DesignTokens.Motion.easeOutMs, easing = SwitchOutEasing),
         label = "tfSwitchThumb",
     )
-    val knobColor = if (p.isDark) p.ink else p.inkBright
+    val knobColor = if (p.isDark) p.ink else Color.White
     val interactionSource = remember { MutableInteractionSource() }
 
     val width = DesignTokens.Layout.searchBoxHeightDp // 52dp

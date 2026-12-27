@@ -13,6 +13,7 @@ import (
 )
 
 func TestCacheAndMissing(t *testing.T) {
+	t.Parallel()
 	s, _ := newServer(t)
 	log := slog.New(slog.DiscardHandler)
 	c, err := cache.Open(t.TempDir(), "", true, log)
@@ -69,6 +70,7 @@ func TestCacheAndMissing(t *testing.T) {
 }
 
 func TestDismissMissing(t *testing.T) {
+	t.Parallel()
 	s, _ := newServer(t)
 	s.Library = library.New(t.TempDir(), s.Store, slog.New(slog.DiscardHandler))
 	ask := func(body string) int {

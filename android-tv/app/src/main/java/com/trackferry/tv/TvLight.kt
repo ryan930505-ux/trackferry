@@ -1,5 +1,7 @@
 package com.trackferry.tv
 
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.tween
@@ -182,7 +184,7 @@ internal fun TvButton(
     glyph: TvGlyph? = null, look: ButtonLook = ButtonLook.Plain, tone: Color? = null, trailing: String = "", trailingTone: Color? = null,
     icon: (@Composable () -> Unit)? = null, onFocus: (Boolean) -> Unit = {}, onClick: () -> Unit,
 ) {
-    var focused by remember { mutableStateOf(false) }
+    val (focused, light) = rememberFocusLight()
     val ink = when {
         !enabled -> Ink.copy(alpha = if (focused) .5f else .32f)
         primary -> Accent
@@ -191,20 +193,24 @@ internal fun TvButton(
         else -> Ink.copy(alpha = look.rest)
     }
     val text = if (primary) (look.text.value + 2f).sp else look.text
+    val car = LocalCarFrame.current
+    val height = look.height + if (primary) 4.dp else 0.dp
     Surface(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier
             .tapToClick(enabled = enabled, onClick = onClick)
-            .height(look.height + if (primary) 4.dp else 0.dp)
-            .onFocusChanged { focused = it.isFocused; onFocus(it.isFocused) },
+            .height(height.forTouch(car))
+            .then(if (car == null) Modifier else Modifier.widthIn(min = TouchMin))
+            .onFocusChanged { light(it.isFocused); onFocus(it.isFocused) },
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(8.dp)),
         colors = clearSurfaceColors(content = ink, focusedContent = ink, disabledContent = ink),
         border = clearSurfaceBorder(),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1f, pressedScale = .97f),
     ) {
         Row(
-            Modifier.align(Alignment.Center).fillMaxHeight().lightMark(focused, selected, enabled = enabled, inset = look.pad).padding(horizontal = look.pad),
+            // 车机上只加大能点的地方，光条还贴着字
+            Modifier.align(Alignment.Center).then(if (car == null) Modifier.fillMaxHeight() else Modifier.height(height)).lightMark(focused, selected, enabled = enabled, inset = look.pad).padding(horizontal = look.pad),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -228,15 +234,16 @@ internal val LocalTileLit = compositionLocalOf { false }
 @Composable
 internal fun FerryTile(modifier: Modifier = Modifier, onClick: () -> Unit, enabled: Boolean = true, onLongClick: (() -> Unit)? = null,
                        quiet: Boolean = false, selected: Boolean = false, content: @Composable () -> Unit) {
-    var focused by remember { mutableStateOf(false) }
+    val (focused, light) = rememberFocusLight()
     Surface(
         onClick = onClick,
         onLongClick = onLongClick,
         enabled = enabled,
         modifier = modifier
             .tapToClick(enabled = enabled, onLongClick = onLongClick, onClick = onClick)
+            .then(if (LocalCarFrame.current == null) Modifier else Modifier.heightIn(min = TouchMin))
             .onMenuKey(onLongClick)
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged { light(it.isFocused) }
             .lightMark(focused, selected, LightAxis.Beside, enabled, divider = !quiet),
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(10.dp)),
         colors = clearSurfaceColors(),

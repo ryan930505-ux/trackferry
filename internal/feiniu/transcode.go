@@ -33,10 +33,31 @@ const shortest = 2100 * time.Millisecond
 // song's sample rate. short is how much of the end is missing: 飞牛 never makes the last piece
 // of a song at 48 kHz, so such songs end up to two seconds early.
 func (m *Manager) MP3(ctx context.Context, guid string, kbps, rate int, w io.Writer) (short time.Duration, err error) {
+	// Even for a recovered single the transcode endpoint would cut the first track.
+	if m.isCue(guid) || m.IndexedSingle != nil && m.IndexedSingle(guid, "") {
+		return 0, ErrCue
+	}
 	c, err := m.client()
 	if err != nil {
 		return 0, err
 	}
+	return m.transcode(ctx, c, guid, kbps, rate, w, nil)
+}
+
+// CueResult describes only audio that passed all three length checks.
+type CueResult struct {
+	Declared    time.Duration
+	Duration    time.Duration
+	MissingTail time.Duration
+	SampleRate  int
+}
+
+var (
+	ErrCueLength = errors.New("飞牛分轨时长与曲库不符")
+	ErrCueStart  = errors.New("飞牛无法从这首歌的起点转码")
+)
+
+func (m *Manager) transcode(ctx context.Context, c *client, guid string, kbps, rate int, w io.Writer, cue *CueResult) (short time.Duration, err error) {
 	defer func() {
 		// Only what says something about the link itself: a song that does not convert is not.
 		if err == nil || errors.Is(err, ErrAuth) || errors.Is(err, ErrCert) || errors.Is(err, ErrGate) || errors.Is(err, ErrGateCode) {
@@ -46,15 +67,22 @@ func (m *Manager) MP3(ctx context.Context, guid string, kbps, rate int, w io.Wri
 	var started struct {
 		Status string `json:"status"`
 		URL    string `json:"url"`
-		Errno  string `json:"errno"`
+		Errno  any    `json:"errno"`
 		Errmsg string `json:"errmsg"`
 	}
 	body := map[string]any{"guid": guid, "output": map[string]any{"codec": "mp3", "bitrate": kbps, "channel": 2, "start": 0}}
 	if err := c.call(ctx, http.MethodPost, "/track/transcode", nil, body, &started); err != nil {
+		var apiErr *APIError
+		if cue != nil && errors.As(err, &apiErr) && apiErr.Code == 8192 {
+			return 0, ErrCueStart
+		}
 		return 0, fmt.Errorf("飞牛没有开始转码：%w", err)
 	}
 	if started.Status != "success" {
-		return 0, fmt.Errorf("飞牛没有开始转码：%s %s", started.Errno, started.Errmsg)
+		if cue != nil && fmt.Sprint(started.Errno) == "8192" {
+			return 0, ErrCueStart
+		}
+		return 0, fmt.Errorf("飞牛没有开始转码：%v %s", started.Errno, started.Errmsg)
 	}
 	// 飞牛 keeps converting as long as it hears from us; quit frees it at once.
 	done := make(chan struct{})
@@ -78,7 +106,7 @@ func (m *Manager) MP3(ctx context.Context, guid string, kbps, rate int, w io.Wri
 		}
 	}()
 	dir, ok := strings.CutPrefix(started.URL, apiPath)
-	if !ok || !strings.HasSuffix(dir, ".m3u8") {
+	if !ok || !strings.HasSuffix(dir, ".m3u8") || cue != nil && (!strings.HasPrefix(dir, "/") || strings.Contains(dir, "..") || strings.ContainsAny(dir, "?#%")) {
 		return 0, fmt.Errorf("飞牛给了看不懂的转码地址")
 	}
 	text, err := c.fetch(ctx, dir, pieceWait, 1<<20)
@@ -90,21 +118,42 @@ func (m *Manager) MP3(ctx context.Context, guid string, kbps, rate int, w io.Wri
 		return 0, err
 	}
 	dir = dir[:strings.LastIndex(dir, "/")+1]
+	if cue != nil && (playlistDuration(list)-cue.Declared).Abs() > 250*time.Millisecond {
+		return 0, ErrCueLength
+	}
 	got := frames{kbps: kbps}
+	finish := func(parts []piece, missing time.Duration) (time.Duration, error) {
+		if err := got.check(parts); err != nil {
+			return 0, err
+		}
+		if cue != nil {
+			cue.Duration, cue.SampleRate = got.duration(), got.rate
+			if (cue.Duration + missing - cue.Declared).Abs() > 250*time.Millisecond {
+				return 0, ErrCueLength
+			}
+		}
+		return missing, nil
+	}
 	for i, p := range list {
 		last := i == len(list)-1
-		if last && rate == 48000 {
+		if last && rate == 48000 && cue == nil {
 			// It never comes, however long one waits.
 			return list[i].length, got.check(list[:i])
 		}
 		wait := pieceWait
 		if last {
 			wait = lastWait
+			if cue != nil && rate == 48000 {
+				wait = min(wait, 2*time.Second)
+			}
+		}
+		if cue != nil && (dir+p.name == "/track/stream" || strings.ContainsAny(p.name, "%#")) {
+			return 0, ErrCue
 		}
 		b, err := c.fetch(ctx, dir+p.name, wait, 16<<20)
 		if err != nil {
-			if last && ctx.Err() == nil {
-				return p.length, got.check(list[:i])
+			if last && ctx.Err() == nil && (cue == nil || rate == 48000 && got.rate == 48000 && p.length <= shortest && missingPiece(err)) {
+				return finish(list[:i], p.length)
 			}
 			return 0, fmt.Errorf("转码第 %d 段读不到：%w", i+1, err)
 		}
@@ -112,14 +161,18 @@ func (m *Manager) MP3(ctx context.Context, guid string, kbps, rate int, w io.Wri
 		if err != nil {
 			return 0, fmt.Errorf("转码第 %d 段：%w", i+1, err)
 		}
+		before := got.duration()
 		if err := got.add(audio); err != nil {
 			return 0, fmt.Errorf("转码第 %d 段：%w", i+1, err)
+		}
+		if cue != nil && (got.duration()-before-p.length).Abs() > 150*time.Millisecond {
+			return 0, ErrCueLength
 		}
 		if _, err := w.Write(audio); err != nil {
 			return 0, err
 		}
 	}
-	return 0, got.check(list)
+	return finish(list, 0)
 }
 
 // fetch reads a file of the conversion whole, within wait.
@@ -162,7 +215,7 @@ func parseList(text string) ([]piece, error) {
 		case strings.HasPrefix(l, "#EXTINF:"):
 			s, _, _ := strings.Cut(strings.TrimPrefix(l, "#EXTINF:"), ",")
 			f, err := strconv.ParseFloat(s, 64)
-			if err != nil || f <= 0 || f > 30 {
+			if err != nil || math.IsNaN(f) || f <= 0 || f > 30 {
 				return nil, fmt.Errorf("转码清单的时长看不懂：%q", l)
 			}
 			length = time.Duration(f * float64(time.Second))
@@ -211,9 +264,8 @@ func mdat(b []byte) ([]byte, error) {
 
 // frames checks MP3 frames as they come and adds up how long they play.
 type frames struct {
-	seconds float64
+	samples int64
 	rate    int
-	n       int
 	kbps    int // what every frame must be: what was asked for
 }
 
@@ -258,21 +310,40 @@ func (f *frames) add(b []byte) error {
 		if size > len(b) {
 			return errors.New("MP3 帧不完整")
 		}
-		f.rate, f.n = rate, f.n+1
-		f.seconds += float64(samples) / float64(rate)
+		f.rate = rate
+		f.samples += int64(samples)
 		b = b[size:]
 	}
 	return nil
 }
 
-// check compares what came with how long the playlist says those pieces are.
-func (f *frames) check(list []piece) error {
+func playlistDuration(list []piece) time.Duration {
 	var want time.Duration
 	for _, p := range list {
 		want += p.length
 	}
-	got := time.Duration(f.seconds * float64(time.Second))
-	if f.n == 0 || math.Abs((got-want).Seconds()) > 0.15 {
+	return want
+}
+
+func (f *frames) duration() time.Duration {
+	if f.rate == 0 {
+		return 0
+	}
+	return time.Duration(f.samples) * time.Second / time.Duration(f.rate)
+}
+
+// Only an unavailable last segment qualifies. A truncated body, invalid
+// container, login failure or cancelled request is never a missing tail.
+func missingPiece(err error) bool {
+	var status *HTTPError
+	var timeout *transportError // only before headers, never a stalled partial body
+	return errors.As(err, &status) && (status.Status == 404 || status.Status == 504) || errors.As(err, &timeout) && timeout.Timeout()
+}
+
+func (f *frames) check(list []piece) error {
+	want := playlistDuration(list)
+	got := f.duration()
+	if f.samples == 0 || (got-want).Abs() > 150*time.Millisecond {
 		return fmt.Errorf("转出来 %.2f 秒，应有 %.2f 秒", got.Seconds(), want.Seconds())
 	}
 	return nil

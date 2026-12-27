@@ -4,11 +4,13 @@ import android.view.KeyEvent
 import android.view.SurfaceView
 import com.trackferry.nativeapp.model.Track
 import com.trackferry.nativeapp.network.MvList
+import com.trackferry.nativeapp.network.MvPoolResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,7 +47,9 @@ data class MvShow(
     val waiting: Boolean = false,
     /** 已经有画面了 */
     val seen: Boolean = false,
-    val ratio: Float = 0f
+    val ratio: Float = 0f,
+    /** 没能放出来、原歌曲仍继续放着 */
+    val songResumed: Boolean = false,
 )
 
 data class MvClock(val atMs: Long = 0, val totalMs: Long = 0, val loadedMs: Long = 0)
@@ -92,9 +96,20 @@ interface MvPlayer {
 interface MvHost {
     val deck: MvDeck
     val ability: MvAbility
+    /** 当前登录身份是否为全功能管理员（可用于探测服务端 MV 管理能力）。 */
+    val canAdmin: Boolean get() = false
+    val identityPending: Boolean get() = false
     /** 哪些歌有 MV；和 [etag] 一样时给 null，读不到时抛出。旧服务端没有接口，给空清单。 */
     suspend fun list(etag: String): MvList?
+    suspend fun list(
+        etag: String,
+        canAdmin: Boolean,
+        adminSupported: Boolean?,
+        recheckAdmin: Boolean = false,
+    ): MvList? = list(etag)
     suspend fun items(track: Long): List<MvItem>
+    suspend fun pool(query: String): MvPoolResult = MvPoolResult(emptyList(), 0, supported = false)
+    suspend fun setMv(track: Long, video: Long?): List<MvItem> = error("当前连接不支持管理 MV。")
     fun stream(track: Long, video: Long): String
     fun farOf(track: Long): MvFar?
     /** 在外面、还没同意过用流量看 */
@@ -118,8 +133,22 @@ class MvController(
 ) {
     private enum class How { BACK, /** 看完了 */ END, /** 声音让给了别处 */ AWAY }
 
+    data class MvFolderSnapshot(
+        val scanning: Boolean,
+        val videos: Int,
+        val payload: Any? = null,
+    )
+
     private val _owned = MutableStateFlow<Set<Long>>(emptySet())
     val owned: StateFlow<Set<Long>> = _owned.asStateFlow()
+    private val _anyVideo = MutableStateFlow(false)
+    val anyVideo: StateFlow<Boolean> = _anyVideo.asStateFlow()
+    private val _adminSupported = MutableStateFlow(false)
+    val adminSupported: StateFlow<Boolean> = _adminSupported.asStateFlow()
+    private val _folderScanPayload = MutableStateFlow<Any?>(null)
+    val folderScanPayload: StateFlow<Any?> = _folderScanPayload.asStateFlow()
+    private val _folderScanError = MutableStateFlow<String?>(null)
+    val folderScanError: StateFlow<String?> = _folderScanError.asStateFlow()
     private val _show = MutableStateFlow<MvShow?>(null)
     val show: StateFlow<MvShow?> = _show.asStateFlow()
     private val _clock = MutableStateFlow(MvClock())
@@ -127,9 +156,15 @@ class MvController(
 
     private val infos = mutableMapOf<Long, List<MvItem>>()
     private var etag = ""
+    private var adminKnown: Boolean? = null
+    private var adminCheckedAtMs = Long.MIN_VALUE
     private var account = 0
     private var listing: Job? = null
     private var listAgain = false
+    private var folderWatch: Job? = null
+    private var folderWatchGen = 0
+    private var folderSave: Job? = null
+    private var resumeFolderScan: (() -> Unit)? = null
 
     private var visible = true
     private var leave: MvLeave? = null
@@ -149,6 +184,12 @@ class MvController(
 
     // ---- 哪些歌有 MV
 
+    private fun setAdminKnown(supported: Boolean, checkedAtMs: Long) {
+        adminKnown = supported
+        _adminSupported.value = supported
+        adminCheckedAtMs = if (supported) Long.MIN_VALUE else checkedAtMs
+    }
+
     /** 进入应用、回到前台、曲库变化时叫一次；清单没变时服务端只回一句没变。 */
     fun refresh() {
         if (listing?.isActive == true) {
@@ -159,8 +200,17 @@ class MvController(
         listing = scope.launch {
             do {
                 listAgain = false
+                val started = host.now()
+                val canAdmin = host.canAdmin
+                val recheck = canAdmin && adminKnown == false &&
+                    (adminCheckedAtMs == Long.MIN_VALUE || started - adminCheckedAtMs >= MV_ADMIN_RECHECK_MS)
+                val isZeroTag = etag == "0" || etag == "\"0\"" || etag == "W/\"0\""
+                // 别处清空未配对的视频时，配对清单的 ETag 可能不变。
+                val skipEtag = (_owned.value.isEmpty() && _anyVideo.value) ||
+                    (canAdmin && !isZeroTag && (adminKnown == null || recheck))
+                val sendTag = if (skipEtag) "" else etag
                 val got = try {
-                    host.list(etag)
+                    host.list(sendTag, canAdmin, adminKnown, recheck)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -168,25 +218,203 @@ class MvController(
                 }
                 if (mine != account) return@launch
                 if (got != null) {
-                    etag = got.etag
+                    // 纯听查不了视频池，切回管理员后要能重新核实。
+                    val uncheckedPool = !canAdmin && got.tracks.isEmpty() && got.rev.isNotBlank() && got.rev != "0"
+                    etag = if (uncheckedPool) "" else got.etag
                     infos.clear()
                     _owned.value = got.tracks
+                    _anyVideo.value = got.anyVideo || got.tracks.isNotEmpty()
+                    val supported = got.adminSupported
+                    if (supported != null) {
+                        setAdminKnown(supported, started)
+                    } else if (recheck) {
+                        adminCheckedAtMs = started
+                    }
                 }
             } while (listAgain)
         }
     }
 
+    /** 每次打开卡片都重新读。若在上次保存途中回来，等 PUT 结束再读。 */
+    internal suspend fun readFolders(fetch: suspend () -> MvFolderSnapshot): Boolean {
+        folderSave?.join()
+        val gen = folderWatchGen
+        if (!host.canAdmin) return false
+        val now = fetch()
+        if (gen != folderWatchGen || !host.canAdmin) return false
+        trackFolderScan(now, fetch = fetch)
+        return true
+    }
+
+    /** PUT 和启动扫描属于同一次操作，关闭抽屉只取消等待结果的界面。 */
+    internal suspend fun saveFolders(save: suspend () -> MvFolderSnapshot, fetch: suspend () -> MvFolderSnapshot): MvFolderSnapshot {
+        check(host.canAdmin && folderSave?.isActive != true) { "暂时不能保存 MV 文件夹" }
+        val task = scope.async {
+            runCatching {
+                val now = save()
+                coroutineContext.ensureActive()
+                trackFolderScan(now, saved = true, fetch = fetch)
+                now
+            }
+        }
+        folderSave = task
+        return task.await().getOrThrow()
+    }
+
+    /** 离开设置页继续跟踪，应用不可见时暂停，回来立即补读。 */
+    fun trackFolderScan(
+        initial: MvFolderSnapshot,
+        saved: Boolean = false,
+        waitsMs: LongArray = MV_FOLDER_SCAN_WAITS,
+        fetch: suspend () -> MvFolderSnapshot,
+    ) {
+        if (!host.canAdmin && !host.identityPending) return stopFolderScan()
+        val wasWatching = resumeFolderScan != null
+        val gen = ++folderWatchGen
+        folderWatch?.cancel()
+        resumeFolderScan = null
+        _folderScanError.value = null
+        _folderScanPayload.value = initial.payload
+        if (visible && (saved || wasWatching && !initial.scanning)) refresh()
+        if (!initial.scanning) return
+
+        var prevVideos = initial.videos
+        fun start(immediate: Boolean) {
+            if (!visible || host.identityPending) return
+            folderWatch?.cancel()
+            folderWatch = scope.launch {
+                var step = 0
+                var failures = 0
+                var first = immediate
+                while (visible && gen == folderWatchGen) {
+                    if (!first) delay(waitsMs[minOf(step++, waitsMs.lastIndex)])
+                    first = false
+                    if (!canPollFolders()) return@launch
+                    val now = try {
+                        fetch()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        coroutineContext.ensureActive()
+                        if (!canPollFolders()) return@launch
+                        if (++failures < 3) continue
+                        _folderScanError.value = e.message ?: "暂时读不到 MV 文件夹。"
+                        return@launch
+                    }
+                    coroutineContext.ensureActive()
+                    if (!canPollFolders()) return@launch
+                    failures = 0
+                    _folderScanError.value = null
+                    _folderScanPayload.value = now.payload
+                    if (!now.scanning || now.videos != prevVideos) refresh()
+                    prevVideos = now.videos
+                    if (!now.scanning) {
+                        resumeFolderScan = null
+                        return@launch
+                    }
+                }
+            }
+        }
+        resumeFolderScan = { start(true) }
+        start(false)
+    }
+
+    private fun canPollFolders(): Boolean {
+        if (host.canAdmin) return true
+        if (!host.identityPending) stopFolderScan()
+        return false
+    }
+
+    internal fun retryFolderScan() {
+        resumeFolderScan?.invoke()
+    }
+
+    internal fun stopFolderScan() {
+        folderWatchGen++
+        folderSave?.cancel()
+        folderSave = null
+        resumeFolderScan = null
+        folderWatch?.cancel()
+        folderWatch = null
+        _folderScanPayload.value = null
+        _folderScanError.value = null
+    }
+
     /** 换了账号或服务端。 */
     fun reset() {
         account++
+        stopFolderScan()
         listing?.cancel()
         listing = null
         etag = ""
+        adminKnown = null
+        adminCheckedAtMs = Long.MIN_VALUE
         infos.clear()
         _owned.value = emptySet()
+        _anyVideo.value = false
+        _adminSupported.value = false
         leaving?.cancelResume()
         leaving = null
         end(How.AWAY)
+    }
+
+    /** 管理员读取一首歌当前的 MV 列表（不走旧缓存，直接问服务端）。 */
+    suspend fun loadItemsForAdmin(trackId: Long): List<MvItem> = host.items(trackId)
+
+    /** 管理员按文件名查扫到的视频池。 */
+    suspend fun searchPool(query: String): MvPoolResult {
+        val res = host.pool(query)
+        if (!res.supported) {
+            setAdminKnown(false, host.now())
+        } else if (adminKnown != true) {
+            setAdminKnown(true, host.now())
+        }
+        return res
+    }
+
+    /** 管理员指定、取消或恢复自动 MV，并同步更新全页标记与正在看的 MV。 */
+    suspend fun updateMvForTrack(trackId: Long, video: Long?): List<MvItem> {
+        val items = host.setMv(trackId, video)
+        applyItems(trackId, items)
+        return items
+    }
+
+    /** 改配保存后立刻刷新缓存、有 MV 标与正在观看的视频（暂停时换成新视频会自动开始放）。 */
+    fun applyItems(trackId: Long, items: List<MvItem>) {
+        if (items.isEmpty()) {
+            infos.remove(trackId)
+            _owned.value = _owned.value - trackId
+        } else {
+            infos[trackId] = items
+            _owned.value = _owned.value + trackId
+            _anyVideo.value = true
+        }
+        val s = _show.value
+        if (s != null && s.id == trackId) {
+            val next = MvRules.choose(items, host.ability)
+            when {
+                next != null -> {
+                    if (next.id != s.item?.id || s.phase != MvPhase.ON) {
+                        if (leave == null || leave?.over == true) {
+                            carried = leaving?.takeIf { it.cancelResume() }
+                            leaving = null
+                        }
+                        _clock.value = MvClock()
+                        patch { it.copy(items = items, item = next, ratio = 0f, songResumed = false) }
+                        start(0)
+                    } else {
+                        patch { it.copy(items = items) }
+                    }
+                }
+                items.isNotEmpty() -> {
+                    patch { it.copy(items = items, item = null) }
+                    block(MvRules.whyNot(items.first(), host.ability))
+                }
+                else -> close()
+            }
+        }
+        etag = ""
+        refresh()
     }
 
     // ---- 播放
@@ -200,7 +428,7 @@ class MvController(
         before = host.deck.song()
         until = host.sleepUntil()
         _clock.value = MvClock()
-        _show.value = MvShow(id, track)
+        _show.value = MvShow(id, track, items = infos[id].orEmpty())
         watch()
         start(0)
     }
@@ -222,7 +450,7 @@ class MvController(
         held = false
         before = host.deck.song()
         drop()
-        patch { it.copy(phase = MvPhase.OPENING, why = "", seen = false, playing = false, waiting = false) }
+        patch { it.copy(phase = MvPhase.OPENING, why = "", seen = false, playing = false, waiting = false, songResumed = false) }
         job = scope.launch {
             val items = try {
                 infos[s.id] ?: host.items(s.id)
@@ -367,7 +595,11 @@ class MvController(
 
     /** 退到后台或锁屏就停下，不转成只放声音，按键交给歌；回来以后由用户自己接着放。 */
     fun setVisible(value: Boolean) {
+        val changed = visible != value
         visible = value
+        if (changed) {
+            if (value) retryFolderScan() else folderWatch?.cancel()
+        }
         watch()
         if (value) {
             player?.setSession(true)
@@ -415,16 +647,18 @@ class MvController(
         player?.let { _clock.value = _clock.value.copy(atMs = it.clock.atMs) }
         player?.release()
         player = null
-        patch { it.copy(phase = MvPhase.FAILED, why = why, playing = false, waiting = false) }
+        val resumed = (leave == null || leave?.over == true) && host.deck.song()?.on == true
+        patch { it.copy(phase = MvPhase.FAILED, why = why, playing = false, waiting = false, songResumed = resumed) }
     }
 
     /** 放不了：说清原因，歌接着放。 */
     private fun block(why: String) {
         player?.release()
         player = null
-        patch { it.copy(phase = MvPhase.BLOCKED, why = why, playing = false, waiting = false, seen = false) }
         val lv = leave ?: carried.also { carried = null }
         leaving = if (held) { lv?.drop(); null } else lv?.also { it.back() }
+        val resumed = host.deck.song()?.on == true
+        patch { it.copy(phase = MvPhase.BLOCKED, why = why, playing = false, waiting = false, seen = false, songResumed = resumed) }
     }
 
     /** 点了 MV 以后，别处送来新列表并放了起来。原来那份列表自己放到下一首不算。 */
@@ -510,6 +744,8 @@ class MvController(
 
     private companion object {
         const val TICK_MS = 250L
+        const val MV_ADMIN_RECHECK_MS = 5 * 60_000L
+        val MV_FOLDER_SCAN_WAITS = longArrayOf(1_000L, 1_000L, 1_500L, 2_000L, 3_000L, 5_000L)
         const val OFFLINE = "连不上 TrackFerry，MV 停在这里了。"
     }
 }

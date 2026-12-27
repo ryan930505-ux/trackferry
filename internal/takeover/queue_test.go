@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +17,7 @@ import (
 	"time"
 
 	"trackferry/internal/intent"
+	"trackferry/internal/library"
 	"trackferry/internal/lists"
 	"trackferry/internal/live"
 	"trackferry/internal/online"
@@ -24,9 +27,10 @@ import (
 )
 
 type queueStarter struct {
-	mu      sync.Mutex
-	started []Request
-	idle    bool
+	mu       sync.Mutex
+	started  []Request
+	released int
+	idle     bool
 }
 
 func (s *queueStarter) Start(_ context.Context, r Request) (store.TakeoverRun, error) {
@@ -35,7 +39,11 @@ func (s *queueStarter) Start(_ context.Context, r Request) (store.TakeoverRun, e
 	s.started = append(s.started, r)
 	return store.TakeoverRun{}, nil
 }
-func (s *queueStarter) Release(string)                                         {}
+func (s *queueStarter) Release(string) {
+	s.mu.Lock()
+	s.released++
+	s.mu.Unlock()
+}
 func (s *queueStarter) Quiet(string) func(bool)                                { return func(bool) {} }
 func (s *queueStarter) Hear(string, Heard)                                     {}
 func (s *queueStarter) Playing(string) bool                                    { return !s.idle }
@@ -463,7 +471,7 @@ func TestSkipCarriesProgressCallback(t *testing.T) {
 		return nil
 	}
 	q := &queue{dev: "d1", list: "专辑“测试”", ids: []int64{1, 2, 4}, order: []int64{1, 2, 4}, pos: 0, playlistID: "libalbum:test", sessionMS: 12345}
-	rt, req, ok := d.skip(q, store.Command{ID: 9, IntentControl: "next"}, "L05C", d.Live.Begin(live.Flow{}))
+	rt, req, ok := d.skip(t.Context(), q, store.Command{ID: 9, IntentControl: "next"}, "L05C", d.Live.Begin(live.Flow{}))
 	if !ok || rt.TrackID != 2 || req.Progress == nil || req.Song == nil || req.Song.TrackID != 2 {
 		t.Fatalf("skip did not populate progress/song: ok=%v rt=%+v req.Song=%+v hasProgress=%v", ok, rt, req.Song, req.Progress != nil)
 	}
@@ -662,5 +670,93 @@ func TestManualOnlinePlayKeepsCacheAfterHalt(t *testing.T) {
 		t.Fatalf("中途停止不应缓存: %s", title)
 	case <-time.After(2 * time.Second):
 		t.Fatal("等待跳过缓存超时")
+	}
+}
+
+func TestWarmCueWithoutOrdinaryProbe(t *testing.T) {
+	var checked []int64
+	d := Dispatcher{Next: func(int64, string) (*routing.Route, bool) {
+		t.Fatal("preheating probed an ordinary remote song")
+		return nil, false
+	}, WarmCue: func(id int64) { checked = append(checked, id) }}
+	q := &queue{ids: []int64{10, 20}}
+	d.warm(q)
+	q.wishes = []Wish{{Track: 30}}
+	d.warm(q)
+	q.wishes = []Wish{{Track: -1}}
+	d.warm(q)
+	if !slices.Equal(checked, []int64{20, 30}) {
+		t.Fatal(checked)
+	}
+}
+
+type blockingStreams struct {
+	Streams
+	entered  chan struct{}
+	canceled chan struct{}
+	called   int
+	mu       sync.Mutex
+}
+
+func (b *blockingStreams) SongContext(ctx context.Context, rel, label string, d time.Duration) (*stream.Handle, error) {
+	b.mu.Lock()
+	b.called++
+	n := b.called
+	b.mu.Unlock()
+	if n == 1 {
+		close(b.entered)
+		<-ctx.Done()
+		close(b.canceled)
+		return nil, ctx.Err()
+	}
+	return b.Streams.Song(rel, label, d)
+}
+
+func TestOnCommandCancelsPendingSongContextOnNewCommand(t *testing.T) {
+	ctx := t.Context()
+	d, sp, _, _ := queueSetup(t)
+	if err := d.Store.SaveTracks(ctx, 1, []store.TrackRow{
+		{Path: "a.mp3", Title: "晴天", Artist: "周杰伦", Format: "mp3", DurationMS: 60000},
+		{Path: "b.mp3", Title: "七里香", Artist: "周杰伦", Format: "mp3", DurationMS: 60000},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	musicDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(musicDir, "b.mp3"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lib := library.New(musicDir, d.Store, d.Log)
+	if err := lib.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	bs := &blockingStreams{Streams: stream.New("http://nas", musicDir), entered: make(chan struct{}), canceled: make(chan struct{})}
+	d.Streams = bs
+	d.Router = &routing.Router{Library: lib}
+	cmd1 := store.Command{ID: 1, DeviceID: "d1", Query: "播放晴天", IntentKind: intent.KindSong, IntentTitle: "晴天"}
+	cmd2 := store.Command{ID: 2, DeviceID: "d1", Query: "播放七里香", IntentKind: intent.KindSong, IntentTitle: "七里香"}
+	done1 := make(chan struct{})
+	go func() {
+		defer close(done1)
+		d.OnCommand(ctx, cmd1, "LX06", store.ModeTakeover)
+	}()
+	select {
+	case <-bs.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first command did not reach SongContext")
+	}
+	// 新口令到来，必须取消上一条排队中的 SongContext，且旧口令不得误调 Release。
+	d.OnCommand(ctx, cmd2, "LX06", store.ModeTakeover)
+	select {
+	case <-bs.canceled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("new command did not cancel pending SongContext")
+	}
+	<-done1
+	sp.mu.Lock()
+	released := sp.released
+	sp.mu.Unlock()
+	if released != 0 {
+		t.Fatalf("superseded command should not call Release, got %d", released)
 	}
 }

@@ -168,3 +168,23 @@ func TestSeekDoesNotSucceedOnFetchAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSeekAllowsColdCache(t *testing.T) {
+	e, sp, _ := quick(t)
+	r := req(sp)
+	r.Track.Length, r.Track.Seekable, r.Track.ResumeWait = time.Hour, true, 90*time.Second
+	remaining := make(chan time.Duration, 1)
+	r.Track.Resume = func(ctx context.Context, at time.Duration) (Track, time.Duration, error) {
+		deadline, _ := ctx.Deadline()
+		remaining <- time.Until(deadline)
+		return Track{}, 0, errors.New("probe stopped")
+	}
+	playing(t, e, sp, r)
+	defer e.Press(t.Context(), "d1", ControlStop)
+	if err := e.Seek(t.Context(), "d1", time.Minute); !errors.Is(err, ErrCannotSeek) {
+		t.Fatal(err)
+	}
+	if wait := <-remaining; wait < 90*time.Second || wait > e.SeekTimeout("d1") {
+		t.Fatal(wait)
+	}
+}

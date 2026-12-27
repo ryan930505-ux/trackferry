@@ -410,6 +410,124 @@ public sealed class SettingsSafetyTests
         Assert.Equal("track", original.Category);
     }
 
+    [Theory]
+    [InlineData(200, """{"ok":true,"state":"cached"}""", true)]
+    [InlineData(200, """{"ok":true,"state":"verified"}""", true)]
+    [InlineData(200, """{"ok":true,"state":"preparing"}""", false)]
+    [InlineData(200, """{"ok":false,"state":"cached"}""", false)]
+    [InlineData(200, "{}", false)]
+    [InlineData(409, """{"message":"offline"}""", false)]
+    public async Task OnlineAlarmNeedsConfirmedSourceBeforeSave(int status, string json, bool ready)
+    {
+        using var api = new LocalApi(_ => (status, json));
+        var selection = new AlarmSongSelection();
+        var song = new AlarmSourceOption("online", """{"key":"a:123","source":"a"}""", "song");
+        var result = await selection.SelectAsync(song, source => api.Client.PrepareAlarmAsync(source));
+        var request = Assert.Single(api.Requests);
+        Assert.Equal("POST", request.Method);
+        Assert.Equal("/api/alarms/prepare", request.Path);
+        Assert.Equal("online", request.Body.GetProperty("source_kind").GetString());
+        Assert.Equal(song.RefJson, request.Body.GetProperty("source_ref").GetString());
+        Assert.Equal(ready ? song : null, selection.Ready);
+        if (status == 409) Assert.Equal("offline", result?.Message);
+    }
+
+    [Fact]
+    public void AlarmUsesSearchSourceEvenWhenOnlineKeyIsNumeric()
+    {
+        var track = new TrackItem("8800", "song", "", "artist", "", "album", TimeSpan.Zero, "", 0, 0, 0, null, 0, 0,
+            false, false, false, "source", "", SourceKey: "a");
+        var local = AlarmSourceOption.FromSong(track, online: false);
+        using var library = JsonDocument.Parse(local.RefJson);
+        Assert.Equal("track", local.Kind);
+        Assert.Equal(8800, library.RootElement.GetProperty("track_id").GetInt64());
+        var online = AlarmSourceOption.FromSong(track, online: true);
+        using var source = JsonDocument.Parse(online.RefJson);
+        Assert.Equal("online", online.Kind);
+        Assert.Equal("8800", source.RootElement.GetProperty("key").GetString());
+        Assert.Equal("a", source.RootElement.GetProperty("source").GetString());
+    }
+
+    [Fact]
+    public async Task AlarmSongIgnoresLateSearchAndPreparationAcrossEdits()
+    {
+        var selection = new AlarmSongSelection();
+        var original = new AlarmSourceOption("online", """{"key":"a:1","extra":2}""", "first");
+        selection.Reset(original);
+        var first = selection.BeginSearch();
+        var second = selection.BeginSearch();
+        Assert.False(selection.IsCurrent(first));
+        Assert.True(selection.IsCurrent(second));
+        Assert.Same(original, selection.Ready);
+        var pending = new TaskCompletionSource<ApiActionResult>();
+        var online = selection.SelectAsync(original, _ => pending.Task);
+        Assert.Null(selection.Ready);
+        var local = new AlarmSourceOption("track", """{"track_id":8000}""", "second");
+        await selection.SelectAsync(local, _ => throw new InvalidOperationException());
+        pending.SetResult(new(true, ""));
+        Assert.Null(await online);
+        Assert.Same(local, selection.Ready);
+        var late = new TaskCompletionSource<ApiActionResult>();
+        online = selection.SelectAsync(original, _ => late.Task);
+        selection.Reset(null);
+        late.SetResult(new(true, ""));
+        Assert.Null(await online);
+        Assert.Null(selection.Ready);
+    }
+
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(50, true)]
+    [InlineData(51, false)]
+    public void FounderMarkUsesBoardingNumber(int boarded, bool expected) =>
+        Assert.Equal(expected, PartnerRecord.IsFounder(boarded));
+
+    [Fact]
+    public async Task RetryAfterFailedAddReusesCreatedPlaylist()
+    {
+        var adds = 0;
+        using var api = new LocalApi(path => path == "/api/lists" ? (200, """{"guid":"new-list"}""")
+            : ++adds == 1 ? (503, "{}") : (200, """{"targets":[{"id":"new-list","status":"changed"}]}"""));
+        var creations = new PlaylistCreations();
+        var song = new TrackItem("101", "song", "", "", "", "", TimeSpan.Zero, "", 0, 0, 0, null, 0, 0, false, false, false, "", "");
+        async Task<bool> WriteAsync()
+        {
+            var list = await creations.GetOrCreateAsync("local", "test", async () =>
+                (await api.Client.CreateServerPlaylistAsync("test")).Created!);
+            return (await api.Client.AddTracksToPlaylistAsync(list.Id, [song])).Ok;
+        }
+        Assert.False(await WriteAsync());
+        Assert.True(await WriteAsync());
+        Assert.Single(api.Requests, r => r.Path == "/api/lists");
+        Assert.Equal(2, adds);
+    }
+
+    [Fact]
+    public void FailedCommentsRetrySameOffsetAndIgnoreReplacedOrClosedRequests()
+    {
+        var paging = new CommentPaging();
+        var page = new CommentPage("a", 1, 20, 60, true, [], 27);
+        var failed = page with { Failed = true, FailureReason = "offline" };
+        Assert.True(paging.Complete(paging.Begin()!.Value, failed));
+        Assert.Equal("offline", paging.Error);
+        Assert.Equal(0, paging.Offset);
+        Assert.True(paging.Complete(paging.Begin()!.Value, page));
+        var more = paging.Begin()!.Value;
+        Assert.Null(paging.Begin());
+        Assert.True(paging.Complete(more, failed));
+        Assert.True(paging.HasMore);
+        Assert.Equal(27, paging.Offset);
+        var stale = paging.Begin()!.Value;
+        paging.Reset();
+        var current = paging.Begin()!.Value;
+        Assert.False(paging.Complete(stale, page));
+        Assert.True(paging.Loading);
+        Assert.Equal(0, paging.Offset);
+        paging.Reset();
+        Assert.False(paging.Complete(current, failed));
+        Assert.Null(paging.Error);
+    }
+
     [Fact]
     public async Task RingingAndSnoozedAlarmsHaveDistinctStates()
     {

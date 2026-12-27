@@ -17,6 +17,7 @@ import (
 )
 
 func TestEmbyLyricsBeforeCachedFill(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -92,6 +93,7 @@ func (src testLyricSource) Lyrics(context.Context, online.Candidate) (string, er
 }
 
 func TestSubsonicLyricsFromTheServerFirst(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ cached, from, own, want, wantFrom string }{
 		{"", "", "原文件歌词", "原文件歌词", ""},
 		{"服务端歌词", "subsonic-demo", "未读取", "服务端歌词", ""},

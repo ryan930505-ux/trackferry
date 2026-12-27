@@ -1,10 +1,8 @@
 package com.trackferry.tv
 
 import android.content.Context
-import androidx.compose.animation.core.Animatable
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -30,10 +28,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
@@ -47,7 +43,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -146,17 +141,19 @@ private val Rise = CubicBezierEasing(.3f, .1f, .5f, 1f)
 /**
  * 封面那一列里浮起的气泡：同时最多三条，上一条升过自己一个身位下一条才冒出来，不会叠在一起；
  * 越长浮得越慢，到顶淡掉。
- * 深色毛玻璃似的底、暖白字，压在封面上也读得清；只看不按，不抢遥控器的焦点。
+ * 底和弹窗、胶囊同一种玻璃，压在封面上也读得清；只看不按，不抢遥控器的焦点。
  */
 @Composable
-internal fun CommentBubbles(items: List<TvComment>, modifier: Modifier) {
+internal fun CommentBubbles(items: List<TvComment>, modifier: Modifier, playing: Boolean) {
     if (items.isEmpty()) return
-    val up = remember(items) { mutableStateListOf<Floating>() }
-    LaunchedEffect(items) {
+    val still = !LocalGlassEffects.current
+    val up = remember(items, still) { mutableStateListOf<Floating>() }
+    LaunchedEffect(items, playing, still) {
+        if (!playing) return@LaunchedEffect
         // 短的先上，读起来轻；长的也会轮到，只是收成三行
         val order = items.sortedBy { if (it.text.length <= 60) 0 else 1 }
         val lanes = floatArrayOf(.04f, .20f, .08f, .16f, 0f, .24f)
-        var n = 0L
+        var n = (up.lastOrNull()?.n ?: -1L) + 1L
         while (true) {
             val last = up.lastOrNull()
             if (up.size < 3 && (last == null || last.clear)) {
@@ -174,19 +171,22 @@ internal fun CommentBubbles(items: List<TvComment>, modifier: Modifier) {
         val gap = with(LocalDensity.current) { 14.dp.toPx() }
         up.forEach { f ->
             key(f.n) {
-                val t = remember { Animatable(0f) }
-                LaunchedEffect(Unit) {
-                    launch { snapshotFlow { t.value }.first { f.height > 0 && rise * it > f.height + gap }; f.clear = true }
-                    t.animateTo(1f, tween(f.life, easing = Rise))
-                    f.clear = true
-                    up.remove(f)
+                val t = remember { mutableFloatStateOf(0f) }
+                MotionTick(true) { dt ->
+                    t.floatValue = (t.floatValue + dt * 1000f / f.life).coerceAtMost(1f)
+                    if (!still && f.height > 0 && rise * Rise.transform(t.floatValue) > f.height + gap) f.clear = true
+                    if (t.floatValue >= 1f) up.remove(f)
                 }
-                val v = t.value
                 // 只在封面这一列里：靠右的那条就窄一点，不伸进歌词
                 Bubble(f.c, Modifier.align(Alignment.BottomStart).widthIn(max = maxWidth * (1f - f.lane))
                     .onSizeChanged { f.height = it.height }
-                    .offset(x = maxWidth * f.lane, y = -(h * .78f) * v)
-                    .graphicsLayer { alpha = when { v < .1f -> v / .1f; v > .72f -> ((1f - v) / .28f).coerceAtLeast(0f); else -> 1f } })
+                    .offset(x = maxWidth * f.lane)
+                    .graphicsLayer {
+                        val v = if (still) t.floatValue else Rise.transform(t.floatValue)
+                        val height = if (still) .35f else v
+                        translationY = -(h * .78f * height).roundToPx().toFloat()
+                        alpha = when { v < .1f -> v / .1f; v > .72f -> ((1f - v) / .28f).coerceAtLeast(0f); else -> 1f }
+                    })
             }
         }
     }
@@ -195,14 +195,12 @@ internal fun CommentBubbles(items: List<TvComment>, modifier: Modifier) {
 @Composable
 private fun Bubble(c: TvComment, modifier: Modifier) {
     val shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 20.dp, bottomStart = 7.dp)
-    Column(modifier.clip(shape)
-        .background(Brush.linearGradient(listOf(Color.White.copy(alpha = .12f), Color.White.copy(alpha = .03f))))
-        .background(Color(0xA80A1216))
+    Column(modifier.glass(shape, Glass.Thin)
         .padding(horizontal = 16.dp, vertical = 11.dp)) {
         Text(c.text, color = Ink.copy(alpha = .93f), fontSize = 17.sp, lineHeight = 26.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
         Row(Modifier.padding(top = 5.dp), horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
             FitText(c.user, Modifier.weight(1f, fill = false), color = Ink.copy(alpha = .55f), fontSize = 12.sp)
-            Text("♥\uFE0E ${likes(c.likes)}", color = Color(0xFFF28B95).copy(alpha = .85f), fontSize = 12.sp)
+            Text("♥\uFE0E ${likes(c.likes)}", color = Color(0xFFF28B95), fontSize = 12.sp)
         }
     }
 }

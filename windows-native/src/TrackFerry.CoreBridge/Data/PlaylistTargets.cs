@@ -21,3 +21,15 @@ public readonly record struct PlaylistTargets(bool Local, bool Server)
         return client.AddTrackToServerPlaylistsAsync([list.Id], track);
     }
 }
+
+/// <summary>一次选歌弹窗内，建好歌单后即使加歌失败，重试也沿用同一张。</summary>
+public sealed class PlaylistCreations
+{
+    private readonly Dictionary<(string Source, string Name), PlaylistItem> _created = new();
+
+    public async Task<PlaylistItem> GetOrCreateAsync(string source, string name, Func<Task<PlaylistItem>> create)
+    {
+        if (_created.TryGetValue((source, name), out var list)) return list;
+        return _created[(source, name)] = await create();
+    }
+}

@@ -9,6 +9,7 @@ import (
 )
 
 func TestServerIDPersistsAcrossReopen(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "t.db")
 	s, err := Open(ctx, path)
@@ -38,6 +39,7 @@ func TestServerIDPersistsAcrossReopen(t *testing.T) {
 }
 
 func TestClientDevicesLifecycle(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(ctx, filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
@@ -91,6 +93,7 @@ func TestClientDevicesLifecycle(t *testing.T) {
 }
 
 func TestClientPairingsCodeAndQR(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(ctx, filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
@@ -166,6 +169,7 @@ func TestClientPairingsCodeAndQR(t *testing.T) {
 }
 
 func TestLibraryVersionAndChanges(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(ctx, filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {

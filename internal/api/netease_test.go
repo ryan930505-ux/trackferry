@@ -14,6 +14,7 @@ import (
 )
 
 func TestNeteasePreferVIPSetting(t *testing.T) {
+	t.Parallel()
 	s, tok := newServer(t)
 	s.Library = &library.Library{}
 	s.Router = &routing.Router{}

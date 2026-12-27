@@ -105,7 +105,7 @@ func (s *Server) libraryMissingDismiss(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) libraryMissing(w http.ResponseWriter, r *http.Request) {
 	if songs, ok := s.missing(w, r); ok {
-		writeJSON(w, http.StatusOK, map[string]any{"songs": songs})
+		writeListJSON(w, r, len(songs), map[string]any{"songs": songs})
 	}
 }
 

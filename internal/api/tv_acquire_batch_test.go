@@ -12,6 +12,7 @@ import (
 )
 
 func TestTVAcquireAcceptsLongMetadata(t *testing.T) {
+	t.Parallel()
 	var data struct {
 		Songs []acquire.SongReq `json:"songs"`
 	}

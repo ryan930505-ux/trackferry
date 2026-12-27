@@ -50,7 +50,11 @@ pub(crate) enum ClientQueueCommand {
         ids: Vec<String>,
         index: i32,
         seed: i64,
+        /// 可选的存档序号，按当前列表排列，缺省时仍按传入顺序建队列。
+        ranks: Option<Vec<usize>>,
     },
+    /// 只查看打乱前的顺序，不改变当前列表或选中的歌。
+    OriginalOrder,
     Select {
         index: i32,
     },
@@ -145,6 +149,12 @@ impl ClientQueue {
         x ^ (x >> 31)
     }
 
+    fn original_order(&self) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.ids.len()).collect();
+        order.sort_by(|a, b| self.ranks[*a].total_cmp(&self.ranks[*b]));
+        order
+    }
+
     /// 按 order 重排，返回 order 方便调用方照着排自己的列表。
     fn arrange(&mut self, shuffle: bool) -> Vec<usize> {
         let count = self.ids.len();
@@ -161,9 +171,7 @@ impl ClientQueue {
             }
             on.into_iter().chain(rest).collect()
         } else {
-            let mut order: Vec<usize> = (0..count).collect();
-            order.sort_by(|a, b| self.ranks[*a].total_cmp(&self.ranks[*b]));
-            order
+            self.original_order()
         };
         self.ids = order.iter().map(|at| self.ids[*at].clone()).collect();
         self.ranks = order.iter().map(|at| self.ranks[*at]).collect();
@@ -184,9 +192,19 @@ impl ClientQueue {
         let mut appended = Vec::new();
         let mut order = Vec::new();
         match command {
-            Reset { ids, index, seed } => {
-                self.ranks = (0..ids.len()).map(|rank| rank as f64).collect();
-                self.shuffled = false;
+            OriginalOrder if self.shuffled => order = self.original_order(),
+            Reset {
+                ids,
+                index,
+                seed,
+                ranks,
+            } => {
+                let ranks = ranks.filter(|r| r.len() == ids.len() && !r.is_empty());
+                self.shuffled = ranks.is_some();
+                self.ranks = match ranks {
+                    Some(r) => r.into_iter().map(|rank| rank as f64).collect(),
+                    None => (0..ids.len()).map(|rank| rank as f64).collect(),
+                };
                 self.ids = ids;
                 self.seed = seed as u64;
                 self.current = if index < 0 || self.ids.is_empty() {

@@ -6,7 +6,7 @@ import { useBrand } from '../brand';
 import laozuArt from '../assets/brand/laozu.webp';
 import qrWX from '../assets/brand/qr-wx.webp';
 import { qqGroup } from '../copy';
-import type { Place } from '../nav';
+import { scrollBehavior, type Place } from '../nav';
 import './partners.css';
 
 /** Yuan from fen, with fen only when there are any. */
@@ -261,7 +261,7 @@ export function Partners({ navigate, backLabel = '设置' }: { navigate: (p: Pla
     const target = Math.max(1, Math.min(totalPages, next));
     if (target === safePage) return;
     setPage(target);
-    wallHeadRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    wallHeadRef.current?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' });
   };
 
   const waiting = !f && !failed;
@@ -364,7 +364,7 @@ export function Partners({ navigate, backLabel = '设置' }: { navigate: (p: Pla
         <b>下一个名字，可以是你。</b>
         <button type="button" className="pt-join-btn" aria-expanded={join} onClick={() => {
           setJoin((v) => !v);
-          if (!join) setTimeout(() => joinRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 420);
+          if (!join) setTimeout(() => joinRef.current?.scrollIntoView({ behavior: scrollBehavior(), block: 'center' }), 420);
         }}>
           <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M12 20.5s-7.5-4.4-7.5-10.2A4.3 4.3 0 0 1 12 7.6a4.3 4.3 0 0 1 7.5 2.7c0 5.8-7.5 10.2-7.5 10.2z" /></svg>
           {join ? '收起' : '上船'}

@@ -7,6 +7,7 @@ import (
 )
 
 func TestOnlineSongsSurviveReopen(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "t.db")
 	s, err := Open(ctx, path)
@@ -35,6 +36,7 @@ func TestOnlineSongsSurviveReopen(t *testing.T) {
 }
 
 func TestListedOnlineFindsASongOfASyncedList(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(ctx, filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {

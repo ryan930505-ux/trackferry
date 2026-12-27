@@ -18,6 +18,9 @@ public sealed partial class PlaylistSheetControl : UserControl
     private readonly List<DestSource> _destinations = [Local];
     private int _request;
     private bool _loading;
+    private bool _writing;
+    private PlaylistCreations _creations = new();
+    private PlaylistItem? _retryTarget;
 
     private readonly AppServices _services = AppServices.Instance;
     private readonly List<(PlaylistItem Playlist, string SourceId, string SourceName)> _allPlaylists = new();
@@ -40,7 +43,10 @@ public sealed partial class PlaylistSheetControl : UserControl
 
     public async Task OpenAddToAsync(TrackItem track)
     {
-        if (!track.CanPlay) return;
+        if (_writing || !track.CanPlay) return;
+        _creations = new();
+        _retryTarget = null;
+        AddStatusText.Visibility = RetryAddBtn.Visibility = Visibility.Collapsed;
         var request = ++_request;
         Visibility = Visibility.Collapsed;
         _pendingTrack = track;
@@ -68,6 +74,8 @@ public sealed partial class PlaylistSheetControl : UserControl
 
     public async Task OpenNewPlaylistAsync(string initialDestId = "local")
     {
+        if (_writing) return;
+        _creations = new();
         _pendingTrack = null;
         _targets = new(true, true);
         _createOnlyMode = true;
@@ -76,9 +84,12 @@ public sealed partial class PlaylistSheetControl : UserControl
         await ShowNewListFormAsync(initialDestId);
     }
 
+    public void Dismiss() { if (!_writing) Close(); }
+
     public void Close()
     {
         ++_request;
+        SetWriting(false);
         Visibility = Visibility.Collapsed;
     }
 
@@ -117,6 +128,7 @@ public sealed partial class PlaylistSheetControl : UserControl
 
     private async Task ShowNewListFormAsync(string initialDestId)
     {
+        if (_writing) return;
         var request = ++_request;
         PickerHeaderStack.Visibility = Visibility.Collapsed;
         PickListScroll.Visibility = Visibility.Collapsed;
@@ -230,7 +242,7 @@ public sealed partial class PlaylistSheetControl : UserControl
 
         // 过滤后的现有歌单
         var filtered = _filterSource == "all"
-            ? _allPlaylists
+            ? _allPlaylists.ToList()
             : _allPlaylists.Where(x => x.SourceId == _filterSource).ToList();
 
         if (filtered.Count == 0)
@@ -246,7 +258,7 @@ public sealed partial class PlaylistSheetControl : UserControl
             return;
         }
 
-        for (var i = 0; i < filtered.Count; i++)
+        VirtualRows.AddTo(PickListStack, filtered.Count, i =>
         {
             var entry = filtered[i];
             var row = new Grid { ColumnSpacing = 12, Padding = new Thickness(12, 9, 12, 9) };
@@ -280,8 +292,8 @@ public sealed partial class PlaylistSheetControl : UserControl
             card.PointerEntered += (_, _) => card.BorderBrush = new SolidColorBrush(p.Stone);
             card.PointerExited += (_, _) => card.BorderBrush = new SolidColorBrush(p.Line);
             card.Tapped += async (_, _) => await CommitAddToPlaylistAsync(entry.Playlist);
-            PickListStack.Children.Add(card);
-        }
+            return card;
+        });
     }
 
     private void RenderNewListDestChips()
@@ -333,19 +345,45 @@ public sealed partial class PlaylistSheetControl : UserControl
         NewListDestHint.Text = current.Hint;
     }
 
+    private void SetWriting(bool writing)
+    {
+        _writing = writing;
+        PickListScroll.IsEnabled = NewListNameBox.IsEnabled = RetryAddBtn.IsEnabled = !writing;
+        NewListDestBar.IsHitTestVisible = SourceFilterBar.IsHitTestVisible = !writing;
+        CreateListSubmitBtn.IsEnabled = !writing && !_loading;
+    }
+
+    private async void OnRetryAddClick(object sender, RoutedEventArgs e)
+    {
+        if (_retryTarget is { } target) await CommitAddToPlaylistAsync(target);
+    }
+
     private async Task CommitAddToPlaylistAsync(PlaylistItem playlist)
     {
-        var track = _pendingTrack;
-        if (track is null || !_targets.CanAdd(playlist) || _services.MainWindow is not { } window) return;
-
+        if (_writing || _pendingTrack is not { } track || _services.MainWindow is not { } window) return;
+        var request = _request;
+        SetWriting(true);
+        _retryTarget = playlist;
+        RetryAddBtn.Visibility = Visibility.Collapsed;
+        AddStatusText.Visibility = Visibility.Visible;
+        AddStatusText.Text = $"正在加入「{playlist.Name}」…";
+        var reason = "请稍后再试";
+        var added = await window.AddSelectedTracksAsync([track], playlist, message => reason = message);
+        if (request != _request) return;
+        if (!added)
+        {
+            SetWriting(false);
+            AddStatusText.Text = $"未能加入「{playlist.Name}」：{reason}";
+            RetryAddBtn.Visibility = Visibility.Visible;
+            return;
+        }
         Close();
-        await window.AddSelectedTracksAsync([track], playlist);
         PlaylistsMutated?.Invoke(this, EventArgs.Empty);
     }
 
     private async void OnConfirmCreateListClick(object sender, RoutedEventArgs e)
     {
-        if (!CreateListSubmitBtn.IsEnabled) return;
+        if (_writing || !CreateListSubmitBtn.IsEnabled) return;
         var name = NewListNameBox.Text.Trim();
         if (string.IsNullOrWhiteSpace(name))
         {
@@ -356,42 +394,44 @@ public sealed partial class PlaylistSheetControl : UserControl
 
         var dest = _destinations.First(item => item.Id == _newListDestId);
         var request = _request;
-        CreateListSubmitBtn.IsEnabled = false;
-        NewListDestBar.IsHitTestVisible = false;
-        if (dest.Id != Local.Id && _pendingTrack is { IsOnlineSource: true } pending)
+        var client = _services.ApiClient;
+        NewListErrorText.Visibility = Visibility.Collapsed;
+        SetWriting(true);
+        PlaylistItem created;
+        try
         {
-            var targets = await PlaylistTargets.ForAsync(_services.ActiveRepository, [pending]);
-            if (request != _request) return;
-            if (!targets.CanCreateAt(dest.Id))
+            if (dest.Id != Local.Id && _pendingTrack is { IsOnlineSource: true } pending)
             {
-                _services.MainWindow?.ShowToast("自动转存不可用，请选择本地歌单");
-                await OpenAddToAsync(pending);
-                return;
+                var targets = await PlaylistTargets.ForAsync(_services.ActiveRepository, [pending]);
+                if (request != _request) return;
+                if (!targets.CanCreateAt(dest.Id)) throw new InvalidOperationException("自动转存不可用，请选择本地歌单");
             }
-        }
-        PlaylistItem? created;
-        if (_services.IsSandboxMode)
-        {
-            created = await _services.ActiveRepository.CreatePlaylistAsync(name, $"保存于 {dest.Name}");
-        }
-        else
-        {
-            var (ok, srvPl, msg) = await _services.ApiClient.CreateServerPlaylistAsync(name, dest.Id);
-            if (request != _request) return;
-            if (!ok || srvPl is null)
+            created = await _creations.GetOrCreateAsync(dest.Id, name, async () =>
             {
-                NewListDestBar.IsHitTestVisible = true;
-                CreateListSubmitBtn.IsEnabled = true;
-                NewListErrorText.Text = msg;
-                NewListErrorText.Visibility = Visibility.Visible;
-                return;
-            }
-            created = srvPl;
+                if (_services.IsSandboxMode)
+                    return await _services.ActiveRepository.CreatePlaylistAsync(name, $"保存于 {dest.Name}");
+                var (ok, playlist, message) = await client.CreateServerPlaylistAsync(name, dest.Id);
+                if (!ok || playlist is null) throw new InvalidOperationException(message);
+                return playlist;
+            });
+            if (request != _request) return;
+            if (client != _services.ApiClient) throw new InvalidOperationException("服务器已切换，请重新打开歌单");
         }
-        if (request != _request) return;
+        catch (Exception ex)
+        {
+            if (request != _request) return;
+            NewListErrorText.Text = ex.Message;
+            NewListErrorText.Visibility = Visibility.Visible;
+            return;
+        }
+        finally { if (request == _request) SetWriting(false); }
 
         if (_pendingTrack is not null)
         {
+            if (!_allPlaylists.Any(entry => entry.Playlist.Id == created.Id))
+                _allPlaylists.Insert(0, (created, dest.Id, dest.Name));
+            _filterSource = "all";
+            ShowPickView();
             await CommitAddToPlaylistAsync(created);
         }
         else
@@ -404,6 +444,7 @@ public sealed partial class PlaylistSheetControl : UserControl
 
     private void OnCancelNewListClick(object sender, RoutedEventArgs e)
     {
+        if (_writing) return;
         if (_createOnlyMode) Close();
         else { ++_request; ShowPickView(); }
     }
@@ -416,6 +457,6 @@ public sealed partial class PlaylistSheetControl : UserControl
         }
     }
 
-    private void OnBackdropTapped(object sender, TappedRoutedEventArgs e) => Close();
-    private void OnCloseClick(object sender, RoutedEventArgs e) => Close();
+    private void OnBackdropTapped(object sender, TappedRoutedEventArgs e) => Dismiss();
+    private void OnCloseClick(object sender, RoutedEventArgs e) => Dismiss();
 }

@@ -10,6 +10,7 @@ import (
 )
 
 func TestConversationsM01UsesMinaNLPResult(t *testing.T) {
+	t.Parallel()
 	nlp := func(id string, ts any, query, speak, domain string) string {
 		v := map[string]any{
 			"meta": map[string]any{"request_id": id, "timestamp": ts},
@@ -82,6 +83,7 @@ func TestConversationsM01UsesMinaNLPResult(t *testing.T) {
 }
 
 func TestConversationsM01EmptyAndErrors(t *testing.T) {
+	t.Parallel()
 	t.Run("empty_info_is_empty_slice", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Write([]byte(`{"code":0,"data":{"code":0,"info":""}}`))

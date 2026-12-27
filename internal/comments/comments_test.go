@@ -21,6 +21,7 @@ var sunny = []Cand{
 }
 
 func TestPick(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name          string
 		title, artist string
@@ -66,6 +67,7 @@ func TestPick(t *testing.T) {
 }
 
 func TestClean(t *testing.T) {
+	t.Parallel()
 	in := []Item{
 		{Text: "打卡"},
 		{Text: "2024年了还有人在听吗"},

@@ -1,5 +1,6 @@
 package com.trackferry.nativeapp.ui
 
+import android.animation.ValueAnimator
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -19,6 +20,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -51,6 +53,7 @@ import com.trackferry.nativeapp.design.LocalPalette
 import com.trackferry.nativeapp.design.SvgPathIcon
 import com.trackferry.nativeapp.stage.CoverArtwork
 import java.util.Locale
+import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -121,6 +124,7 @@ internal fun FlowVerticalRiverStage(
     activeOnlineSources: List<String> = emptyList(),
     serverNowMs: () -> Long = System::currentTimeMillis,
     modifier: Modifier = Modifier,
+    reducedMotion: Boolean = !ValueAnimator.areAnimatorsEnabled(),
 ) {
     val palette = LocalPalette.current
     val layout = DesignTokens.Layout
@@ -159,8 +163,8 @@ internal fun FlowVerticalRiverStage(
         var face by remember { mutableFloatStateOf(1f) }
         val hitNow by rememberUpdatedState(hit)
         // 离开这一页就停帧，不在后台耗电。
-        LaunchedEffect(tabActive, map) {
-            if (!tabActive) return@LaunchedEffect
+        LaunchedEffect(tabActive, map, reducedMotion) {
+            if (!tabActive || reducedMotion) return@LaunchedEffect
             var last = 0L
             var speed = Offset.Zero
             while (true) withFrameNanos { now ->
@@ -185,7 +189,7 @@ internal fun FlowVerticalRiverStage(
         val pale = palette.teal
         Canvas(Modifier.fillMaxSize()) {
             val l = light
-            val sec = seconds
+            val sec = if (reducedMotion) 0f else seconds
             // 河床与两端的小口
             val all = listOf(map.hear, map.trunk) + map.into + map.out
             all.forEach { drawPath(it.path, bed, style = Stroke(1.2f * u, cap = StrokeCap.Round)) }
@@ -337,15 +341,26 @@ internal fun FlowVerticalRiverStage(
                 }
             }
         }
-        val spoken by remember {
+        // 显示到秒，独立于河面动画。关动画仍要走时，离开页面或暂停就不用再读时钟。
+        val ticking = tabActive && landed && record?.open == true && record.phase == "playing"
+        val readClock by rememberUpdatedState(serverNowMs)
+        val now = remember(ticking, record?.id) {
+            mutableLongStateOf(if (ticking) serverNowMs() else 0L)
+        }
+        LaunchedEffect(now) {
+            while (ticking) {
+                delay(1000L)
+                now.longValue = readClock()
+            }
+        }
+        val spoken by remember(now) {
             derivedStateOf {
                 val r = current ?: return@derivedStateOf ""
-                seconds.toInt()
                 when {
                     answered -> "由小爱回答"
                     !landed -> if (r.pending && step?.label == "推送音频") "等音箱来取歌" else ""
                     r.open && r.phase.isNotEmpty() -> {
-                        val at = r.elapsedMs + if (r.phase == "playing") (serverNowMs() - r.phaseAtMs).coerceAtLeast(0L) else 0L
+                        val at = r.elapsedMs + if (r.phase == "playing") (now.longValue - r.phaseAtMs).coerceAtLeast(0L) else 0L
                         val said = if (r.phase == "playing") "" else "${flowPhaseText[r.phase].orEmpty()} "
                         said + clock(if (r.durationMs > 0) min(at, r.durationMs) else at) + if (r.durationMs > 0) " / ${clock(r.durationMs)}" else ""
                     }
@@ -360,15 +375,15 @@ internal fun FlowVerticalRiverStage(
         )
 
         Image(
-            painter = com.trackferry.nativeapp.core.rememberBrandHeroPainter(animate = tabActive),
+            painter = com.trackferry.nativeapp.core.rememberBrandHeroPainter(animate = tabActive && !reducedMotion),
             contentDescription = null,
             contentScale = ContentScale.Fit,
             modifier = Modifier.size(layout.flowFishDp).graphicsLayer {
-                val p = if (fish == Offset.Unspecified) fishTarget(map, light, hit, record?.isNative == true, sounding, 0f, u) else fish
+                val p = if (reducedMotion || fish == Offset.Unspecified) fishTarget(map, light, hit, record?.isNative == true, sounding, 0f, u) else fish
                 translationX = p.x - size.width / 2f
                 translationY = p.y - size.height / 2f
-                scaleX = if (brand.isSwim) face else 1f
-                rotationZ = sin(seconds * 1.5f) * 3f
+                scaleX = if (brand.isSwim && !reducedMotion) face else 1f
+                rotationZ = if (reducedMotion) 0f else sin(seconds * 1.5f) * 3f
             },
         )
     }

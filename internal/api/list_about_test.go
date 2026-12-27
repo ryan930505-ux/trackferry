@@ -11,6 +11,7 @@ import (
 )
 
 func TestListAboutSaysWhereAListComesFrom(t *testing.T) {
+	t.Parallel()
 	s := &Server{}
 	ctx := t.Context()
 	track := store.TrackRow{ID: 1, Title: "晨光"}
@@ -53,6 +54,7 @@ func TestListAboutSaysWhereAListComesFrom(t *testing.T) {
 }
 
 func TestQueueAboutSaysHowTheListStarted(t *testing.T) {
+	t.Parallel()
 	s := &Server{}
 	ctx := t.Context()
 	started := time.Now().Add(-5 * time.Minute).UnixMilli()

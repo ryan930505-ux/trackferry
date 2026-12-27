@@ -7,6 +7,7 @@ import (
 )
 
 func TestFlowReachesWatchers(t *testing.T) {
+	t.Parallel()
 	var none *Hub
 	none.Pulse(Pulse{})
 	none.Begin(Flow{}).Layer("library", 1)
@@ -33,6 +34,7 @@ func TestFlowReachesWatchers(t *testing.T) {
 }
 
 func TestSlowWatcherIsDropped(t *testing.T) {
+	t.Parallel()
 	h := New()
 	ch, stop := h.Subscribe()
 	defer stop()
@@ -47,6 +49,7 @@ func TestSlowWatcherIsDropped(t *testing.T) {
 }
 
 func TestSongsThatFollowKeepWhatWasAskedFor(t *testing.T) {
+	t.Parallel()
 	h := New()
 	h.Begin(Flow{Kind: "command", Said: "播放夜渡潮声"}).Done("")
 	h.Begin(Flow{Kind: "try", Said: "试一句"}).Done("")

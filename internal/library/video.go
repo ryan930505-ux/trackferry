@@ -53,6 +53,7 @@ type mvState struct {
 
 	// 后台扫描或读文件头的进度，供设置页判断是否继续等结果。
 	mu          sync.Mutex
+	deployDir   string // 启动时通过环境变量或配置指定的 MV 文件夹，不写进网页保存的名单
 	runner      bool   // Run 正在后台跑，已排队的扫描和读头才会被领走
 	scanSeq     uint64 // 已安排的扫描序号
 	scanDone    uint64 // 已结束的扫描序号
@@ -664,19 +665,59 @@ func (l *Library) inLibrary(ctx context.Context, dir string) bool {
 	return main != "" && within(dir, main) || slices.ContainsFunc(l.ExtraFolders(), func(f ExtraFolder) bool { return within(dir, f.Dir) })
 }
 
+func (l *Library) deployMVDir() string {
+	l.mvs.mu.Lock()
+	defer l.mvs.mu.Unlock()
+	return l.mvs.deployDir
+}
+
+// SetDeployMVDir 记下启动时指定的 MV 文件夹（如 TRACKFERRY_MV_DIR）。
+// 传空字符串表示未指定；目录不存在、不可读或路径不合法时返回错误，不启用它。
+func (l *Library) SetDeployMVDir(raw string) error {
+	var dir string
+	if strings.TrimSpace(raw) != "" {
+		var err error
+		dir, err = readableDir(raw)
+		if err != nil {
+			return err
+		}
+	}
+	l.mvs.mu.Lock()
+	changed := l.mvs.deployDir != dir
+	l.mvs.deployDir = dir
+	l.mvs.mu.Unlock()
+	if changed {
+		l.mvs.scope.Add(1)
+		l.videosChanged()
+	}
+	return nil
+}
+
 func (l *Library) activeMVFolders(ctx context.Context) []string {
 	dirs, err := l.mvFolders(ctx)
 	if err != nil {
 		l.log.Warn("MV　" + err.Error())
 	}
-	return slices.DeleteFunc(dirs, func(dir string) bool { return l.inLibrary(ctx, dir) })
+	deploy := l.deployMVDir()
+	active := make([]string, 0, len(dirs)+1)
+	if deploy != "" && !l.inLibrary(ctx, deploy) {
+		active = append(active, deploy)
+	}
+	for _, dir := range dirs {
+		if (deploy != "" && within(dir, deploy)) || l.inLibrary(ctx, dir) {
+			continue
+		}
+		active = append(active, dir)
+	}
+	return active
 }
 
 // MVFolder 是一个「MV 文件夹」和它现在能不能读。
 type MVFolder struct {
 	Dir    string `json:"dir"`
 	Videos int    `json:"videos"`
-	Error  string `json:"error,omitempty"` // missing、denied、empty，covered：在自动找的音乐文件夹内
+	Error  string `json:"error,omitempty"`  // missing、denied、empty，covered：在自动找的音乐文件夹内
+	Deploy bool   `json:"deploy,omitempty"` // 安装或启动配置里指定的，网页上不能直接移除
 }
 
 // MVFolders 列出「MV 文件夹」，和不用添加、自动会找的音乐文件夹。
@@ -702,9 +743,20 @@ func (l *Library) MVFolders(ctx context.Context) (added, auto []MVFolder, err er
 		}
 	}
 	added, auto = []MVFolder{}, []MVFolder{}
+	deploy := l.deployMVDir()
+	if deploy != "" {
+		f := MVFolder{Dir: deploy, Videos: count[deploy], Deploy: true}
+		if f.Error = folderTrouble(deploy); l.inLibrary(ctx, deploy) {
+			f.Error = "covered"
+		}
+		added = append(added, f)
+	}
 	for _, dir := range dirs {
+		if dir == deploy {
+			continue
+		}
 		f := MVFolder{Dir: dir, Videos: count[dir]}
-		if f.Error = folderTrouble(dir); l.inLibrary(ctx, dir) {
+		if f.Error = folderTrouble(dir); l.inLibrary(ctx, dir) || (deploy != "" && within(dir, deploy)) {
 			f.Error = "covered"
 		}
 		added = append(added, f)
@@ -736,7 +788,17 @@ func (l *Library) SetMVFolders(ctx context.Context, raw []string) (covered []str
 	if err != nil {
 		l.log.Warn("MV　" + err.Error()) // 坏了的记录整份换掉
 	}
+	deploy := l.deployMVDir()
 	dirs, covered := []string{}, []string{}
+	// 同路径只显示安装项，客户端保存时会略过它。被安装目录覆盖的子目录
+	// 仍有移除按钮，留在提交名单里的才保留。新加的重叠目录照常去掉。
+	if deploy != "" {
+		for _, dir := range had {
+			if dir == deploy || (slices.Contains(raw, dir) && within(dir, deploy)) {
+				dirs = append(dirs, dir)
+			}
+		}
+	}
 	for _, r := range raw {
 		dir := r
 		if !slices.Contains(had, r) {
@@ -746,7 +808,7 @@ func (l *Library) SetMVFolders(ctx context.Context, raw []string) (covered []str
 		}
 		switch {
 		case slices.Contains(dirs, dir):
-		case l.inLibrary(ctx, dir), slices.ContainsFunc(dirs, func(d string) bool { return within(dir, d) }):
+		case l.inLibrary(ctx, dir), deploy != "" && within(dir, deploy), slices.ContainsFunc(dirs, func(d string) bool { return within(dir, d) }):
 			covered = append(covered, dir)
 		default:
 			dirs = slices.DeleteFunc(dirs, func(d string) bool {

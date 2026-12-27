@@ -73,6 +73,9 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 		if req.RunID != nil {
 			run = append(run, *req.RunID)
 		}
+		if wait := s.Engine.SeekTimeout(d.DeviceID); wait > 30*time.Second {
+			http.NewResponseController(w).SetWriteDeadline(time.Now().Add(wait + time.Second))
+		}
 		err = s.Engine.Seek(r.Context(), d.DeviceID, time.Duration(*req.Position)*time.Millisecond, run...)
 		if errors.Is(err, takeover.ErrSeekMoved) {
 			writeError(w, http.StatusConflict, "moved", err.Error())

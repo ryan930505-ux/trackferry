@@ -131,7 +131,7 @@ internal fun formatLikesCount(n: Int): String = when {
 @Composable
 internal fun LitCommentCard(
     comment: CommentItem,
-    totalCount: Int,
+    totalCount: Long,
     onDismiss: () -> Unit,
     onOpenAll: () -> Unit,
     modifier: Modifier = Modifier,
@@ -270,6 +270,7 @@ internal fun CommentBubblesOverlay(
     paused: Boolean,
     onOpenAllComments: (at: String?) -> Unit,
     modifier: Modifier = Modifier,
+    totalCount: Long = comments.size.toLong(),
     wideRange: Boolean = false,
     apart: Boolean = false,
     reducedMotion: Boolean = !ValueAnimator.areAnimatorsEnabled(),
@@ -419,7 +420,7 @@ internal fun CommentBubblesOverlay(
             if (isLit) {
                 LitCommentCard(
                     comment = b.comment,
-                    totalCount = comments.size,
+                    totalCount = totalCount,
                     onDismiss = { litKey = null },
                     onOpenAll = {
                         litKey = null

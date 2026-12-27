@@ -45,6 +45,7 @@ func minimalMP3() []byte {
 }
 
 func TestWriteTagsFLACRoundTrip(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	p := filepath.Join(dir, "test.flac")
 	if err := os.WriteFile(p, minimalFLAC(true), 0o644); err != nil {
@@ -103,6 +104,7 @@ func TestWriteTagsFLACRoundTrip(t *testing.T) {
 }
 
 func TestWriteTagsMP3RoundTrip(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	p := filepath.Join(dir, "test.mp3")
 	if err := os.WriteFile(p, minimalMP3(), 0o644); err != nil {
@@ -148,6 +150,7 @@ func TestWriteTagsMP3RoundTrip(t *testing.T) {
 }
 
 func TestSniffExt(t *testing.T) {
+	t.Parallel()
 	if got := SniffExt([]byte("fLaC\x00\x00\x00\x22"), "application/octet-stream", "mp3"); got != ".flac" {
 		t.Fatalf("flac magic got %q", got)
 	}
@@ -163,6 +166,7 @@ func TestSniffExt(t *testing.T) {
 }
 
 func TestWriteTagsFLACReplacesSyncedLyrics(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	p := filepath.Join(dir, "synced.flac")
 	base := minimalFLAC(false)

@@ -108,13 +108,16 @@ internal static class MvMark
     {
         row.RightTapped += (_, args) =>
         {
-            if (!services.MvTracks.Has(track.Id)) return;
+            if (!MvAdmin.WantsMenu(track, services)) return;
             args.Handled = true;
-            var watch = new MenuFlyoutItem { Text = "看 MV" };
-            watch.Click += (_, _) => services.MainWindow?.OpenMv(track);
-            new MenuFlyout { Items = { watch } }.ShowAt(row, args.GetPosition(row));
+            var menu = new MenuFlyout();
+            MvAdmin.AddMenuItems(menu, track, services, row.XamlRoot);
+            menu.ShowAt(row, args.GetPosition(row));
         };
     }
+
+    public static void AddMenuItems(MenuFlyout menu, TrackItem track, AppServices services, Microsoft.UI.Xaml.XamlRoot? xamlRoot = null)
+        => MvAdmin.AddMenuItems(menu, track, services, xamlRoot);
 
     private static void SyncSlot(Button button, Slot slot, MvIndex mv)
     {

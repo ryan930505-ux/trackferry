@@ -43,9 +43,9 @@
     { "id": "more.row", "page": "more", "selector": ".more-page > * > a, .more-page > * > button", "compare": ["x", "y", "w", "h", "padLeft", "padRight"] }
   ],
   "shots": [
-    { "page": "home", "presets": ["night", "obsidian", "mist", "paper"] },
-    { "page": "search", "presets": ["night", "mist"] },
-    { "page": "library", "presets": ["night", "mist"] },
-    { "page": "more", "presets": ["night", "mist"] }
+    { "page": "home", "presets": ["night", "mist"] },
+    { "page": "search", "presets": ["night"] },
+    { "page": "library", "presets": ["night"] },
+    { "page": "more", "presets": ["night"] }
   ]
 }

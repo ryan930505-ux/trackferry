@@ -25,8 +25,10 @@ type Playlist struct {
 
 const (
 	listPage = 300
-	listMax  = 6000 // songs read of one list
 )
+
+// ListMax is how many songs are read of one list. One that long may go on.
+const ListMax = 6000
 
 // Playlists lists the account's playlists.
 func (m *Manager) Playlists(ctx context.Context) ([]Playlist, error) {
@@ -163,8 +165,9 @@ func (m *Manager) all(ctx context.Context, path string, q url.Values) ([]Song, e
 		if err != nil {
 			return nil, err
 		}
+		m.recordCues(c, p.List, false)
 		out = append(out, p.List...)
-		if len(p.List) == 0 || len(out) >= p.Total || len(out) >= listMax {
+		if len(p.List) == 0 || len(out) >= p.Total || len(out) >= ListMax {
 			return out, nil
 		}
 	}

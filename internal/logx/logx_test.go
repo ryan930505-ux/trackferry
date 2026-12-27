@@ -8,6 +8,7 @@ import (
 )
 
 func TestLine(t *testing.T) {
+	t.Parallel()
 	var b bytes.Buffer
 	New(&b, "", false).With("音箱", "书房").Warn("点歌　取流\n失败", "歌", "a b", "空", "")
 	got := b.String()
@@ -26,6 +27,7 @@ func TestLine(t *testing.T) {
 }
 
 func TestSetupCode(t *testing.T) {
+	t.Parallel()
 	var b bytes.Buffer
 	SetupCode(&b, "AB12-CD34", "")
 	if !strings.Contains(b.String(), "初始化码　　AB12-CD34\n") {

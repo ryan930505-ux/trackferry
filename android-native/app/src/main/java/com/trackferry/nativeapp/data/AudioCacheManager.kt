@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import com.trackferry.nativeapp.model.QualityTier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -330,15 +331,38 @@ class AudioCacheManager(
         } else {
             indexStore.get(trackId, quality)
         } ?: return null
-        if (entry.status != STATUS_COMPLETE) return null
+        return complete(entry)?.let { File(it.filePath) }
+    }
+
+    /** 只在开始播放时选一次。离线缺少这档时，按原文件到省流的顺序找同一首的完整下载。 */
+    internal fun playbackEntry(trackId: String, quality: String, offline: Boolean): AudioCacheEntry? {
+        complete(indexStore.get(trackId, quality))?.let { return it }
+        if (!offline) return null
+        for (tier in QualityTier.entries) {
+            if (tier.key == quality) continue
+            val entry = indexStore.get(trackId, tier.key) ?: continue
+            if (entry.isPinned && complete(entry) != null) return entry
+        }
+        return null
+    }
+
+    /** 查内嵌封面时只读完整文件，不把预加载算成播放或改动淘汰顺序。 */
+    internal fun artworkFiles(trackId: String): Sequence<File> = QualityTier.entries.asSequence().mapNotNull { tier ->
+        val entry = indexStore.get(trackId, tier.key) ?: return@mapNotNull null
+        if (entry.status != STATUS_COMPLETE) return@mapNotNull null
+        File(entry.filePath).takeIf { it.isFile && entry.sizeBytes > 0 && it.length() == entry.sizeBytes }
+    }
+
+    private fun complete(entry: AudioCacheEntry?): AudioCacheEntry? {
+        if (entry?.status != STATUS_COMPLETE) return null
         val file = File(entry.filePath)
-        if (!file.isFile || file.length() <= 0L) {
-            indexStore.delete(trackId, entry.quality)
+        if (!file.isFile || entry.sizeBytes <= 0L || file.length() != entry.sizeBytes) {
+            indexStore.delete(entry.trackId, entry.quality)
             refreshStats()
             return null
         }
-        indexStore.touch(trackId, entry.quality, clockMs())
-        return file
+        indexStore.touch(entry.trackId, entry.quality, clockMs())
+        return entry
     }
 
     /**

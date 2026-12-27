@@ -159,6 +159,7 @@ func finished(t *testing.T, h http.Handler, path, token string) []any {
 }
 
 func TestAnnounceReachesEverySpeaker(t *testing.T) {
+	t.Parallel()
 	_, sp, h, tok := announceServer(t)
 	code, v := ask(t, h, "GET", "/api/announce", tok, nil)
 	if code != http.StatusOK || len(v["speakers"].([]any)) != 2 || v["unavailable"] != "" {
@@ -185,6 +186,7 @@ func TestAnnounceReachesEverySpeaker(t *testing.T) {
 
 // A model that takes nothing but MP3 gets MP3, also without ffmpeg.
 func TestAnnounceAsMP3(t *testing.T) {
+	t.Parallel()
 	s, sp, h, tok := announceServer(t)
 	ctx := context.Background()
 	if _, err := s.Store.SyncDevices(ctx, []store.DiscoveredDevice{{DeviceID: "d1", Name: "书房", Hardware: "L05B"}, {DeviceID: "d2", Name: "客厅", Hardware: "LX06"}}, time.Now()); err != nil {
@@ -204,6 +206,7 @@ func TestAnnounceAsMP3(t *testing.T) {
 }
 
 func TestAnnounceCanBeStopped(t *testing.T) {
+	t.Parallel()
 	_, sp, h, tok := announceServer(t)
 	code, v := ask(t, h, "POST", "/api/announce?device=d1", tok, speech(20*time.Second, 0.2))
 	if code != http.StatusAccepted {
@@ -222,6 +225,7 @@ func TestAnnounceCanBeStopped(t *testing.T) {
 }
 
 func TestAnnounceRefuses(t *testing.T) {
+	t.Parallel()
 	_, _, h, tok := announceServer(t)
 	good := speech(time.Second, 0.2)
 	for _, c := range []struct {
@@ -265,6 +269,7 @@ func pushOn(t *testing.T, h http.Handler, tok, settings string) string {
 }
 
 func TestPushTokenOpensOnlyPushing(t *testing.T) {
+	t.Parallel()
 	s, _, h, tok := announceServer(t)
 	if code, _ := ask(t, h, "GET", "/api/push/speakers", tok, nil); code != http.StatusNotFound {
 		t.Fatal("on without being turned on", code)
@@ -297,6 +302,7 @@ func TestPushTokenOpensOnlyPushing(t *testing.T) {
 }
 
 func TestPushRefuses(t *testing.T) {
+	t.Parallel()
 	_, _, h, tok := announceServer(t)
 	key := pushOn(t, h, tok, `{"enabled":true,"speakers":["d1"]}`)
 	for _, c := range []struct{ body, kind string }{
@@ -321,6 +327,7 @@ func TestPushRefuses(t *testing.T) {
 }
 
 func TestPushFromAnAllowedAddress(t *testing.T) {
+	t.Parallel()
 	_, sp, h, tok := announceServer(t)
 	l, err := net.Listen("tcp", net.JoinHostPort(lan(t), "0"))
 	if err != nil {
@@ -371,6 +378,7 @@ func TestPushFromAnAllowedAddress(t *testing.T) {
 }
 
 func TestQuietHours(t *testing.T) {
+	t.Parallel()
 	at := func(h, m int) time.Time { return time.Date(2026, 1, 2, h, m, 0, 0, time.UTC) }
 	night, noon := pushConfig{QuietFrom: "23:00", QuietTo: "07:00"}, pushConfig{QuietFrom: "12:00", QuietTo: "14:00"}
 	for _, c := range []struct {

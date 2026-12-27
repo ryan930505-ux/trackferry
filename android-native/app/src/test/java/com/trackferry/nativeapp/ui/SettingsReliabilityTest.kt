@@ -1,5 +1,8 @@
 package com.trackferry.nativeapp.ui
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -8,6 +11,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.trackferry.nativeapp.design.ThemePreset
 import com.trackferry.nativeapp.design.TrackFerryTheme
 import com.trackferry.nativeapp.network.parseAdminApiException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -64,17 +69,37 @@ class SettingsReliabilityTest {
 
     @Test
     fun speakerSyncReportsWhatXiaomiAnswered() {
-        fun of(sync: String) = syncResultOf(JSONObject("""{"sync":$sync,"devices":[]}"""), 2)
-        assertTrue(of("""{"outcome":"ok","count":2}""").first)
-        assertTrue("旧服务端没有结果时按成功算", syncResultOf(JSONObject("""{"devices":[]}"""), 2).first)
+        fun of(sync: String) = syncNoticeOf(JSONObject(sync), 2)
+        assertTrue(of("""{"outcome":"ok","count":2}""").tone == "ok")
+        assertTrue("旧服务端没有结果时按成功算", syncNoticeOf(null, 2).tone == "ok")
         val failed = listOf(
             of("""{"outcome":"empty"}"""),
             of("""{"outcome":"relink_required","error_kind":"auth"}"""),
             of("""{"outcome":"error","error_kind":"network"}"""),
             of("""{"outcome":"error"}"""),
         )
-        assertTrue(failed.none { it.first })
-        assertEquals("每种原因说法不同", failed.size, failed.map { it.second }.toSet().size)
+        assertTrue(failed.none { it.tone == "ok" })
+        assertEquals("每种原因说法不同", failed.size, failed.map { it.title }.toSet().size)
+    }
+
+    @Test
+    fun homeNoticesFollowWhyNobodyListens() {
+        fun texts(paused: String?, watching: Int = 1, hidden: Boolean = false) = homeNotices(VoiceStatus(paused = paused, watching = watching), hidden).map { it.text }
+        // 没读到（普通成员一直是这样）和正在听时不提示
+        assertTrue(texts(null).isEmpty() && texts("").isEmpty())
+        val said = listOf("unlinked", "off", "relink_required", "sleep").map { texts(it).single() } + texts("", watching = 0).single()
+        assertEquals("每种原因说法不同", said.size, said.toSet().size)
+        // 关掉提示后，登录失效和睡眠时段仍要说
+        assertTrue(texts("unlinked", hidden = true).isEmpty() && texts("off", hidden = true).isEmpty())
+        assertTrue(texts("relink_required", hidden = true).isNotEmpty() && texts("sleep", hidden = true).isNotEmpty())
+    }
+
+    @Test
+    fun attentionDotOnlyWhenTheAccountNeedsWork() {
+        assertFalse(VoiceStatus().needsAttention)
+        assertFalse(VoiceStatus().withAccount(JSONObject("""{"account":{"linked":true}}""")).needsAttention)
+        assertTrue(VoiceStatus().withAccount(JSONObject("""{"account":{"linked":false}}""")).needsAttention)
+        assertTrue(VoiceStatus().withAccount(JSONObject("""{"account":{"linked":true,"relink_required":true}}""")).needsAttention)
     }
 
     @Test
@@ -127,6 +152,15 @@ class SettingsReliabilityTest {
         assertFalse(withNewSecret.getBoolean("on"))
         assertFalse(withNewSecret.getBoolean("clear_signing_secret"))
         assertEquals("new-sec", withNewSecret.getString("signing_secret"))
+    }
+
+    @Test
+    fun editingHookPreservesTemplatesOutsideTheCurrentEvent() {
+        val templates = mapOf("song.started" to "{{title}}", "song.failed" to "{{reason}}")
+        val payload = buildHookSavePayload("generic", "新名称", "", "", "", 0, "", false, "", true,
+            listOf("song.started"), templates)
+        val out = payload.getJSONObject("templates")
+        templates.forEach { (event, template) -> assertEquals(template, out.getString(event)) }
     }
 
     @Test
@@ -364,6 +398,206 @@ class SettingsReliabilityTest {
         assertEquals(1024, limit)
         rollbackIfCurrent(listOf("a", "b"), listOf("b", "a")) { error("顺序已变") }
         rollbackIfCurrent(false, true) { error("开关已变") }
+    }
+
+    @Test
+    fun lifecycleStopsOnlyCastingAndSwitchingTabsStopsItToo() {
+        val owner = object : androidx.lifecycle.LifecycleOwner {
+            override val lifecycle = androidx.lifecycle.LifecycleRegistry.createUnsafe(this)
+        }
+        var active by mutableStateOf(true)
+        var seenActive = false
+        var polls = 0
+        var polling = false
+        rule.setContent {
+            androidx.compose.runtime.CompositionLocalProvider(androidx.lifecycle.compose.LocalLifecycleOwner provides owner) {
+                KeepAliveTabSlot(active = active, animateInitialMount = false) {
+                    seenActive = LocalTabActive.current
+                    CastPolling(true, null, false) {
+                        polls++
+                        polling = true
+                        try { kotlinx.coroutines.awaitCancellation() } finally { polling = false }
+                    }
+                }
+            }
+        }
+        fun move(state: androidx.lifecycle.Lifecycle.State) {
+            rule.runOnIdle { owner.lifecycle.currentState = state }
+            rule.waitForIdle()
+        }
+        move(androidx.lifecycle.Lifecycle.State.STARTED)
+        assertTrue(polling)
+        move(androidx.lifecycle.Lifecycle.State.CREATED)
+        assertTrue(seenActive)
+        assertFalse(polling)
+        move(androidx.lifecycle.Lifecycle.State.STARTED)
+        assertEquals(2, polls)
+        active = false
+        rule.waitForIdle()
+        assertFalse(seenActive)
+        assertFalse(polling)
+    }
+
+    @Test
+    fun failedQualityWriteKeepsSelectionAndCanRetry() = kotlinx.coroutines.runBlocking {
+        val writes = QualityWrites()
+        var mp3 = false
+        writes.save("cast", { Result.failure(Exception("failed")) }) { mp3 = true }
+        assertFalse(mp3)
+        assertEquals("failed", writes.error)
+        writes.save("cast", { Result.success(JSONObject()) }) { mp3 = true }
+        assertTrue(mp3)
+        assertNull(writes.error)
+    }
+
+    @Test
+    fun olderSettingsWriteCannotOverwriteNewerChoice() {
+        val gate = LatestWriteGate()
+        val first = gate.begin()
+        val second = gate.begin()
+        assertFalse("旧请求的失败不该回滚新值", gate.isCurrent(first))
+        assertTrue(gate.isCurrent(second))
+        val third = gate.begin()
+        assertFalse(gate.isCurrent(second))
+        assertTrue(gate.isCurrent(third))
+    }
+
+    @Test
+    fun settingWritesGoOneAtATimeAndOnlySendTheNewest() = kotlinx.coroutines.runBlocking {
+        val writes = SettingWrites<Int>()
+        writes.confirm(0)
+        val sent = mutableListOf<Int>()
+        val firstAnswer = kotlinx.coroutines.CompletableDeferred<Result<Unit>>()
+        writes.offer(1)
+        val round = async(kotlinx.coroutines.Dispatchers.Unconfined) {
+            writes.drain { sent += it; if (it == 1) firstAnswer.await() else Result.success(Unit) }
+        }
+        writes.offer(2)
+        assertNull("已有一轮在发，不能并行再发", writes.drain { Result.failure<Unit>(IllegalStateException("不该发送")) })
+        writes.offer(3)
+        assertEquals("前一份没回来时不发下一份", listOf(1), sent)
+        firstAnswer.complete(Result.failure(Exception("旧的失败")))
+        val done = round.await()!!
+        assertEquals("中间值合并掉", listOf(1, 3), sent)
+        assertNull("旧请求失败不算数", done.error)
+        assertEquals(3, writes.confirmed)
+    }
+
+    @Test
+    fun settingWriteFailureFallsBackToLastConfirmedValue() = kotlinx.coroutines.runBlocking {
+        val writes = SettingWrites<Int>()
+        writes.confirm(0)
+        writes.offer(1)
+        val done = writes.drain {
+            if (it == 1) {
+                writes.offer(2)
+                Result.success(Unit)
+            } else Result.failure<Unit>(Exception("没存上"))
+        }!!
+        assertEquals("没存上", done.error?.message)
+        assertEquals("前一项已经存上，只退回到它", 1, done.confirmed)
+    }
+
+    @Test
+    fun lateSettingReadCannotOverwriteAWrite() = kotlinx.coroutines.runBlocking {
+        val writes = SettingWrites<Int>()
+        writes.confirm(0)
+        writes.load({ writes.offer(1); Result.success(9) }) { error("读取开始后有过写入，不该套用") }
+        writes.drain {
+            writes.load({ Result.success(9) }) { error("写到一半开始的读取可能是旧值，不该套用") }
+            Result.success(Unit)
+        }
+        assertEquals(1, writes.confirmed)
+        writes.load({ Result.success(7) }) { it }
+        assertEquals("写完再读可以套用", 7, writes.confirmed)
+    }
+
+    @Test
+    fun settingsCannotBeSubmittedBeforeTheFirstRead() = kotlinx.coroutines.runBlocking {
+        val writes = SettingWrites<Int>()
+        assertFalse(writes.offer(1))
+        assertNull("没读到时什么都不发", writes.drain { Result.failure<Unit>(IllegalStateException("不该发送")) })
+
+        writes.load({ Result.failure<Int>(Exception("连不上")) }) { it }
+        assertEquals("连不上", writes.readError)
+        assertFalse(writes.offer(1))
+
+        writes.load({ Result.success(5) }) { it }
+        assertNull(writes.readError)
+        assertTrue(writes.offer(6))
+        assertNull(writes.drain { Result.success(Unit) }!!.error)
+
+        writes.load({ Result.failure<Int>(Exception("又断了")) }) { it }
+        assertNull("读到过以后，再读失败不收回控件", writes.readError)
+        assertEquals(6, writes.confirmed)
+    }
+
+    @Test
+    fun unreadSettingOffersRetryOnlyAfterFailure() {
+        var error by mutableStateOf<String?>(null)
+        var retries = 0
+        rule.setContent { TrackFerryTheme(ThemePreset.Mist) { SettingUnread(error) { retries++ } } }
+        assertEquals(0, rule.onAllNodesWithText("重试").fetchSemanticsNodes().size)
+        rule.runOnIdle { error = "连不上" }
+        rule.onNodeWithText("连不上").assertExists()
+        rule.onNodeWithText("重试").performClick()
+        rule.runOnIdle { assertEquals(1, retries) }
+    }
+
+    @Test
+    fun cancelledSettingWriteCanStartAgain() = kotlinx.coroutines.runBlocking {
+        val writes = SettingWrites<Int>()
+        writes.confirm(0)
+        writes.offer(1)
+        val job = launch(kotlinx.coroutines.Dispatchers.Unconfined) { writes.drain { kotlinx.coroutines.awaitCancellation(); Result.success(Unit) } }
+        job.cancel()
+        job.join()
+        writes.offer(2)
+        assertNull(writes.drain { Result.success(Unit) }!!.error)
+        assertEquals(2, writes.confirmed)
+    }
+
+    @Test
+    fun openCardTargetsGroupTabAndExpandedCard() {
+        val quality = settingsOpenTarget("quality")
+        assertEquals("play", quality.group)
+        assertEquals(listOf("quality"), quality.expandIds)
+        assertEquals("quality_card", quality.listItemKey)
+
+        val storage = settingsOpenTarget("storage")
+        assertEquals("device", storage.group)
+        assertEquals("ops_storage", storage.deckTabKey)
+        assertEquals("storage", storage.deckTab)
+        assertTrue("storage" in storage.expandIds && "deck_ops_storage" in storage.expandIds)
+
+        val servers = settingsOpenTarget("servers")
+        assertEquals("find", servers.group)
+        assertEquals("find_sources", servers.deckTabKey)
+        assertEquals("servers", servers.deckTab)
+        assertTrue("servers" in servers.expandIds && "deck_find_sources" in servers.expandIds)
+
+        val folders = settingsOpenTarget("folders_view")
+        assertEquals("library", folders.group)
+        assertEquals("library_folders", folders.listItemKey)
+    }
+
+    @Test
+    fun speakersToastStaysLongerForErrors() {
+        assertEquals(12_000L, speakersToastDurationMs("bad"))
+        assertEquals(3_500L, speakersToastDurationMs("ok"))
+    }
+
+    @Test
+    fun speakerDialogShowsRealWatchState() {
+        val base = speaker("a", "takeover", true)
+        assertEquals("正在听", speakerWatchLine(base))
+        assertEquals("", speakerWatchLine(base.copy(mode = "off")))
+        assertEquals("已暂停", speakerWatchLine(base.copy(watchState = "paused")))
+        assertEquals("读取失败：超时", speakerWatchLine(base.copy(watchState = "error", error = "超时")))
+        assertEquals(
+            "正在连接，启动后听到 3 次点歌",
+            speakerWatchLine(base.copy(watchState = "starting", recordedCount = 3)),
+        )
     }
 
     private fun speaker(id: String, mode: String, inAccount: Boolean) = SpeakerDeviceState(

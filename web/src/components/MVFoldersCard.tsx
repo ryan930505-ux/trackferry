@@ -32,6 +32,7 @@ export function MVFoldersCard() {
     return () => { alive = false; off(); };
   }, []);
   const folders = data?.folders ?? [];
+  const custom = folders.filter((f) => !f.deploy).map((f) => f.dir);
   const auto = data?.auto ?? [];
   const shut = (error: string) => {
     const those = auto.filter((f) => f.error === error);
@@ -51,7 +52,7 @@ export function MVFoldersCard() {
   };
   const remove = async (dir: string) => {
     setBusy(dir);
-    try { await save(folders.map((f) => f.dir).filter((d) => d !== dir)); } catch (e) { setError((e as Error).message); } finally { setBusy(''); }
+    try { await save(custom.filter((d) => d !== dir)); } catch (e) { setError((e as Error).message); } finally { setBusy(''); }
   };
   return (
     <Setting id="mv" icon={icon} title="MV 文件夹" state={folders.length ? `${folders.length} 个` : undefined} light={folders.some((f) => f.error === 'missing' || f.error === 'denied') ? 'warn' : folders.length ? 'ok' : 'off'}
@@ -62,15 +63,18 @@ export function MVFoldersCard() {
         {folders.length > 0 && <ul role="list">{folders.map((f) => (
           <li key={f.dir}>
             <div><b>{last(f.dir)}</b><small className="mono">{f.dir}</small>
-              {f.error === 'covered' ? <small>{auto.some((a) => inside(f.dir, a.dir)) ? '这里已经会自动找，可以移除' : '没有单独扫描，可以移除'}</small> : f.error ? <small className="fold-bad">{f.error === 'missing' ? '现在找不到' : troubles[f.error] ?? f.error}</small> : data?.scanning && f.videos === 0 ? <small>正在找视频…</small> : <small className="num">{f.videos.toLocaleString('zh-CN')} 个视频</small>}</div>
-            <button type="button" className="btn btn-small btn-quiet" disabled={!!busy} aria-label={`移除 ${last(f.dir)}`} onClick={() => void remove(f.dir)}>{busy === f.dir ? '正在移除…' : '移除'}</button>
+              {f.error === 'covered' ? <small>{auto.some((a) => inside(f.dir, a.dir)) ? (f.deploy ? '这里已经会自动找' : '这里已经会自动找，可以移除') : (f.deploy ? '没有单独扫描' : '没有单独扫描，可以移除')}</small> : f.error ? <small className="fold-bad">{f.error === 'missing' ? '现在找不到' : troubles[f.error] ?? f.error}</small> : data?.scanning && f.videos === 0 ? <small>正在找视频…</small> : <small className="num">{f.videos.toLocaleString('zh-CN')} 个视频</small>}</div>
+            {f.deploy
+              ? <span className="fold-tag">安装时指定</span>
+              : <button type="button" className="btn btn-small btn-quiet" disabled={!!busy} aria-label={`移除 ${last(f.dir)}`} onClick={() => void remove(f.dir)}>{busy === f.dir ? '正在移除…' : '移除'}</button>}
           </li>
         ))}</ul>}
         <button type="button" className="btn fold-add" disabled={!data} onClick={() => { setNote(''); setAdding(true); }}>添加文件夹</button>
+        {folders.some((f) => f.deploy) && <p className="hint">{packaged ? '标着「安装时指定」的目录来自飞牛「应用设置 → MV 文件夹」，改它要去那里；在网页上添加或移除其他文件夹不受影响。' : '标着「安装时指定」的目录来自启动配置（TRACKFERRY_MV_DIR）；在网页上添加或移除其他文件夹不受影响。'}</p>}
         {note && <p className="hint" role="status">{note}</p>}
         {error && <p className="field-error" role="alert">{error}</p>}
       </div>
-      {adding && <FolderPick title="添加 MV 文件夹" packaged={packaged} onClose={() => setAdding(false)} add={async (dir) => { await save([...folders.map((f) => f.dir), dir], dir); setAdding(false); }} />}
+      {adding && <FolderPick title="添加 MV 文件夹" packaged={packaged} onClose={() => setAdding(false)} add={async (dir) => { await save([...custom, dir], dir); setAdding(false); }} />}
     </Setting>
   );
 }

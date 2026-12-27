@@ -13,6 +13,7 @@ import (
 )
 
 func TestJSONTemplatePreservesTypesAndEscapesText(t *testing.T) {
+	t.Parallel()
 	raw := []byte(`{"event":"list.synced","at":"2026-12-04T10:00:00Z","data":{"list":"歌单\"第一行\n第二行","total":9007199254740993}}`)
 	template := `{"total":"{{total}}","message":"刷新 {{list}}","content":"{{data}}","missing":"{{missing}}","flags":[true,null]}`
 	rendered, err := renderJSONTemplate(ListSynced, template, raw)
@@ -45,6 +46,7 @@ func TestJSONTemplatePreservesTypesAndEscapesText(t *testing.T) {
 }
 
 func TestGenericWebhookCustomJSONDelivery(t *testing.T) {
+	t.Parallel()
 	type received struct {
 		event, signature, test, contentType string
 		body                                []byte

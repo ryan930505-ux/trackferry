@@ -18,6 +18,7 @@ import (
 )
 
 func TestFolderByVoice(t *testing.T) {
+	t.Parallel()
 	ctx, log := context.Background(), slog.New(slog.DiscardHandler)
 	dir := t.TempDir()
 	for _, p := range []string{
@@ -80,6 +81,7 @@ func TestFolderByVoice(t *testing.T) {
 
 // A folder longer than a device takes plays whole by voice: the list stays here, for the speaker.
 func TestLongFolderByVoice(t *testing.T) {
+	t.Parallel()
 	ctx, log := context.Background(), slog.New(slog.DiscardHandler)
 	const n = listrules.MaxQueue + 40
 	dir := t.TempDir()

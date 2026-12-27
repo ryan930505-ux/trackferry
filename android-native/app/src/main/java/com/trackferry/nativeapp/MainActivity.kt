@@ -1,13 +1,16 @@
 package com.trackferry.nativeapp
 
 import android.Manifest
+import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -32,11 +35,13 @@ import com.trackferry.nativeapp.ui.TrackFerryRoot
 import com.trackferry.nativeapp.ui.AppUpdateSheetHost
 import com.trackferry.nativeapp.ui.RequiredUpdatePage
 import com.trackferry.nativeapp.network.NativeUpdates
+import com.trackferry.nativeapp.player.MvPipPolicy
 import com.trackferry.nativeapp.core.TfCoreBridge
 import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     private val isForegroundState = mutableStateOf(true)
+    private val isInPipState = mutableStateOf(false)
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { /* 授权或拒绝均静默处理，不阻断播放 */ }
@@ -117,6 +122,15 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            if (isInPipState.value) {
+                val mvShow by app.mv.show.collectAsState()
+                LaunchedEffect(mvShow == null) {
+                    if (MvPipPolicy.shouldDismissPictureInPicture(isInPipState.value, mvShow != null)) {
+                        dismissMvPictureInPicture()
+                    }
+                }
+            }
+
             val config by app.serverConfig.collectAsState()
             val identity by app.currentMe.collectAsState()
             val forceUpdate by app.nativeUpdates.required.collectAsState()
@@ -127,7 +141,11 @@ class MainActivity : ComponentActivity() {
                 TrackFerryTheme(preset = app.resolveThemePreset(isSystemInDarkTheme())) { com.trackferry.nativeapp.ui.IdentityGate(app) }
             } else if (config.isSandboxMode || config.deviceToken.isNotBlank()) {
                 androidx.compose.runtime.key(identity.serverId, identity.userId, identity.experienceMode, config.deviceToken) {
-                    TrackFerryRoot(app = app, isForeground = isForegroundState.value)
+                    TrackFerryRoot(
+                        app = app,
+                        isForeground = isForegroundState.value,
+                        isInPictureInPicture = isInPipState.value,
+                    )
                 }
             } else {
                 // 没登录时不进主界面，也不拿虚构数据顶替
@@ -141,6 +159,57 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isInPipState.value = isInPictureInPictureMode
+        val hasActiveMv = (application as? TrackFerryApp)?.mv?.show?.value != null
+        if (MvPipPolicy.shouldDismissPictureInPicture(isInPictureInPictureMode, hasActiveMv)) {
+            dismissMvPictureInPicture()
+        }
+    }
+
+    /** MV 在系统小窗里结束或关闭时收起小窗，把任务退到后台而不弹回前台。 */
+    fun dismissMvPictureInPicture(): Boolean {
+        if (!isInPipState.value && (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !isInPictureInPictureMode)) {
+            return false
+        }
+        return runCatching { moveTaskToBack(false) }.getOrDefault(false)
+    }
+
+    /** 检查设备是否支持 Android 系统画中画（小窗）。 */
+    fun canEnterPictureInPicture(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+
+    /** 进入系统小窗播放 MV；比例受系统 [1/2.39, 2.39] 约束，失败时静默返回 false。 */
+    fun enterMvPictureInPicture(aspectRatio: Float, sourceRect: Rect? = null): Boolean {
+        if (!canEnterPictureInPicture()) return false
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(mvPipAspectRational(aspectRatio))
+        if (sourceRect != null && !sourceRect.isEmpty) {
+            builder.setSourceRectHint(sourceRect)
+        }
+        return runCatching { enterPictureInPictureMode(builder.build()) }.getOrDefault(false)
+    }
+
+    /** 小窗播放期间视频尺寸就绪或变化时，同步更新系统小窗比例（仍受系统允许范围约束）。 */
+    fun updateMvPictureInPictureAspectRatio(aspectRatio: Float): Boolean {
+        if (!canEnterPictureInPicture()) return false
+        if (!aspectRatio.isFinite() || aspectRatio <= 0f) return false
+        val inPip = isInPipState.value || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode)
+        if (!inPip) return false
+        val params = PictureInPictureParams.Builder()
+            .setAspectRatio(mvPipAspectRational(aspectRatio))
+            .build()
+        return runCatching {
+            setPictureInPictureParams(params)
+            true
+        }.getOrDefault(false)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -164,4 +233,10 @@ class MainActivity : ComponentActivity() {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
+}
+
+/** 计算传给系统画中画的合法宽高比，超出 Android [1/2.39, 2.39] 区间时截断到边界。 */
+internal fun mvPipAspectRational(aspectRatio: Float): Rational {
+    val clamped = aspectRatio.takeIf { it.isFinite() && it > 0f }?.coerceIn(0.42f, 2.38f) ?: (16f / 9f)
+    return Rational((clamped * 1000f).roundToInt().coerceAtLeast(1), 1000)
 }

@@ -44,6 +44,7 @@ func (*tvTestLists) PlaylistSongs(context.Context, string) ([]feiniu.Song, error
 }
 
 func TestRemoteTVPairingRequiresAdminPassword(t *testing.T) {
+	t.Parallel()
 	server, admin := newServer(t)
 	pin := strings.Repeat("ab", 32)
 	server.TV = tv.NewPairer(pin, "演示服务", server.Store)
@@ -98,6 +99,7 @@ func (x *tvTestLists) PutInPlaylist(_ context.Context, _, _ string, on bool) (bo
 }
 
 func TestTVPairingScopeAndRevocation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, admin := newServer(t)
 	_, pin, err := tv.Identity(filepath.Join(t.TempDir(), "tv-key.der"))

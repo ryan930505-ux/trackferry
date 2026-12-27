@@ -208,7 +208,7 @@ internal fun RecentSongRow(entry: HeardTrack, current: Boolean, playing: Boolean
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(layout.space2xsDp)) {
             Text(track.title, color = if (current) palette.stone else palette.inkBright, fontSize = DesignTokens.TypeSize.bodyLarge,
                 fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" · "),
+            Text(listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { if (track.durationMs > 0) com.trackferry.nativeapp.stage.formatDuration(track.durationMs) else "" },
                 color = palette.ink2, fontSize = DesignTokens.TypeSize.caption, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (current && playing) MiniWaveBars(true, palette.stone)

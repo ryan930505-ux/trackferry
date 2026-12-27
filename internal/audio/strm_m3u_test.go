@@ -8,6 +8,7 @@ import (
 )
 
 func TestParseSTRM(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 
 	// 1. 远程 HTTPS 直链（带 UTF-8 BOM 与注释行）
@@ -71,6 +72,7 @@ func TestParseSTRM(t *testing.T) {
 }
 
 func TestParseM3UContent(t *testing.T) {
+	t.Parallel()
 	// 1. HLS 媒体分片播放列表
 	hlsText := "\ufeff#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n#EXTINF:10.5,\nseg0.ts\n#EXTINF:9.5,\nseg1.ts\n#EXT-X-ENDLIST\n"
 	hls, err := ParseM3UContent(hlsText)

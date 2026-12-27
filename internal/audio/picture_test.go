@@ -14,6 +14,7 @@ import (
 )
 
 func TestEmbeddedLyrics(t *testing.T) {
+	t.Parallel()
 	check := func(ext string, file []byte, want string) {
 		t.Helper()
 		if got, err := ReadLyrics(bytes.NewReader(file), ext, int64(len(file))); err != nil || got != want {
@@ -194,6 +195,7 @@ func TestEmbeddedLyrics(t *testing.T) {
 }
 
 func TestSYLTLineBreaks(t *testing.T) {
+	t.Parallel()
 	const want = "[00:01.000]<00:01.000>Hel<00:01.300>lo <00:01.600>you\n[00:04.000]Bye"
 	for _, tc := range []struct {
 		name  string
@@ -266,6 +268,7 @@ func (z *zeroWAVReader) Seek(offset int64, whence int) (int64, error) {
 }
 
 func TestWAVLyricsChunkLimit(t *testing.T) {
+	t.Parallel()
 	r := &zeroWAVReader{size: 1 << 20}
 	if got, err := ReadLyrics(r, ".wav", r.size); err != nil || got != "" {
 		t.Fatalf("损坏全零 WAV 应返回空，实际 %q %v", got, err)
@@ -276,6 +279,7 @@ func TestWAVLyricsChunkLimit(t *testing.T) {
 }
 
 func TestRemoteOggLargeCoverLyrics(t *testing.T) {
+	t.Parallel()
 	const want = "[00:02.00]大封面后"
 	buildOgg := func(head, comment string) []byte {
 		var body bytes.Buffer
@@ -355,6 +359,7 @@ func TestRemoteOggLargeCoverLyrics(t *testing.T) {
 }
 
 func TestRemoteLyricsDistinguishesTransientFailure(t *testing.T) {
+	t.Parallel()
 	if got, ok := RemoteLyrics(t.Context(), "mp3", 0, func(context.Context, string) (*http.Response, error) {
 		return nil, context.DeadlineExceeded
 	}); got != "" || ok {

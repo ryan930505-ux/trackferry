@@ -18,6 +18,7 @@ import (
 )
 
 func TestPhoneSpeakerControlsAcrossModes(t *testing.T) {
+	t.Parallel()
 	server, _, _ := setupClientTestServer(t)
 	speaker := &quietSpeaker{}
 	server.Engine = takeover.New(speaker, server.Store, server.Log, takeover.DefaultTiming)
@@ -49,6 +50,7 @@ func TestPhoneSpeakerControlsAcrossModes(t *testing.T) {
 }
 
 func TestExperienceRoutesAndIdentity(t *testing.T) {
+	t.Parallel()
 	server, script, _ := setupClientTestServer(t)
 	server.Dispatcher = &takeover.Dispatcher{}
 	server.Engine = &takeover.Engine{}
@@ -167,6 +169,7 @@ func TestExperienceRoutesAndIdentity(t *testing.T) {
 }
 
 func TestExperienceLockAndLiveRevocation(t *testing.T) {
+	t.Parallel()
 	server, script, _ := setupClientTestServer(t)
 	handler := server.Handler()
 	headers := map[string]string{experienceHeader: "1"}

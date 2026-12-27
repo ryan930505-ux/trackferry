@@ -16,6 +16,7 @@ import (
 )
 
 func TestAlbums(t *testing.T) {
+	t.Parallel()
 	ctx, log := context.Background(), slog.New(slog.DiscardHandler)
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
@@ -67,6 +68,7 @@ func TestAlbums(t *testing.T) {
 }
 
 func TestAlbumProgressAndRules(t *testing.T) {
+	t.Parallel()
 	ctx, log := context.Background(), slog.New(slog.DiscardHandler)
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {

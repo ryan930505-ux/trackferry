@@ -25,7 +25,7 @@
 <td width="50%" valign="top">
 <img src="images/frame-d-library.webp" width="100%" alt="曲库里的专辑封面墙">
 <p><strong>管曲库和歌单</strong><br>睡前故事按集播。</p>
-<a href="usage.md#收藏和歌单"><kbd>收藏</kbd></a> <a href="usage.md#导入和导出歌单"><kbd>导入</kbd></a> <a href="usage.md#睡前故事从昨天那一集接着听"><kbd>续听</kbd></a>
+<a href="usage.md#收藏和歌单"><kbd>收藏</kbd></a> <a href="usage.md#导入和导出歌单"><kbd>导入</kbd></a> <a href="usage.md#睡前故事从昨天那一集接着听"><kbd>续听</kbd></a> <a href="usage.md#看-mv"><kbd>看 MV</kbd></a>
 </td>
 <td width="50%" valign="top">
 <img src="images/poster-tv.webp" width="100%" alt="Android TV 播放《葡萄成熟时》，左侧是封面和频谱，右侧是同步歌词">
@@ -61,7 +61,7 @@
 
 ## 常用操作
 
-[播放列表](usage.md#播放列表) · [换版本](usage.md#音质和版本) · [校准歌词](usage.md#歌词格式和选用顺序) · [纯听模式](usage.md#纯听模式)
+[播放列表](usage.md#播放列表) · [换版本](usage.md#音质和版本) · [校准歌词](usage.md#歌词格式和选用顺序) · [看 MV](usage.md#看-mv) · [纯听模式](usage.md#纯听模式)
 
 [家庭成员](usage.md#给家人开账号) · [音乐闹钟](usage.md#音乐闹钟) · [传声](usage.md#传声) · [事件推送](usage.md#事件推送)
 

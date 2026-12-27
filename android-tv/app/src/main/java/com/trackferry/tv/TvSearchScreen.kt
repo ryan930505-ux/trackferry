@@ -186,8 +186,7 @@ internal fun TvSearchScreen(nas: NasConnection, state: TvSearchState, gutter: Dp
             state.recent = (listOf(request) + state.recent.filterNot { it == request }).take(6)
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
-            if (e is TvHttpError && e.status == 401) revoked()
-            else error = e.tvMessage(if (request.source == TvSearchSource.Online) "暂时无法搜索在线音源" else "暂时无法搜索曲库")
+            if (!e.handedOver(revoked)) error = e.tvMessage(if (request.source == TvSearchSource.Online) "暂时无法搜索在线音源" else "暂时无法搜索曲库")
         } finally { busy = false }
     }
     val collections = remember(request, results) {
@@ -276,7 +275,7 @@ internal fun TvSearchScreen(nas: NasConnection, state: TvSearchState, gutter: Dp
                 }
             }
             val typed = state.query.trim()
-            if (typed.isNotEmpty() && typed != request?.text) FitText("选一个，按确认搜「$typed」", color = Muted, fontSize = 14.sp)
+            if (typed.isNotEmpty() && typed != request?.text) FitText(handText("选一个，按确认搜「$typed」", "点一个，搜「$typed」"), color = Muted, fontSize = 14.sp)
         }
         // 在线歌行尾的下载键：能下时才出现，按下后键上写这首到了哪一步
         var acquire by remember { mutableStateOf<TvAcquire?>(null) }
@@ -351,9 +350,10 @@ internal fun TvSearchScreen(nas: NasConnection, state: TvSearchState, gutter: Dp
             }
             // 从最上面一排往上，不管在左列还是右列都回到音源那一行
             else -> Box(Modifier.focusRequester(listFocus).focusProperties { onExit = { if (requestedFocusDirection == FocusDirection.Up) scopeFocus.requestFocus() } }.focusGroup()) {
-            TvAnchorScrolling(keepInViewOnly = true, paddingPx = padPx) {
-            LazyVerticalGrid(GridCells.Fixed(2), Modifier.fillMaxSize().focusRestorer(), state = grid,
-                contentPadding = PaddingValues(vertical = 4.dp, horizontal = 2.dp),
+            TvAnchorScrolling(keepInViewOnly = true, paddingPx = padPx, dock = LocalDock.current) {
+            val hint = handText("点开看歌曲与下载 · 菜单键快捷播放或全部转存", "点开看歌曲与下载 · 长按快捷播放或全部转存")
+            LazyVerticalGrid(GridCells.Fixed(if (LocalCarFrame.current?.slim == true) 1 else 2), Modifier.fillMaxSize().focusRequester(LocalDock.current.list).focusRestorer(), state = grid,
+                contentPadding = dockPadding(vertical = 4.dp, horizontal = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 for (shelves in listOf(state.artistsOnline, state.albumsOnline)) {
                     val shown = if (shelves.kind == "artist") singersOnline else albumsOnline
@@ -363,7 +363,7 @@ internal fun TvSearchScreen(nas: NasConnection, state: TvSearchState, gutter: Dp
                             if (shelves.kind == "artist") "歌手" else "专辑",
                             listOfNotNull(
                                 if (shelves.total > 0) "共 ${shelves.total} ${if (shelves.kind == "artist") "位" else "张"}" else null,
-                                "点开看歌曲与下载 · 菜单键快捷播放或全部转存",
+                                hint,
                             ).joinToString(" · "),
                         )
                     }
@@ -458,10 +458,10 @@ private fun SearchLanding(recent: List<TvSearchRequest>, again: (TvSearchRequest
 @Composable
 private fun SearchCollection(nas: NasConnection, item: Collection, round: Boolean, short: Boolean, open: () -> Unit) {
     val bitmap = rememberArtwork(nas, item.cover)
-    var focused by remember { mutableStateOf(false) }
+    val (focused, light) = rememberFocusLight()
     val side = if (short) 84.dp else 112.dp
     val artShape = if (round) CircleShape else RoundedCornerShape(10.dp)
-    Surface(onClick = open, modifier = Modifier.tapToClick(onClick = open).width(side + 12.dp).onFocusChanged { focused = it.isFocused },
+    Surface(onClick = open, modifier = Modifier.tapToClick(onClick = open).width(side + 12.dp).onFocusChanged { light(it.isFocused) },
         shape = ClickableSurfaceDefaults.shape(OpenShape),
         colors = clearSurfaceColors(),
         border = clearSurfaceBorder(),
@@ -499,6 +499,7 @@ private fun ResultArtwork(nas: NasConnection, track: NasTrack, modifier: Modifie
 @Composable
 private fun SearchHit(nas: NasConnection, track: NasTrack, modifier: Modifier, hold: () -> Unit,
                       download: String? = null, onDownload: () -> Unit = {}, open: () -> Unit) {
+    val narrow = LocalCarFrame.current?.narrow == true
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
             FerryTile(modifier.weight(1f), quiet = true, onLongClick = hold, onClick = open) {
@@ -511,8 +512,8 @@ private fun SearchHit(nas: NasConnection, track: NasTrack, modifier: Modifier, h
                     }
                     MvTag(track.id)
                     // 曲库和在线分开搜：曲库结果不用再标，在线歌写出自哪家
-                    TrackOrigin(track, Modifier.widthIn(max = 150.dp), mixed = false)
-                    if (track.duration > 0) Text(clock(track.duration), color = Muted, fontSize = 12.sp)
+                    TrackOrigin(track, Modifier.widthIn(max = if (narrow) 76.dp else 150.dp), mixed = false)
+                    if (!narrow && track.duration > 0) Text(clock(track.duration), color = Muted, fontSize = 12.sp)
                     StageIcon(if (track.restricted) TvGlyph.Lock else TvGlyph.Play, Modifier.size(14.dp), if (track.restricted) Accent else Teal)
                 }
             }
@@ -541,11 +542,11 @@ private fun SearchHit(nas: NasConnection, track: NasTrack, modifier: Modifier, h
 @Composable
 private fun OnlineShelfCard(nas: NasConnection, shelf: OnlineShelf, short: Boolean, modifier: Modifier = Modifier, hold: () -> Unit, open: () -> Unit) {
     val bitmap = rememberArtwork(nas, shelf.cover)
-    var focused by remember { mutableStateOf(false) }
+    val (focused, light) = rememberFocusLight()
     val side = if (short) 84.dp else 112.dp
     val artist = shelf.kind == "artist"
     val artShape = if (artist) CircleShape else RoundedCornerShape(10.dp)
-    Surface(onClick = open, onLongClick = hold, modifier = modifier.tapToClick(onLongClick = hold, onClick = open).onMenuKey(hold).width(side + 12.dp).onFocusChanged { focused = it.isFocused },
+    Surface(onClick = open, onLongClick = hold, modifier = modifier.tapToClick(onLongClick = hold, onClick = open).onMenuKey(hold).width(side + 12.dp).onFocusChanged { light(it.isFocused) },
         shape = ClickableSurfaceDefaults.shape(OpenShape),
         colors = clearSurfaceColors(),
         border = clearSurfaceBorder(),
@@ -578,20 +579,20 @@ private fun TvOnlineShelfActions(
     androidx.compose.ui.window.Dialog(
         onDismissRequest = onDismiss,
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
-    ) {
+    ) { CarScaled {
         val first = remember { FocusRequester() }
         val scope = rememberCoroutineScope()
         var busy by remember { mutableStateOf(false) }
         var said by remember { mutableStateOf("") }
         LaunchedEffect(Unit) { withFrameNanos {}; runCatching { first.requestFocus() } }
-        Box(Modifier.fillMaxSize().background(DialogScrim), contentAlignment = Alignment.Center) {
+        GlassScrim(onDismiss) {
             val shape = RoundedCornerShape(24.dp)
             Column(
                 Modifier
                     .widthIn(max = 560.dp)
-                    .fillMaxWidth(.50f)
-                    .glass(shape, GlassStyle.Dense)
-                    .padding(horizontal = 26.dp, vertical = 22.dp),
+                    .fillMaxWidth(panelPart(.50f))
+                    .glass(shape).carPanel()
+                    .padding(horizontal = 26.dp, vertical = 22.dp).carScroll(),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Column(Modifier.padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -663,15 +664,15 @@ private fun TvOnlineShelfActions(
                 if (said.isNotBlank() || busy) Text(if (busy) "正在处理…" else said, color = if (busy) Muted else Ink, fontSize = 14.sp)
             }
         }
-    }
+    } }
 }
 
 /** 一排最后的「加载更多」：按下接着要下一页，和网页的加载更多一样。 */
 @Composable
 private fun MoreCard(short: Boolean, busy: Boolean, onFocus: (Boolean) -> Unit, load: () -> Unit) {
     val side = if (short) 84.dp else 112.dp
-    var focused by remember { mutableStateOf(false) }
-    Surface(onClick = load, modifier = Modifier.tapToClick(onClick = load).width(side + 12.dp).onFocusChanged { focused = it.isFocused; onFocus(it.isFocused) },
+    val (focused, light) = rememberFocusLight()
+    Surface(onClick = load, modifier = Modifier.tapToClick(onClick = load).width(side + 12.dp).onFocusChanged { light(it.isFocused); onFocus(it.isFocused) },
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
         colors = clearSurfaceColors(),
         border = clearSurfaceBorder(),

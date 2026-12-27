@@ -11,6 +11,7 @@ import (
 )
 
 func TestDeadSongsAreRemembered(t *testing.T) {
+	t.Parallel()
 	p := platform{kuwo: kuwo(kitem("1", "晴天", "周杰伦", 1)), migu: `[]`, size: full}
 	s := p.start(t)
 	key := NameKey("晴天", "周杰伦")
@@ -38,6 +39,7 @@ func TestDeadSongsAreRemembered(t *testing.T) {
 }
 
 func TestUnsureFailuresAreNotRemembered(t *testing.T) {
+	t.Parallel()
 	p := platform{kuwo: "500", migu: `[]`}
 	s := p.start(t)
 	key := NameKey("晴天", "周杰伦")
@@ -50,6 +52,7 @@ func TestUnsureFailuresAreNotRemembered(t *testing.T) {
 }
 
 func TestNextSongIsGotReady(t *testing.T) {
+	t.Parallel()
 	p := platform{kuwo: kuwo(kitem("1", "晴天", "周杰伦", 0)), migu: `[]`, size: full}
 	s := p.start(t)
 	now, next := NameKey("七里香", "周杰伦"), NameKey("晴天", "周杰伦")
@@ -81,6 +84,7 @@ func TestNextSongIsGotReady(t *testing.T) {
 }
 
 func TestDeadNextIsSteppedOver(t *testing.T) {
+	t.Parallel()
 	p := platform{kuwo: kuwo(kitem("1", "晴天", "周杰伦", 1)), migu: `[]`, size: full}
 	s := p.start(t)
 	a, b, c := NameKey("a", ""), NameKey("晴天", "周杰伦"), NameKey("稻香", "周杰伦")
@@ -101,6 +105,7 @@ func TestDeadNextIsSteppedOver(t *testing.T) {
 }
 
 func TestTwoSongsAreGotReady(t *testing.T) {
+	t.Parallel()
 	p := platform{kuwo: kuwo(kitem("1", "晴天", "周杰伦", 0), kitem("2", "稻香", "周杰伦", 0)), migu: `[]`, size: full}
 	s := p.start(t)
 	a, b, c := NameKey("七里香", "周杰伦"), NameKey("晴天", "周杰伦"), NameKey("稻香", "周杰伦")
@@ -117,6 +122,7 @@ func TestTwoSongsAreGotReady(t *testing.T) {
 
 // 列表靠这个版本号认出「能放／不能放」变了：每种变化都要变，没变化时不动，到期也算。
 func TestDeadRevision(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		s := New(slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
 		was := s.DeadRevision()

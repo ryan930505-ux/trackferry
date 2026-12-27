@@ -47,7 +47,11 @@ type Manager struct {
 	expired bool
 	lastErr string
 
-	lyrics map[string]string
+	lyrics        map[string]string
+	cue           map[string]string // also guards callers holding a pre-scan opener
+	cueSlot       cueSlot
+	IndexedSingle func(guid, fileKey string) bool
+	IndexedCue    func(guid string) bool // persisted songs before the first listing
 }
 
 // NewManager loads a previous session from path.
@@ -245,6 +249,7 @@ func (m *Manager) Login(ctx context.Context, base, user, password, code string) 
 	m.mu.Lock()
 	m.ses, m.cl, m.expired, m.lastErr = &s, cl, false, ""
 	clear(m.lyrics)
+	clear(m.cue)
 	m.mu.Unlock()
 	return nil
 }
@@ -255,6 +260,7 @@ func (m *Manager) Logout(ctx context.Context) error {
 	cl := m.cl
 	m.ses, m.cl, m.expired, m.lastErr = nil, nil, false, ""
 	clear(m.lyrics)
+	clear(m.cue)
 	m.mu.Unlock()
 	if cl != nil {
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -340,14 +346,24 @@ func (m *Manager) Run(ctx context.Context) {
 	}
 }
 
-// Songs reads one page of the library.
+// Songs reads one page of the library, oldest first.
 func (m *Manager) Songs(ctx context.Context, page, size int) ([]Song, int, error) {
+	return m.songs(ctx, page, size, "createdAt,asc")
+}
+
+// SongsDesc reads one page of the library, newest first.
+func (m *Manager) SongsDesc(ctx context.Context, page, size int) ([]Song, int, error) {
+	return m.songs(ctx, page, size, "createdAt,desc")
+}
+
+func (m *Manager) songs(ctx context.Context, page, size int, sort string) ([]Song, int, error) {
 	c, err := m.client()
 	if err != nil {
 		return nil, 0, err
 	}
-	p, err := c.songs(ctx, page, size)
+	p, err := c.songsSorted(ctx, page, size, sort)
 	m.note(c, err)
+	m.markCue(c, p.List)
 	return p.List, p.Total, err
 }
 
@@ -359,6 +375,7 @@ func (m *Manager) RecentSongs(ctx context.Context, size int) ([]Song, error) {
 	}
 	p, err := c.recentSongs(ctx, max(size, 1))
 	m.note(c, err)
+	m.markCue(c, p.List)
 	return p.List, err
 }
 
@@ -414,8 +431,63 @@ func (m *Manager) Cover(ctx context.Context, id string, size string) (*http.Resp
 	return c.media(ctx, c.http, "/static/cover", q, "")
 }
 
+var ErrCue = errors.New("飞牛分轨和 DTS 歌曲只能播放核对过的 MP3")
+
+func (m *Manager) markCue(c *client, songs []Song) {
+	m.recordCues(c, songs, true)
+}
+
+// Favorites and playlists can omit audioSpec, isCue and createdAt. They can
+// guard an unknown GUID, but cannot replace or remove the library's file key.
+func (m *Manager) recordCues(c *client, songs []Song, full bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.cl != c {
+		return
+	}
+	for _, s := range songs {
+		if s.GUID == "" {
+			continue
+		}
+		if s.Cue || s.DTS() {
+			if m.cue == nil {
+				m.cue = make(map[string]string)
+			}
+			if full {
+				m.cue[s.GUID] = s.CueFileKey()
+			} else if _, known := m.cue[s.GUID]; !known {
+				m.cue[s.GUID] = ""
+			}
+			delete(m.lyrics, s.GUID)
+		} else if full {
+			delete(m.cue, s.GUID)
+		}
+	}
+}
+
+func (m *Manager) isCue(guid string) bool {
+	m.mu.RLock()
+	key, listed := m.cue[guid]
+	m.mu.RUnlock()
+	return m.IndexedCue != nil && m.IndexedCue(guid) || listed && (m.IndexedSingle == nil || !m.IndexedSingle(guid, key))
+}
+
+// CueLyrics never supplements the per-track lyrics with album tags.
+func (m *Manager) CueLyrics(ctx context.Context, guid string) (string, error) {
+	c, err := m.client()
+	if err != nil {
+		return "", err
+	}
+	l, _, err := c.lyrics(ctx, guid)
+	m.note(c, err)
+	return l, err
+}
+
 // Lyrics returns a track's lyrics, usually LRC ("" = none).
 func (m *Manager) Lyrics(ctx context.Context, guid string) (string, error) {
+	if m.isCue(guid) {
+		return m.CueLyrics(ctx, guid)
+	}
 	m.mu.RLock()
 	c, l := m.cl, m.lyrics[guid]
 	m.mu.RUnlock()
@@ -433,6 +505,9 @@ func (m *Manager) Lyrics(ctx context.Context, guid string) (string, error) {
 	cacheable := true
 	if !preferred {
 		l, cacheable = audio.LyricsWithRemoteTags(ctx, l, "", 0, func(ctx context.Context, rng string) (*http.Response, error) {
+			if m.isCue(guid) {
+				return nil, ErrCue
+			}
 			return c.media(ctx, c.audio, "/track/stream", url.Values{"guid": {guid}}, rng)
 		})
 	}
@@ -455,6 +530,9 @@ func (m *Manager) Open(ctx context.Context, guid, rng string) (*http.Response, e
 	c, err := m.client()
 	if err != nil {
 		return nil, err
+	}
+	if m.isCue(guid) {
+		return nil, ErrCue
 	}
 	resp, err := c.media(ctx, c.audio, "/track/stream", url.Values{"guid": {guid}}, rng)
 	m.note(c, err)

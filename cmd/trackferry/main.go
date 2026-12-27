@@ -502,6 +502,11 @@ func serve() error {
 	}
 	streams.SetMusicDir(musicDir)
 	lib := library.New(musicDir, st, log)
+	if cfg.MVDir != "" {
+		if err := lib.SetDeployMVDir(cfg.MVDir); err != nil {
+			log.Warn("MV　启动时指定的 MV 文件夹没有使用", "目录", cfg.MVDir, "原因", err)
+		}
+	}
 	if err := lib.LoadExtraFolders(ctx); err != nil {
 		log.Warn("曲库　另加的音乐文件夹没有读上", "原因", err)
 	}
@@ -530,66 +535,7 @@ func serve() error {
 	lib.Servers = []library.Server{library.Feiniu{FeiniuAPI: fn}, navidrome, jellyfin, emby}
 	// 容器里校验 /music 是否真挂载；飞牛应用包只要在应用设置或网页设置里配置了有效目录即全面开放。
 	lib.FolderBlock = lib.FolderCheck(packaged)
-	for _, srv := range lib.Servers {
-		streams.RemotePrefixes = append(streams.RemotePrefixes, srv.Prefix())
-	}
-	// A song several servers hold plays from the copy asked for; when that server does not
-	// answer, from the next copy (of the same format: the speaker was told the type).
-	type copyAt struct {
-		srv library.Server
-		t   store.TrackRow
-	}
-	copies := func(rel string) []copyAt {
-		var out []copyAt
-		for _, t := range lib.CopiesAt(rel) {
-			if srv := lib.ServerOf(t.Path); srv != nil && t.GUID != "" && srv.Ready() {
-				out = append(out, copyAt{srv, t})
-			}
-		}
-		return out
-	}
-	streams.Remote = func(rel string) (stream.Opener, string) {
-		all := copies(rel)
-		if len(all) == 0 {
-			return nil, ""
-		}
-		format := all[0].t.Format
-		all = slices.DeleteFunc(all, func(c copyAt) bool { return c.t.Format != format })
-		ext := format
-		if ext == "alac" {
-			ext = "m4a"
-		}
-		return func(ctx context.Context, rng string) (resp *http.Response, err error) {
-			for i, c := range all {
-				if resp, err = c.srv.Open(ctx, c.t.GUID, rng); err == nil || ctx.Err() != nil {
-					if err == nil && i > 0 {
-						log.Info("曲库　换一份放", "歌", c.t.Title, "从", c.srv.Name())
-					}
-					return resp, err
-				}
-			}
-			return nil, err
-		}, "." + ext
-	}
-	streams.Transcode = func(ctx context.Context, rel string, kbps int, w io.Writer) error {
-		all := copies(rel)
-		if len(all) == 0 {
-			return errors.New("曲库服务器里没有这首歌，或者没连上")
-		}
-		var err error
-		for _, c := range all {
-			cw := &countWriter{w: w}
-			var short time.Duration
-			short, err = c.srv.MP3(ctx, c.t.GUID, kbps, c.t.SampleRate, cw)
-			if err == nil && short > 0 {
-				log.Info("转码　服务器转成 MP3，最后一段没给，结尾短一点", "服务器", c.srv.Name(), "歌", c.t.Title, "码率", kbps, "短了秒", fmt.Sprintf("%.1f", short.Seconds()))
-			}
-			if err == nil || ctx.Err() != nil || cw.n > 0 { // once bytes went out, another copy cannot follow on
-				return err
-			}
-		}
-		return err
-	}
+	libraryStreams(lib, streams, fn, log)
 	go fn.Run(ctx)
 	shelf := &lists.Service{St: st, Lib: lib, Log: log, DefaultCover: webui.DefaultPlaylistCover()}
 	// Before the library loads: favourites kept here show on it from the first read.
@@ -821,6 +767,11 @@ func serve() error {
 		return l.Name, err
 	}
 	dispatcher.Next = router.Next
+	dispatcher.WarmCue = func(id int64) {
+		if t, ok := lib.Track(id); ok && t.Cue != nil && t.Cue.Local == nil {
+			streams.WarmMP3(t.Path)
+		}
+	}
 	// What happens goes out to the addresses people gave (设置 → 设备与安全 → 事件推送).
 	playbackData := func(dev string, rt *routing.Route, list string) map[string]any {
 		from := "online"
@@ -1027,29 +978,7 @@ func serve() error {
 					if !ok {
 						return cast.Media{}, errors.New("曲库里没有这首歌了")
 					}
-					d := time.Duration(t.DurationMS) * time.Millisecond
-					label := strings.Trim(t.Artist+" - "+t.Title, " -")
-					var h *stream.Handle
-					var err error
-					// Lossless songs as MP3, for a TV that does not play them, when chosen (设置 → 音质).
-					// What cannot be converted (no ffmpeg, not 飞牛's, not lossless) goes as it is.
-					if v, _ := st.Setting(ctx, api.CastMP3Setting); v == "1" {
-						mctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-						h, err = streams.SongMP3(mctx, t.Path, label, d)
-						cancel()
-						if err != nil && !errors.Is(err, stream.ErrNotLossless) && !errors.Is(err, stream.ErrNoConverter) && ctx.Err() == nil {
-							log.Warn("投屏　无损没转成 MP3，投原文件", "歌", label, "原因", err)
-						}
-					}
-					if h == nil || err != nil {
-						h, err = streams.Song(t.Path, label, d)
-					}
-					if err != nil {
-						return cast.Media{}, err
-					}
-					// DLNA 与 Chromecast 固定优先使用在家地址，没填时再回退到在外地址。
-					u := h.URLWithBase(streams.PreferredHomeBase())
-					return cast.Media{URL: u, Type: stream.TypeOf(u), Title: t.Title, Artist: t.Artist, Album: t.Album, Duration: d}, nil
+					return castTrack(ctx, t, st, streams, log)
 				}
 				rt, err := dispatcher.Online(ctx, ref.Online)
 				if err != nil {
@@ -1288,4 +1217,107 @@ func (c *countWriter) Write(p []byte) (int, error) {
 	n, err := c.w.Write(p)
 	c.n += int64(n)
 	return n, err
+}
+
+func libraryStreams(lib *library.Library, streams *stream.Server, fn *feiniu.Manager, log *slog.Logger) {
+	lib.CueCache = &feiniu.CueCache{Manager: fn, MP3: streams.MP3}
+	fn.IndexedCue = lib.IsCue
+	fn.IndexedSingle = lib.IsFeiniuSingle
+	streams.Media = lib.Media
+	streams.OriginalOnly = lib.OriginalOnly
+	for _, srv := range lib.Servers {
+		streams.RemotePrefixes = append(streams.RemotePrefixes, srv.Prefix())
+	}
+	// A song several servers hold plays from the copy asked for; when that server does not
+	// answer, from the next copy (of the same format: the speaker was told the type).
+	type copyAt struct {
+		srv library.Server
+		t   store.TrackRow
+	}
+	copies := func(rel string) []copyAt {
+		var out []copyAt
+		for _, t := range lib.CopiesAt(rel) {
+			// Virtual songs must never enter an original or ffmpeg fallback.
+			if t.Cue != nil {
+				continue
+			}
+			if srv := lib.ServerOf(t.Path); srv != nil && t.Remote() && srv.Ready() {
+				out = append(out, copyAt{srv, t})
+			}
+		}
+		return out
+	}
+	streams.Remote = func(rel string) (stream.Opener, string) {
+		all := copies(rel)
+		if len(all) == 0 {
+			return nil, ""
+		}
+		format := all[0].t.Format
+		all = slices.DeleteFunc(all, func(c copyAt) bool { return c.t.Format != format })
+		ext := format
+		// Preserve ALAC for the local lossless-to-MP3 decision.
+		if ext == "alac" && !lib.OriginalOnly(rel) {
+			ext = "m4a"
+		}
+		return func(ctx context.Context, rng string) (resp *http.Response, err error) {
+			for i, c := range all {
+				if resp, err = c.srv.Open(ctx, c.t.AudioGUID(), rng); err == nil || ctx.Err() != nil {
+					if err == nil && i > 0 {
+						log.Info("曲库　换一份放", "歌", c.t.Title, "从", c.srv.Name())
+					}
+					return resp, err
+				}
+			}
+			return nil, err
+		}, "." + ext
+	}
+	streams.Transcode = func(ctx context.Context, rel string, kbps int, w io.Writer) error {
+		all := copies(rel)
+		if len(all) == 0 {
+			return errors.New("曲库服务器里没有这首歌，或者没连上")
+		}
+		var err error
+		for _, c := range all {
+			if c.t.GUID == "" {
+				err = feiniu.ErrCue
+				continue
+			}
+			cw := &countWriter{w: w}
+			var short time.Duration
+			short, err = c.srv.MP3(ctx, c.t.GUID, kbps, c.t.SampleRate, cw)
+			if err == nil && short > 0 {
+				log.Info("转码　服务器转成 MP3，最后一段没给，结尾短一点", "服务器", c.srv.Name(), "歌", c.t.Title, "码率", kbps, "短了秒", fmt.Sprintf("%.1f", short.Seconds()))
+			}
+			if err == nil || ctx.Err() != nil || cw.n > 0 { // once bytes went out, another copy cannot follow on
+				return err
+			}
+		}
+		return err
+	}
+}
+
+func castTrack(ctx context.Context, t store.TrackRow, st *store.Store, streams *stream.Server, log *slog.Logger) (cast.Media, error) {
+	d := time.Duration(t.DurationMS) * time.Millisecond
+	label := strings.Trim(t.Artist+" - "+t.Title, " -")
+	var h *stream.Handle
+	var err error
+	// Lossless songs as MP3, for a TV that does not play them, when chosen (设置 → 音质).
+	// What cannot be converted (no ffmpeg, not 飞牛's, not lossless) goes as it is.
+	if v, _ := st.Setting(ctx, api.CastMP3Setting); v == "1" && (t.Cue == nil || t.Cue.Local != nil) {
+		mctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		h, err = streams.SongMP3(mctx, t.Path, label, d)
+		cancel()
+		if err != nil && !errors.Is(err, stream.ErrNotLossless) && !errors.Is(err, stream.ErrNoConverter) && ctx.Err() == nil {
+			log.Warn("投屏　无损没转成 MP3，投原文件", "歌", label, "原因", err)
+		}
+	}
+	if h == nil || err != nil {
+		h, err = streams.SongContext(ctx, t.Path, label, d)
+	}
+	if err != nil {
+		return cast.Media{}, err
+	}
+	// DLNA 与 Chromecast 固定优先使用在家地址，没填时再回退到在外地址。
+	u := h.URLWithBase(streams.PreferredHomeBase())
+	return cast.Media{URL: u, Type: stream.TypeOf(u), Title: t.Title, Artist: t.Artist, Album: t.Album, Duration: d}, nil
 }

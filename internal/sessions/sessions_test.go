@@ -168,6 +168,7 @@ func insert(key string, last bool, ids ...int64) Op {
 }
 
 func TestOnlyItsOwnLoginSeesASession(t *testing.T) {
+	t.Parallel()
 	h := newHome(t)
 	mine, other, mama := h.login(1, "a"), h.login(1, "b"), h.login(h.member, "c")
 	id := h.create(mine, "k", 3, playlist.Loop)
@@ -202,6 +203,7 @@ func TestOnlyItsOwnLoginSeesASession(t *testing.T) {
 }
 
 func TestRestartKeepsListPlaceAndRound(t *testing.T) {
+	t.Parallel()
 	h := newHome(t)
 	me := h.login(1, "a")
 	online := playlist.Online{Source: "s", Origin: "o", Key: "s:1", Title: "歌", Artist: "人", Album: "辑", Cover: "图", DurationMS: 9}
@@ -227,6 +229,7 @@ func TestRestartKeepsListPlaceAndRound(t *testing.T) {
 }
 
 func TestRepeatedLateAndStaleOps(t *testing.T) {
+	t.Parallel()
 	h := newHome(t)
 	me := h.login(1, "a")
 	id := h.create(me, "k", 5, playlist.Loop)
@@ -277,6 +280,7 @@ func TestRepeatedLateAndStaleOps(t *testing.T) {
 }
 
 func TestConcurrentOpsOnOneSession(t *testing.T) {
+	t.Parallel()
 	h := newHome(t)
 	me := h.login(1, "a")
 	id, other := h.create(me, "k", 1, playlist.Loop), h.create(me, "k2", 1, playlist.Loop)
@@ -307,6 +311,7 @@ func TestConcurrentOpsOnOneSession(t *testing.T) {
 }
 
 func TestKeepsThreePerDeviceForThirtyDays(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		h := newHome(t)
 		me, phone := h.login(1, "a"), h.app(1, "p")
@@ -345,6 +350,7 @@ func TestKeepsThreePerDeviceForThirtyDays(t *testing.T) {
 
 // 退出、踢下线、改密码、停用、删成员、登录过期，走哪条路都立即清空，内存里的也写不回去。
 func TestSignedOutMeansGone(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	yes := true
 	for name, out := range map[string]func(h *home) error{
@@ -393,6 +399,7 @@ func TestSignedOutMeansGone(t *testing.T) {
 }
 
 func TestUserClearsThisDevice(t *testing.T) {
+	t.Parallel()
 	h := newHome(t)
 	me, phone := h.login(1, "a"), h.app(1, "p")
 	a, b := h.create(me, "1", 2, playlist.Loop), h.create(me, "2", 2, playlist.Loop)
@@ -412,6 +419,7 @@ func TestUserClearsThisDevice(t *testing.T) {
 }
 
 func TestDamagedRowsOnlyLoseThemselves(t *testing.T) {
+	t.Parallel()
 	h := newHome(t)
 	me := h.login(1, "a")
 	var ids []string
@@ -439,6 +447,7 @@ func TestDamagedRowsOnlyLoseThemselves(t *testing.T) {
 
 // 写盘次数：清单合并写，位置只写小行，断电最多丢两秒。
 func TestWritesAreMerged(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		h := newHome(t)
 		me := h.login(1, "a")
@@ -519,6 +528,7 @@ func (h *home) scan(drop []int64, add ...string) {
 
 // 曲库变了：换了编号的都按路径找回；还是少了一半以上，没动过手的才按来源重新展开。
 func TestMend(t *testing.T) {
+	t.Parallel()
 	h := newHome(t)
 	h.lib = library.New(t.TempDir(), h.st, quiet)
 	h.scan(nil, "1", "2", "3", "4", "5", "6")
@@ -592,6 +602,7 @@ func TestMend(t *testing.T) {
 
 // 用户动过手的列表：换了编号的照样找回，找不到的留在原位，删掉的和挪过的都不变，也不再问来源。
 func TestEditedListIsNeverRebuilt(t *testing.T) {
+	t.Parallel()
 	h := newHome(t)
 	h.lib = library.New(t.TempDir(), h.st, quiet)
 	h.scan(nil, "1", "2", "3", "4", "5", "6")
@@ -632,6 +643,7 @@ func TestEditedListIsNeverRebuilt(t *testing.T) {
 
 // 刚放回的、正在用的，使用时间还没写盘，也不能当成最久没用的清掉。
 func TestCleanupUsesLatestUse(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		h := newHome(t)
 		me := h.login(1, "a")
@@ -666,6 +678,7 @@ func TestCleanupUsesLatestUse(t *testing.T) {
 
 // 做过的操作、建过的列表，隔很久、重启后、被挤掉后再重发，都不再做一遍。
 func TestLateRepeatsDoNothing(t *testing.T) {
+	t.Parallel()
 	h := newHome(t)
 	me := h.login(1, "a")
 	id := h.create(me, "k", 2, playlist.Loop)
@@ -709,6 +722,7 @@ func TestLateRepeatsDoNothing(t *testing.T) {
 
 // 删掉正在放的那首：该停还是换歌，重发、重启后再重发都还是同一个结果；别的请求不受它影响。
 func TestRemovingCurrentSaysWhatToPlay(t *testing.T) {
+	t.Parallel()
 	h := newHome(t)
 	me := h.login(1, "a")
 	id := h.create(me, "k", 4, playlist.Order)
@@ -737,6 +751,7 @@ func TestRemovingCurrentSaysWhatToPlay(t *testing.T) {
 
 // 该怎么出声只看这一批新说的：过时的位置和同一批里重复的键都不能改掉它。
 func TestStepIgnoresStaleAndRepeated(t *testing.T) {
+	t.Parallel()
 	h := newHome(t)
 	me := h.login(1, "a")
 	id := h.create(me, "k", 2, playlist.Order)
@@ -762,6 +777,7 @@ func TestStepIgnoresStaleAndRepeated(t *testing.T) {
 
 // 不在的条目也算收过序号，重启后更早的位置不能再顶上来。
 func TestRejectedPositionKeepsItsSeq(t *testing.T) {
+	t.Parallel()
 	h := newHome(t)
 	me := h.login(1, "a")
 	id := h.create(me, "k", 4, playlist.Loop)
@@ -778,6 +794,7 @@ func TestRejectedPositionKeepsItsSeq(t *testing.T) {
 
 // 停服时写不进去：先重试，还不行就报错，不能悄悄丢。
 func TestCloseReportsWhatIsNotSaved(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		h := newHome(t)
 		me := h.login(1, "a")
@@ -808,6 +825,7 @@ func TestCloseReportsWhatIsNotSaved(t *testing.T) {
 
 // 内存里的份数有上限，放掉的读回来还是原样。
 func TestMemoryIsBounded(t *testing.T) {
+	t.Parallel()
 	h := newHome(t)
 	ids := map[string]Owner{}
 	for i := range 20 {
@@ -829,6 +847,7 @@ func TestMemoryIsBounded(t *testing.T) {
 
 // 改过还没写盘的也算数：新建时当场写完再放，其他时候写完就放。
 func TestUnsavedSessionsAreBoundedToo(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		h := newHome(t)
 		ids := map[string]Owner{}
@@ -861,6 +880,7 @@ func TestUnsavedSessionsAreBoundedToo(t *testing.T) {
 // 17 万首实测：go test ./internal/sessions -run '^$' -bench . -benchmem
 // 读回来就报位置的也算：一读进来就超了，不等 15 秒，马上写完放掉。
 func TestReadingBackIsBoundedToo(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		h := newHome(t)
 		ids := map[string]Owner{}
@@ -888,6 +908,7 @@ func TestReadingBackIsBoundedToo(t *testing.T) {
 
 // 最旧的一份写失败后又被使用，重试写完时该放的是另一份。
 func TestSweepAfterSavePicksNewOldest(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		h := newHome(t)
 		var owners [25]Owner

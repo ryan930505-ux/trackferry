@@ -58,6 +58,7 @@ func (w *syncBuffer) String() string {
 }
 
 func TestEnteringOverStalePauseReopensMicQuickly(t *testing.T) {
+	t.Parallel()
 	sp := &stalePauseSpeaker{speak: make(chan string, 2), wake: make(chan struct{}, 2)}
 	s, err := New(filepath.Join(t.TempDir(), "voice.json"), sp, nil, func(context.Context, string) (store.Device, error) {
 		return store.Device{DeviceID: "play", Hardware: "L05B", MiotDID: "1", InAccount: true, Mode: store.ModeObserve}, nil
@@ -97,6 +98,7 @@ func TestEnteringOverStalePauseReopensMicQuickly(t *testing.T) {
 }
 
 func TestOnlyThisReplyCanUseItsStalePause(t *testing.T) {
+	t.Parallel()
 	first, second := &speechWait{}, &speechWait{}
 	held := xiaomi.PlayStatus{Status: xiaomi.PlayPaused, AudioID: "1000", Duration: 243800}
 	if first.quiet(held) {
@@ -120,6 +122,7 @@ func TestOnlyThisReplyCanUseItsStalePause(t *testing.T) {
 }
 
 func TestEnteringUsesSetVoiceAndFallsBackToNative(t *testing.T) {
+	t.Parallel()
 	sp := &stalePauseSpeaker{speak: make(chan string, 2), wake: make(chan struct{}, 2)}
 	// streams 为 nil：外置声音合成不出可投放的音频，进入提示应退回小爱原声，而不是直接失败。
 	s, err := New(filepath.Join(t.TempDir(), "voice.json"), sp, nil, func(context.Context, string) (store.Device, error) {
@@ -163,6 +166,7 @@ func (sp *externalPauseSpeaker) PlayStatus(context.Context, string) (xiaomi.Play
 	return xiaomi.PlayStatus{Status: xiaomi.PlayPaused, AudioID: "fiction", Duration: 243800, Position: 0, Volume: 32}, nil
 }
 func TestExternalSpeechReopensMicOverStalePause(t *testing.T) {
+	t.Parallel()
 	tts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var buf [384]byte
 		copy(buf[0:], []byte{0xff, 0xf3, 0x84, 0xc4})
@@ -205,6 +209,7 @@ func TestExternalSpeechReopensMicOverStalePause(t *testing.T) {
 }
 
 func TestEnteringRespectsDisabledFallback(t *testing.T) {
+	t.Parallel()
 	sp := &stalePauseSpeaker{speak: make(chan string, 2), wake: make(chan struct{}, 2)}
 	// streams 为 nil：外置声音合成不出可投放的音频，关闭备用声音时应报告失败。
 	s, err := New(filepath.Join(t.TempDir(), "voice.json"), sp, nil, func(context.Context, string) (store.Device, error) {
@@ -249,6 +254,7 @@ func (*idleSpeaker) PlayStatus(context.Context, string) (xiaomi.PlayStatus, erro
 
 // 主声音投放失败后换备用声音：上一次记下的暂停读数不能算作这一次播完。
 func TestResubmittingForgetsTheEarlierPause(t *testing.T) {
+	t.Parallel()
 	s, err := New(filepath.Join(t.TempDir(), "voice.json"), &idleSpeaker{}, nil, nil)
 	if err != nil {
 		t.Fatal(err)

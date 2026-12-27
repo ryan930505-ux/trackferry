@@ -160,7 +160,7 @@ func defaultSourceName(kind string) string {
 }
 
 func defaultSourceOf(t store.TrackRow) string {
-	if t.GUID == "" {
+	if !t.Remote() {
 		return SourceFiles
 	}
 	switch {
@@ -230,8 +230,8 @@ func buildFolderTree(x *index, configured []FolderSourceInfo, sourceOf func(stor
 			sourceOrder = append(sourceOrder, src)
 			sourceNames[src] = defaultSourceName(src)
 		}
-		rawPath := t.Path
-		if t.GUID != "" {
+		rawPath := displayPath(t)
+		if t.Remote() {
 			rawPath = x.folderPath(t)
 		}
 		dirs, fileName, ok := cleanFolderFilePath(rawPath)
@@ -746,7 +746,10 @@ func (l *Library) FolderSubtreePaths(id string) ([]string, bool) {
 }
 
 func (x *index) folderPath(t store.TrackRow) string {
-	if t.GUID == "" {
+	if !t.Remote() {
+		if t.Cue != nil && t.Cue.Local != nil {
+			return displayPath(t)
+		}
 		if fs.ValidPath(t.Path) && t.Path != "." && !strings.ContainsAny(t.Path, "\\:") {
 			return t.Path
 		}

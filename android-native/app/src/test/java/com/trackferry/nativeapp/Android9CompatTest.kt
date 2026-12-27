@@ -100,7 +100,7 @@ class Android9CompatTest {
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         WaterStageBackground(
-                            artwork = track.artwork,
+                            picture = com.trackferry.nativeapp.stage.WaterPicture.Cover("", track.artwork),
                             isActive = true,
                             performanceTier = PerformanceTier.Low,
                         )

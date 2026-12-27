@@ -44,6 +44,9 @@ data class LiveFlow(
     val durationMs: Long = 0L,
     val source: String = "",
     val origin: String = "",
+    val commandId: Long = 0L,
+    val seek: Boolean = false,
+    val convertedMp3: Boolean = false,
 )
 
 data class LivePulse(
@@ -277,6 +280,10 @@ class LiveEventClient(
             } else null
             return LiveFlow(
                 id = obj.optLong("id", 0L),
+                commandId = obj.optLong("command_id"),
+                // 服务端对 false 使用 omitempty，缺字段也表示不能拖动。
+                seek = player?.optBoolean("seek") == true,
+                convertedMp3 = song?.optBoolean("mp3") == true,
                 kind = obj.optString("kind"),
                 deviceId = obj.optString("device_id"),
                 deviceName = obj.optString("device"),

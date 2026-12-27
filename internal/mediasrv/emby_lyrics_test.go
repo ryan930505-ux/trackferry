@@ -37,6 +37,7 @@ func lyricServer(t *testing.T, mux *http.ServeMux) *Jellyfin {
 }
 
 func TestEmbyLyrics(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, item, url, body, want string }{
 		{"embedded", `{"MediaSources":[{"Id":"original","Container":"flac","MediaStreams":[{"Type":"Audio","Index":0},{"Type":"Subtitle","Index":1,"Codec":"txt"},{"Type":"Subtitle","Index":4,"Codec":"lrc","IsExternal":false}]}]}`,
 			"/emby/Items/song/original/Subtitles/4/Stream.js",
@@ -88,6 +89,7 @@ func TestEmbyLyrics(t *testing.T) {
 }
 
 func TestEmbyEmbeddedTags(t *testing.T) {
+	t.Parallel()
 	const want = "[00:04.50]山间的风"
 	for _, ext := range []string{"mp3", "flac", "m4a"} {
 		t.Run(ext, func(t *testing.T) {

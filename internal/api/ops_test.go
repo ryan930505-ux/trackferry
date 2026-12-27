@@ -62,6 +62,7 @@ func doAuthReq(h http.Handler, method, path string, body []byte) *httptest.Respo
 }
 
 func TestDiagnosticsSanitizesLogsAndSubsonic(t *testing.T) {
+	t.Parallel()
 	_, h, _ := newOpsTestServer(t)
 	w := doAuthReq(h, http.MethodGet, "/api/diagnostics", nil)
 	if w.Code != http.StatusOK {
@@ -76,6 +77,7 @@ func TestDiagnosticsSanitizesLogsAndSubsonic(t *testing.T) {
 }
 
 func TestConfigExportImportAndAlarmSafety(t *testing.T) {
+	t.Parallel()
 	_, h, st := newOpsTestServer(t)
 	ctx := context.Background()
 	_ = st.SetSetting(ctx, "demo_pref", "on")
@@ -135,6 +137,7 @@ func TestConfigExportImportAndAlarmSafety(t *testing.T) {
 
 // 导出不带本机路径和服务器地址；导入只收白名单里取值合法的设置，闹钟走与新建相同的校验。
 func TestConfigBackupPortableSettingsAndAlarmChecks(t *testing.T) {
+	t.Parallel()
 	_, h, st := newOpsTestServer(t)
 	ctx := context.Background()
 	_ = st.SetSetting(ctx, "play.hours", "6")
@@ -207,6 +210,7 @@ func TestConfigBackupPortableSettingsAndAlarmChecks(t *testing.T) {
 }
 
 func TestAlarmCalendarRefreshEndpoint(t *testing.T) {
+	t.Parallel()
 	srv, h, _ := newOpsTestServer(t)
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/2026.json" {
@@ -239,6 +243,7 @@ func TestAlarmCalendarRefreshEndpoint(t *testing.T) {
 
 // 日志流要经过完整的中间件，并且活得比服务器写超时久。
 func TestLogsStreamThroughMiddleware(t *testing.T) {
+	t.Parallel()
 	srv, h, _ := newOpsTestServer(t)
 	ts := httptest.NewUnstartedServer(h)
 	ts.Config.WriteTimeout = 200 * time.Millisecond
@@ -267,6 +272,7 @@ func TestLogsStreamThroughMiddleware(t *testing.T) {
 }
 
 func TestDiagnosticsTellsHowAIIsSetUpWithoutSecrets(t *testing.T) {
+	t.Parallel()
 	srv, h, _ := newOpsTestServer(t)
 	ai, err := aimode.New(filepath.Join(t.TempDir(), "ai.json"), nil, nil, nil)
 	if err != nil {

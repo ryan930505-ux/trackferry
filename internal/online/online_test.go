@@ -74,6 +74,7 @@ func mitem(title, artist string) string {
 const full = 200 * 16000 // 200 s at 128 kbps
 
 func TestFind(t *testing.T) {
+	t.Parallel()
 	named := []Reading{{Title: "晴天", Artist: "周杰伦"}}
 	for name, tc := range map[string]struct {
 		p      platform
@@ -106,6 +107,7 @@ func TestFind(t *testing.T) {
 }
 
 func TestChartSongFoundByNameCanBePlayedByKey(t *testing.T) {
+	t.Parallel()
 	mock := platform{kuwo: kuwo(kitem("21", "潮汐来信", "示例歌手", 0)), migu: `[]`, size: full}
 	service := mock.start(t)
 	saved := make(chan map[string]Saved, 1)
@@ -133,6 +135,7 @@ func TestChartSongFoundByNameCanBePlayedByKey(t *testing.T) {
 }
 
 func TestOpenerRenewsExpiredAddress(t *testing.T) {
+	t.Parallel()
 	p := platform{kuwo: kuwo(kitem("1", "晴天", "周杰伦", 0)), migu: `[]`, size: full}
 	s := p.start(t)
 	f, _ := s.Find(context.Background(), []Reading{{Title: "晴天", Artist: "周杰伦"}}, "")
@@ -145,6 +148,7 @@ func TestOpenerRenewsExpiredAddress(t *testing.T) {
 }
 
 func TestBreakerAndGuards(t *testing.T) {
+	t.Parallel()
 	p := platform{kuwo: "500", migu: `[]`}
 	s := p.start(t)
 	for range breakAfter {
@@ -162,6 +166,7 @@ func TestBreakerAndGuards(t *testing.T) {
 }
 
 func TestPageOf(t *testing.T) {
+	t.Parallel()
 	if n, size := pageOf(context.Background()); n != 1 || size != 15 {
 		t.Fatalf("spoken requests keep the first 15: %d %d", n, size)
 	}
@@ -174,6 +179,7 @@ func TestPageOf(t *testing.T) {
 }
 
 func TestChooseArtistAliases(t *testing.T) {
+	t.Parallel()
 	// 中文简称匹配线上中英混排原唱
 	cands := []Candidate{
 		{ID: "1", Title: "句号", Artist: "别人"},
@@ -205,6 +211,7 @@ func TestChooseArtistAliases(t *testing.T) {
 
 // 一家只对上英文简称、另一家有全名时，先答的那家也不能抢先放。
 func TestLatinAliasYieldsToFullNameElsewhere(t *testing.T) {
+	t.Parallel()
 	rd := []Reading{{Title: "Moon", Artist: "Air"}}
 	alias := choose([]Candidate{{ID: "a", Title: "Moon", Artist: "艾热AIR"}}, rd, "")
 	full := choose([]Candidate{{ID: "b", Title: "Moon", Artist: "Air"}}, rd, "")
@@ -278,6 +285,7 @@ func serveAudioRange(req *http.Request, payload []byte) *http.Response {
 }
 
 func TestApplyStreamHeadersNetease(t *testing.T) {
+	t.Parallel()
 	wantNetease := []string{
 		"https://m801.music.126.net/demo.mp3",
 		"https://m7.music.126.net/demo.mp3",
@@ -316,6 +324,7 @@ func TestApplyStreamHeadersNetease(t *testing.T) {
 }
 
 func TestNeteaseStreamProbeAndOpenSetsReferer(t *testing.T) {
+	t.Parallel()
 	payload := fakeMP3Payload(full)
 
 	t.Run("netease direct", func(t *testing.T) {
@@ -488,6 +497,7 @@ func (s *ownDelayStubSource) Kind() string  { return "subsonic" }
 func (s *ownDelayStubSource) Brand() string { return "navidrome" }
 
 func TestPreferredNeteasePriority(t *testing.T) {
+	t.Parallel()
 	payload := fakeMP3Payload(full)
 	client := &http.Client{
 		CheckRedirect: redirects,

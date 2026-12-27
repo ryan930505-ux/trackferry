@@ -62,6 +62,7 @@ func mkv(secs int) []byte {
 }
 
 func TestVideoHead(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	read := func(name string, data []byte) (store.VideoRow, error) {
 		p := filepath.Join(dir, name)
@@ -126,6 +127,7 @@ func TestVideoHead(t *testing.T) {
 
 // 几十 GB 的文件只读开头几块；每个 box 都小、数量极多的，读到上限为止。
 func TestVideoHeadIsBounded(t *testing.T) {
+	t.Parallel()
 	p := filepath.Join(t.TempDir(), "huge.mp4")
 	f, err := os.Create(p)
 	if err != nil {
@@ -198,6 +200,7 @@ func wantMV(t *testing.T, l *Library, song string, want ...string) {
 }
 
 func TestVideosFollowTheFiles(t *testing.T) {
+	t.Parallel()
 	const song = "歌手甲/专辑/01 远山.flac"
 	clip := mp4(200, "avc1", "mp4a", 1920, 1080)
 	l, dir := newLib(t, map[string][]byte{song: flac("远山", "歌手甲", 200), "歌手甲/专辑/01 远山.mp4": clip, "歌手乙 - 夜路.mp4": clip})
@@ -252,6 +255,7 @@ func TestVideosFollowTheFiles(t *testing.T) {
 
 // 还没读过文件头时不知道多长，先不给，免得把整场演唱会当成 MV。
 func TestVideoWaitsForItsHead(t *testing.T) {
+	t.Parallel()
 	l, _ := newLib(t, map[string][]byte{"a.flac": flac("远山", "歌手甲", 200), "歌手甲 - 远山.mp4": mp4(200, "avc1", "mp4a", 1280, 720)})
 	scan(t, l, 1)
 	if _, ids, _ := l.MVTracks(t.Context()); len(ids) != 0 {
@@ -261,6 +265,7 @@ func TestVideoWaitsForItsHead(t *testing.T) {
 }
 
 func TestReadVideoHeadsKeepsSnapshot(t *testing.T) {
+	t.Parallel()
 	l, _ := newLib(t, map[string][]byte{"a.flac": flac("远山", "歌手甲", 200), "a.mp4": mp4(200, "avc1", "mp4a", 1280, 720)})
 	scan(t, l, 1)
 	table, err := l.mvTableNow(t.Context())
@@ -312,6 +317,7 @@ func TestLinkToRemoteVideo(t *testing.T) {
 
 // 正在重配时，读清单的先拿上一份，不等。
 func TestReadersDoNotWaitForMatching(t *testing.T) {
+	t.Parallel()
 	l, _ := newLib(t, map[string][]byte{"a.flac": flac("远山", "歌手甲", 200), "歌手甲 - 远山.mp4": mp4(200, "avc1", "mp4a", 1280, 720)})
 	scan(t, l, 1)
 	wantMV(t, l, "a.flac", "歌手甲 - 远山")
@@ -334,6 +340,7 @@ func TestReadersDoNotWaitForMatching(t *testing.T) {
 }
 
 func TestMVAccessDuringRematch(t *testing.T) {
+	t.Parallel()
 	for _, change := range []string{"关闭音源", "移除目录", "更换目录"} {
 		t.Run(change, func(t *testing.T) {
 			ctx := t.Context()
@@ -383,6 +390,7 @@ func TestMVAccessDuringRematch(t *testing.T) {
 }
 
 func TestChooseMV(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	clip := mp4(200, "avc1", "mp4a", 1920, 1080)
 	l, dir := newLib(t, map[string][]byte{"歌/a.flac": flac("远山", "歌手甲", 200), "MV/歌手甲 - 远山.mp4": clip, "MV/现场片段.mp4": clip})
@@ -443,6 +451,7 @@ func TestChooseMV(t *testing.T) {
 }
 
 func TestMVFolders(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	clip := mp4(200, "avc1", "mp4a", 1920, 1080)
 	l, main := newLib(t, map[string][]byte{"歌/a.flac": flac("远山", "歌手甲", 200), "MV/b.mp4": clip})
@@ -530,6 +539,7 @@ func serverLib(t *testing.T, files map[string][]byte, titles ...string) (*Librar
 
 // 用音乐服务器当曲库时，音乐文件夹和另加的文件夹里的视频也自动找；里面的歌不进曲库，同步结果不变。
 func TestMusicFolderVideosWithServerLibrary(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	clip := mp4(200, "avc1", "mp4a", 1920, 1080)
 	l, main := serverLib(t, map[string][]byte{"乙/专辑/01 本地才有.flac": flac("本地才有", "乙", 200), "歌单.m3u": []byte("乙/专辑/01 本地才有.flac")}, "远山", "夜路", "海风")
@@ -571,6 +581,7 @@ func TestMusicFolderVideosWithServerLibrary(t *testing.T) {
 
 // 音乐文件夹当不当曲库来回切换：同一个视频还是同一个编号，手选的不丢。
 func TestSwitchingTheFolderSourceKeepsVideos(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	clip := mp4(200, "avc1", "mp4a", 1920, 1080)
 	l, main := serverLib(t, map[string][]byte{"歌/a.flac": flac("别的", "丙", 200), "散放.mp4": clip, "MV/乙 - 远山.mp4": clip}, "远山")
@@ -645,6 +656,7 @@ func TestSwitchingTheFolderSourceKeepsVideos(t *testing.T) {
 
 // 只找配置过或挂载进来的音乐文件夹。
 func TestWhichMusicFoldersAreSearched(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	clip := mp4(200, "avc1", "mp4a", 1920, 1080)
 	l, main := serverLib(t, map[string][]byte{"乙 - 远山.mp4": clip}, "远山")
@@ -692,6 +704,7 @@ func TestWhichMusicFoldersAreSearched(t *testing.T) {
 
 // 视频和另加的文件夹、换主文件夹。
 func TestVideosOfExtraAndSwitchedFolders(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	clip := mp4(200, "avc1", "mp4a", 1920, 1080)
 	l, main := newLib(t, map[string][]byte{"歌/a.flac": flac("远山", "歌手甲", 200), "MV/歌手甲 - 远山.mp4": clip})
@@ -731,6 +744,7 @@ func TestVideosOfExtraAndSwitchedFolders(t *testing.T) {
 }
 
 func TestOpenMVStaysInside(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	l, dir := newLib(t, map[string][]byte{"歌/a.flac": flac("远山", "歌手甲", 200), "MV/歌手甲 - 远山.mp4": mp4(200, "avc1", "mp4a", 1920, 1080)})
 	scan(t, l, 1)
@@ -755,6 +769,7 @@ func TestOpenMVStaysInside(t *testing.T) {
 
 // 没有视频时，曲库、同步记录和扫描报告与只有歌时逐项一致，也不往新表里写。
 func TestNoVideosChangeNothing(t *testing.T) {
+	t.Parallel()
 	files := map[string][]byte{"歌手甲/a.flac": flac("远山", "歌手甲", 200), "歌手甲/b.mp3": id3("夜路", "歌手乙"), "歌手甲/c.ape": []byte("x"), "歌手甲/readme.txt": []byte("x")}
 	// 加这个功能之前的程序，对同样的文件给出的报告。
 	const wantReport = `{"started_ms":0,"added":2,"removed":0,"source":"files","skipped":1,"skipped_by":{"format":1},"skipped_some":{"format":["c.ape"]},"roots":[{"name":"歌手甲","tracks":2,"by_name":0,"unreadable":0,"damaged":0,"samples":[]}]}`
@@ -787,6 +802,7 @@ func TestNoVideosChangeNothing(t *testing.T) {
 }
 
 func TestServerMVChoiceFollowsExtra(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	l, main := serverLib(t, nil, "远山")
 	scan(t, l, 1)
@@ -825,6 +841,7 @@ func TestServerMVChoiceFollowsExtra(t *testing.T) {
 }
 
 func TestMVParentSkipsMusic(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	clip := mp4(200, "avc1", "mp4a", 1280, 720)
 	l, main := serverLib(t, map[string][]byte{"MV/主.mp4": clip}, "远山")
@@ -881,6 +898,7 @@ func (f *failingServer) Rows(ctx context.Context, page, size int) ([]Row, int, e
 }
 
 func TestMVScanningStopsOnErrorAndEmpty(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	l, _ := newLib(t, map[string][]byte{"a.flac": flac("远山", "歌手甲", 200)})
 	srv := &failingServer{fakeServer: fakeServer{linked: true, titles: []string{"云海"}}, err: errors.New("boom")}
@@ -907,4 +925,103 @@ func TestMVScanningStopsOnErrorAndEmpty(t *testing.T) {
 	if l.MVScanning() {
 		t.Fatal("扫完为空后不应处于 scanning")
 	}
+}
+
+func TestDeployKeepsManualMVFolders(t *testing.T) {
+	t.Parallel()
+	for _, parent := range []bool{false, true} {
+		t.Run(map[bool]string{false: "same", true: "parent"}[parent], func(t *testing.T) {
+			ctx := t.Context()
+			l, _ := newLib(t, nil)
+			a, b := filepath.Join(t.TempDir(), "manual"), t.TempDir()
+			put(t, a, "video.mp4", mp4(200, "avc1", "mp4a", 1280, 720))
+			deploy := a
+			if parent {
+				deploy = filepath.Dir(a)
+			}
+			save := func(dirs ...string) {
+				t.Helper()
+				if _, err := l.SetMVFolders(ctx, dirs); err != nil {
+					t.Fatal(err)
+				}
+			}
+			setDeploy := func(dir string) {
+				t.Helper()
+				if err := l.SetDeployMVDir(dir); err != nil {
+					t.Fatal(err)
+				}
+			}
+			save(a)
+			setDeploy(deploy)
+			// Clients PUT the full list except for entries marked deploy.
+			folders, _, err := l.MVFolders(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var custom []string
+			for _, f := range folders {
+				if !f.Deploy {
+					custom = append(custom, f.Dir)
+				}
+			}
+			save(append(custom, b)...)
+			if active := l.activeMVFolders(ctx); !slices.Equal(active, []string{deploy, b}) {
+				t.Fatalf("covered directory still scanned separately: %v", active)
+			}
+			setDeploy("")
+			scan(t, l, 0)
+			folders, _, err = l.MVFolders(ctx)
+			if err != nil || !slices.Equal(folders, []MVFolder{{Dir: a, Videos: 1}, {Dir: b, Error: "empty"}}) {
+				t.Fatalf("manual directories after removing deployment: %+v %v", folders, err)
+			}
+			if parent {
+				setDeploy(deploy)
+			} // a visible child can still be removed explicitly
+			save(b)
+			setDeploy("")
+			if dirs, err := l.mvFolders(ctx); err != nil || !slices.Equal(dirs, []string{b}) {
+				t.Fatal(dirs, err)
+			}
+		})
+	}
+}
+
+func TestDeployMVDir(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	clip := mp4(200, "avc1", "mp4a", 1920, 1080)
+	l, _ := newLib(t, map[string][]byte{"歌/a.flac": flac("远山", "歌手甲", 200)})
+	scan(t, l, 1)
+	// 老用户没设 TRACKFERRY_MV_DIR：列表为空、行为不变。
+	if added, _, err := l.MVFolders(ctx); err != nil || len(added) != 0 {
+		t.Fatalf("未设置时不应有 MV 文件夹：%v %+v", err, added)
+	}
+	// 目录不存在时报错且不启用，不影响已有状态。
+	if err := l.SetDeployMVDir(filepath.Join(t.TempDir(), "missing")); err == nil {
+		t.Fatal("不存在的目录不应生效")
+	}
+	// 填了有效目录后生效，并标明 deploy；网页另加、移除其他目录互不影响。
+	deployDir := filepath.Join(t.TempDir(), "install-mv")
+	put(t, deployDir, "歌手甲 - 远山.mp4", clip)
+	if err := l.SetDeployMVDir(deployDir); err != nil {
+		t.Fatal(err)
+	}
+	scan(t, l, 1)
+	wantMV(t, l, "歌/a.flac", "歌手甲 - 远山")
+	added, _, err := l.MVFolders(ctx)
+	if err != nil || len(added) != 1 || added[0].Dir != deployDir || !added[0].Deploy || added[0].Videos != 1 {
+		t.Fatalf("安装指定的 MV 文件夹返回不对：%v %+v", err, added)
+	}
+	extraDir := filepath.Join(t.TempDir(), "web-mv")
+	put(t, extraDir, "歌手甲 - 远山 4K.mkv", mkv(200))
+	if covered, err := l.SetMVFolders(ctx, []string{deployDir, extraDir}); err != nil || len(covered) != 1 || covered[0] != deployDir {
+		t.Fatalf("重复提交安装目录应标为 covered：%v %+v", err, covered)
+	}
+	scan(t, l, 1)
+	wantMV(t, l, "歌/a.flac", "歌手甲 - 远山", "歌手甲 - 远山 4K")
+	if _, err := l.SetMVFolders(ctx, []string{}); err != nil {
+		t.Fatal(err)
+	}
+	scan(t, l, 1)
+	wantMV(t, l, "歌/a.flac", "歌手甲 - 远山")
 }

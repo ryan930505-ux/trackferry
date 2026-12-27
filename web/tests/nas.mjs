@@ -133,7 +133,7 @@ export class NAS {
         if (op.mode === 'shuffle') this.mix(s); else if (op.mode !== 'one') s.order.sort((a, b) => a - b);
         s.mode = op.mode;
         s.rev++;
-      } else if (op.op === 'swap') { s.rows[op.slot].id = op.song.id; s.rev++; } else { s.order = [s.at]; s.rev++; }
+      } else if (op.op === 'swap') { s.rows[op.slot].id = op.song.id ?? op.song.online; s.rev++; } else { s.order = [s.at]; s.rev++; }
       if (op.op !== 'mode') s.source = s.follow = undefined;
       s.done.set(op.key, mine);
       if (mine !== 'keep') step = mine;

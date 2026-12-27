@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { MVFolders, MVItem } from '../src/api.ts';
-import { choose, coveredWhy, leave, sharpness, verdict, watchMVScan, whyNot, type Far } from '../src/mv.ts';
+import { autoCropMV, choose, coveredWhy, leave, sharpness, verdict, watchMVScan, whyNot, type Far } from '../src/mv.ts';
 
 // 一个认得 MP4、H.264、AAC 的普通浏览器；不认的一律空字符串。
 const plain = (type: string) => (/^(video\/(mp4|webm)|audio\/mpeg)$|avc1|vp9|mp4a|opus/.test(type) ? 'probably' : '');
@@ -38,6 +38,18 @@ test('先选放得了的，再选清晰的，一样时听服务端的', () => {
 
 test('清晰度按常见叫法', () => {
   assert.deepEqual([[3840, 2160], [1920, 800], [1080, 1920], [1280, 720], [640, 360], [0, 0]].map(([w, h]) => sharpness(w, h)), ['4K', '1080p', '1080p', '720p', '360p', '']);
+});
+
+test('手机横屏铺满默认规则：16:9 铺满，竖版、4:3 和裁切超过四分之一默认完整', () => {
+  assert.equal(autoCropMV(16 / 9, 844 / 390), true);
+  assert.equal(autoCropMV(16 / 9, 932 / 430), true);
+  assert.equal(autoCropMV(320 / 192, 844 / 390), true);
+  assert.equal(autoCropMV(4 / 3, 844 / 390), false);
+  assert.equal(autoCropMV(4 / 3, 667 / 375), false);
+  assert.equal(autoCropMV(9 / 16, 844 / 390), false);
+  assert.equal(autoCropMV(1, 844 / 390), false);
+  assert.equal(autoCropMV(16 / 9, 1000 / 400), false, '裁掉约 29% 超过四分之一，默认完整');
+  assert.equal(autoCropMV(16 / 9, 390 / 844), false, '竖屏视口不走横屏铺满');
 });
 
 function deck(track: number | null, on = true, count = 3) {

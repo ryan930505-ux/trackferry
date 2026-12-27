@@ -14,6 +14,7 @@ DEF_PORT=18561
 CACHE_DIRS="mp3 cache thumbs netcovers"
 CACHE_SETTING="${TRIM_PKGVAR}/cache_dir"
 MUSIC_SETTING="${TRIM_PKGVAR}/music_dir"
+MV_SETTING="${TRIM_PKGVAR}/mv_dir"
 
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "${LOG_FILE}"; }
 
@@ -212,7 +213,7 @@ norm_dir() {
     printf '%s' "${p}"
 }
 
-# music_dir_ok：音乐文件夹必须在飞牛存储空间（/volN/…）下，且不含 . 或 .. 这样的路径段。
+# music_dir_ok：音乐文件夹和 MV 文件夹必须在飞牛存储空间（/volN/…）下，且不含 . 或 .. 这样的路径段。
 music_dir_ok() {
     case "$1" in
         /vol[0-9]*/?*) ;;
@@ -450,6 +451,23 @@ start() {
             log "音乐文件夹：${MUSIC_ROOT}"
         else
             log "音乐文件夹：${MUSIC_ROOT} 暂不可读，这次没有使用（请确认目录存在并已在飞牛「应用设置 → 授权目录」授予只读权限）；网页里填的目录照旧"
+        fi
+    fi
+    # MV 文件夹：与音乐文件夹同理；升级上来的老用户没有 mv_dir 文件也没有 wizard_mv_dir，什么都不做。
+    MV_ROOT=""
+    if [ -f "${MV_SETTING}" ]; then
+        MV_ROOT="$(norm_dir "$(head -n 1 "${MV_SETTING}" 2>/dev/null)")"
+    else
+        MV_ROOT="$(norm_dir "${wizard_mv_dir:-}")"
+    fi
+    if [ -n "${MV_ROOT}" ]; then
+        if ! music_dir_ok "${MV_ROOT}"; then
+            log "MV 文件夹：${MV_ROOT} 不是存储空间里的目录（要以 /vol 开头、不含 ..），没有使用；网页里加的目录照旧"
+        elif [ -r "${MV_ROOT}" ] && [ -d "${MV_ROOT}" ]; then
+            export TRACKFERRY_MV_DIR="${MV_ROOT}"
+            log "MV 文件夹：${MV_ROOT}"
+        else
+            log "MV 文件夹：${MV_ROOT} 暂不可读，这次没有使用（请确认目录存在并已在飞牛「应用设置 → 授权目录」授予只读权限）；网页里加的目录照旧"
         fi
     fi
     FFMPEG_BIN="$(find_ffmpeg)"

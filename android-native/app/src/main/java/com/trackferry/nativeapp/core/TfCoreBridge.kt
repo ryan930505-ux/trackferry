@@ -187,10 +187,13 @@ object TfCoreBridge {
         if (nativeLoaded && handle != 0L) runCatching { nativeMirrorClose(handle) }
     }
 
-    fun mirrorCall(handle: Long, command: String): JSONObject? {
+    internal fun mirrorJson(handle: Long, command: String): String? {
         if (!nativeLoaded || handle == 0L) return null
-        return runCatching { JSONObject(nativeMirrorCall(handle, command)) }.getOrNull()
+        return runCatching { nativeMirrorCall(handle, command) }.getOrNull()
     }
+
+    fun mirrorCall(handle: Long, command: String): JSONObject? =
+        mirrorJson(handle, command)?.let { runCatching { JSONObject(it) }.getOrNull() }
 
     /** 将服务端 `/api/client/v1/library/sync` 原始响应页原子落入 SQLite，并建 FTS5/拼音/简繁索引。 */
     fun applySyncPageJson(handle: Long, deltaJson: String, isFirstPage: Boolean): JSONObject? {

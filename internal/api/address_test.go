@@ -23,6 +23,7 @@ const (
 )
 
 func TestSpeakerAndClientAddresses(t *testing.T) {
+	t.Parallel()
 	const home, away, lan, wan, prev = addrHome, addrAway, addrLAN, addrWAN, addrPrev
 	const newHome = "http://192.168.1.11:18561"
 	const changeIP = `{"url":"` + newHome + `"}`
@@ -153,6 +154,7 @@ func TestSpeakerAndClientAddresses(t *testing.T) {
 }
 
 func TestSpeakerAddressUpgrade(t *testing.T) {
+	t.Parallel()
 	const home, away, lan, wan, prev = addrHome, addrAway, addrLAN, addrWAN, addrPrev
 	for _, tc := range []struct {
 		name               string

@@ -14,6 +14,7 @@ import (
 )
 
 func TestAIHistoryPagesUseStableTurnIDsAndKeepRawReply(t *testing.T) {
+	t.Parallel()
 	s, err := New(filepath.Join(t.TempDir(), "ai.json"), nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -51,6 +52,7 @@ func TestAIHistoryPagesUseStableTurnIDsAndKeepRawReply(t *testing.T) {
 }
 
 func TestAIExitAndIdleTimeoutGiveSpokenFeedback(t *testing.T) {
+	t.Parallel()
 	sp := &fakeSpeaker{speak: make(chan string, 2)}
 	s, err := New(filepath.Join(t.TempDir(), "ai.json"), sp, nil, func(context.Context, string) (store.Device, error) {
 		return store.Device{DeviceID: "study", InAccount: true, Mode: store.ModeObserve}, nil

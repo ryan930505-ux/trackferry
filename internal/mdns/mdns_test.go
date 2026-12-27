@@ -25,6 +25,7 @@ func ask(name string, qtype uint16) *dns.Msg {
 }
 
 func TestAnswersWhatATelevisionAsks(t *testing.T) {
+	t.Parallel()
 	s := &Server{svc: testService(), names: testService().names()}
 
 	reply, unicast := s.answer(ask("_trackferry._tcp.local.", dns.TypePTR), port)
@@ -75,6 +76,7 @@ func TestAnswersWhatATelevisionAsks(t *testing.T) {
 }
 
 func TestGoodbyeCarriesZeroTTL(t *testing.T) {
+	t.Parallel()
 	s := &Server{svc: testService(), names: testService().names()}
 	for _, rr := range s.records(0).Answer {
 		if rr.Header().Ttl != 0 {
@@ -85,6 +87,7 @@ func TestGoodbyeCarriesZeroTTL(t *testing.T) {
 
 // 在本机真开一次：只开 IPv4 的 5353，标准的 mDNS 客户端能找到它。
 func TestAnnouncesOnIPv4OnlyAndIsFound(t *testing.T) {
+	t.Parallel()
 	svc := testService()
 	svc.IPs = []net.IP{net.ParseIP("192.168.31.20")}
 	srv, err := Announce(svc, nil)

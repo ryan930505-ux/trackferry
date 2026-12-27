@@ -18,6 +18,7 @@ import (
 )
 
 func TestServerLyricsFallback(t *testing.T) {
+	t.Parallel()
 	const embedded = "[00:03.12]落在树上的光"
 	path := filepath.Join(t.TempDir(), "demo.mp3")
 	if err := os.WriteFile(path, []byte{0xff, 0xfb, 0x90, 0x64}, 0600); err != nil {
@@ -108,6 +109,7 @@ func TestServerLyricsFallback(t *testing.T) {
 }
 
 func TestServersPreferTimedLyrics(t *testing.T) {
+	t.Parallel()
 	const timed = "[0:2,5]同步"
 	for _, tc := range []struct {
 		name, server, tag, want string
@@ -223,6 +225,7 @@ func TestServersPreferTimedLyrics(t *testing.T) {
 }
 
 func TestTransientRemoteLyricsErrorNotCached(t *testing.T) {
+	t.Parallel()
 	const synced = "[00:03.00]恢复后的同步歌词"
 	file := filepath.Join(t.TempDir(), "song.mp3")
 	if err := os.WriteFile(file, []byte{0xff, 0xfb, 0x90, 0x64}, 0600); err != nil {

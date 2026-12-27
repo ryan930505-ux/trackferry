@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -17,6 +18,7 @@ import (
 )
 
 func TestFoldersAPIAndInheritanceAndPlayback(t *testing.T) {
+	t.Parallel()
 	s, tok := newServer(t)
 	ctx := context.Background()
 	rows := []store.TrackRow{
@@ -230,6 +232,7 @@ func TestFoldersAPIAndInheritanceAndPlayback(t *testing.T) {
 }
 
 func TestFolderSwitchRoundTrip(t *testing.T) {
+	t.Parallel()
 	s, _, _ := setupClientTestServer(t)
 	ctx := t.Context()
 	a, b := s.Library.Dir(), t.TempDir()
@@ -304,6 +307,7 @@ func TestFolderSwitchRoundTrip(t *testing.T) {
 }
 
 func TestFolderMovePreservesOnlyExplicitIdentity(t *testing.T) {
+	t.Parallel()
 	s, _, _ := setupClientTestServer(t)
 	ctx := t.Context()
 	old, _ := s.Library.Track(1)
@@ -337,6 +341,7 @@ func TestFolderMovePreservesOnlyExplicitIdentity(t *testing.T) {
 }
 
 func TestFolderSettingsRequireExplicitValues(t *testing.T) {
+	t.Parallel()
 	s, _, _ := setupClientTestServer(t)
 	h := s.Handler()
 	tok := issueTestClientToken(t, h)
@@ -366,6 +371,7 @@ func TestFolderSettingsRequireExplicitValues(t *testing.T) {
 }
 
 func TestFolderSyncWaitsForPublishedRows(t *testing.T) {
+	t.Parallel()
 	s, _, _ := setupClientTestServer(t)
 	ctx := t.Context()
 	h := s.Handler()
@@ -403,6 +409,7 @@ func TestFolderSyncWaitsForPublishedRows(t *testing.T) {
 }
 
 func TestFolderQueueLimit(t *testing.T) {
+	t.Parallel()
 	for _, n := range []int{19999, 20000, 20001} {
 		node := library.FolderNode{DirectTracks: 1, TotalTracks: n}
 		w := httptest.NewRecorder()
@@ -413,6 +420,7 @@ func TestFolderQueueLimit(t *testing.T) {
 }
 
 func TestFolderExplicitScope(t *testing.T) {
+	t.Parallel()
 	s, _, _ := setupClientTestServer(t)
 	ctx := t.Context()
 	if err := s.Store.SaveTracks(ctx, 2, []store.TrackRow{{Path: "虚构专辑/编外/3.wav", Title: "附录", Format: "wav"}}, nil); err != nil {
@@ -462,5 +470,62 @@ func TestFolderExplicitScope(t *testing.T) {
 	w := clientCall(h, "GET", clientAPI+"/folders/tree?summary=1", tok, "", nil, "")
 	if w.Code != 200 || bytes.Contains(w.Body.Bytes(), []byte("nodes")) || !bytes.Contains(w.Body.Bytes(), []byte("available")) {
 		t.Fatal(w.Body.String())
+	}
+}
+
+func TestLargeFolderSendsFirstTracksBeforeMappingTheRest(t *testing.T) {
+	s, _ := newServer(t)
+	rows := make([]store.TrackRow, 4451)
+	for i := range rows {
+		title := fmt.Sprintf("山谷 <晨光> %05d", i)
+		rows[i] = store.TrackRow{Path: "山川/" + title + ".flac", Root: "山川", Title: title, Artist: "云朵", DurationMS: 180000, Format: "flac", Tagged: true}
+	}
+	if err := s.Store.SaveTracks(t.Context(), 1, rows, nil); err != nil {
+		t.Fatal(err)
+	}
+	s.Library = library.New(t.TempDir(), s.Store, s.Log)
+	if err := s.Library.Load(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("GET", "/folders/id?sort=title", nil)
+	r.SetPathValue("id", library.FolderID(library.SourceFiles, "山川"))
+	w := httptest.NewRecorder()
+	early := false
+	s.writeFolderDetail(w, r, func(_ library.SyncSnapshot, batch []store.TrackRow) any {
+		if bytes.Contains(w.Body.Bytes(), []byte("00000")) {
+			early = w.Flushed
+		}
+		return tvTracks(batch)
+	})
+	if !early {
+		t.Error("整份映射完才开始发送")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	batches := 0
+	s.writeFolderDetail(httptest.NewRecorder(), r.WithContext(ctx), func(_ library.SyncSnapshot, batch []store.TrackRow) any {
+		batches++
+		cancel()
+		return tvTracks(batch)
+	})
+	if batches != 1 {
+		t.Errorf("断开后仍映射了 %d 批", batches-1)
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(w.Body.Bytes(), &obj); err != nil {
+		t.Fatal(err)
+	}
+	detail, _ := s.Library.Folder(r.PathValue("id"), "", "title")
+	want, err := json.Marshal(tvTracks(detail.Tracks))
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj["tracks"] = want
+	var old bytes.Buffer
+	if err := json.NewEncoder(&old).Encode(obj); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(w.Body.Bytes(), old.Bytes()) {
+		t.Fatal("分段写出的内容与原接口不同")
 	}
 }

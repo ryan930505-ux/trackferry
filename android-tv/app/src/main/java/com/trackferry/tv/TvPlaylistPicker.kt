@@ -1,9 +1,7 @@
 package com.trackferry.tv
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.window.Dialog
@@ -165,11 +163,12 @@ internal fun TvBatchAction(nas: NasConnection, tracks: List<NasTrack>, folder: T
     }
     Dialog(onDismissRequest = { if (!saving) { if (picking) picking = false else open = false } },
         properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(Modifier.fillMaxSize().background(DialogScrim), contentAlignment = Alignment.Center) {
-            Column(Modifier.fillMaxSize(.86f).glass(RoundedCornerShape(20.dp), GlassStyle.Dense).padding(18.dp),
+        CarScaled { GlassScrim({ if (!saving) { if (picking) picking = false else open = false } }) {
+            Column(Modifier.fillMaxSize(if (LocalCarFrame.current == null) .86f else .94f).glass(RoundedCornerShape(20.dp)).carPanel().padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val rows = choices.orEmpty()
                 if (picking) {
+                    CarBack { if (!saving) picking = false }
                     val ids = remember(selected) { rows.map { it.id }.filter { it in selected } }
                     TvPlaylistPicker(nas, PlaylistSong(SongRef(ids.first()), "已选 ${ids.size} 首曲库歌曲"), ids, { saving = it }) {
                         note = it
@@ -194,7 +193,7 @@ internal fun TvBatchAction(nas: NasConnection, tracks: List<NasTrack>, folder: T
                             TvButton("取消") { open = false }
                         }
                         LazyColumn(Modifier.weight(1f)) {
-                            keyedItems(rows, key = { it.id }) { track ->
+                            keyedItemsIndexed(rows, "pick_track", NasTrack::identity) { _, track ->
                                 val checked = track.id in selected
                                 FerryTile(Modifier.fillMaxWidth(), selected = checked, onClick = {
                                     note = ""
@@ -213,6 +212,6 @@ internal fun TvBatchAction(nas: NasConnection, tracks: List<NasTrack>, folder: T
                     }
                 }
             }
-        }
+        } }
     }
 }

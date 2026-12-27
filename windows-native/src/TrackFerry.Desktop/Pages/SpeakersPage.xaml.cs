@@ -65,6 +65,7 @@ public sealed partial class SpeakersPage : Page
     private int _aiLoadVersion;
     private readonly Dictionary<string, (ToggleSwitch Enabled, CheckBox Continuous)> _aiDeviceControls = new(StringComparer.OrdinalIgnoreCase);
     private readonly AlarmSourceOptions _alarmSources = new();
+    private readonly AlarmSongSelection _alarmSong = new();
     private AlarmSourceOption? _originalAlarmSource;
     private bool _settingAlarmKind;
     private bool _savingAlarm;
@@ -79,6 +80,7 @@ public sealed partial class SpeakersPage : Page
     public SpeakersPage()
     {
         InitializeComponent();
+        AlarmQueryBox.TextChanging += (_, _) => ResetAlarmSearch();
         foreach (var field in new[] { AiBaseUrlBox, AiModelBox, AiTriggerBox, AiOpenersBox, AiIdentityBox, AiPromptBox,
                                       AiVoiceUrlBox, AiVoiceModelBox, AiVoiceNameBox, AiVoiceStyleBox })
             field.TextChanged += (_, _) => UpdateAiSaveButton();
@@ -1000,7 +1002,8 @@ public sealed partial class SpeakersPage : Page
     }
 
     private void UpdateAlarmSaveButton()
-        => SaveAlarmBtn.IsEnabled = !_savingAlarm && !_alarmSources.Loading && _alarmSpeakers.Count > 0;
+        => SaveAlarmBtn.IsEnabled = !_savingAlarm && !_alarmSources.Loading && _alarmSpeakers.Count > 0 &&
+            (AlarmSongPanel.Visibility != Visibility.Visible || _alarmSong.Ready is not null);
 
     private void SetAlarmSource(AlarmSourceOption? original)
     {
@@ -1014,7 +1017,7 @@ public sealed partial class SpeakersPage : Page
 
     private async void OnAlarmSourceKindChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_settingAlarmKind || AlarmSourceTargetCombo is null) return;
+        if (_settingAlarmKind || AlarmSongPanel is null) return;
         var kind = (AlarmSourceKindCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "favorites";
         await PopulateAlarmSourceTargetsAsync(kind);
     }
@@ -1024,8 +1027,18 @@ public sealed partial class SpeakersPage : Page
         var version = _alarmSources.BeginLoad();
         UpdateAlarmSaveButton();
         AlarmSourceTargetCombo.Items.Clear();
-        AlarmSourceTargetCombo.Visibility = kind == "favorites" ? Visibility.Collapsed : Visibility.Visible;
+        AlarmSourceTargetCombo.Visibility = kind is "list" or "chart" ? Visibility.Visible : Visibility.Collapsed;
         var original = _originalAlarmSource?.Category == kind ? _originalAlarmSource : null;
+        AlarmSongPanel.Visibility = kind == "track" ? Visibility.Visible : Visibility.Collapsed;
+        _alarmSong.Reset(original);
+        AlarmQueryBox.Text = string.Empty;
+        ResetAlarmSearch();
+        if (kind == "track")
+        {
+            _alarmSources.Complete(version, [], null);
+            UpdateAlarmSaveButton();
+            return;
+        }
         var choices = new List<AlarmSourceOption>();
         var failed = false;
         try { await LoadAlarmChoicesAsync(kind, choices); }
@@ -1062,34 +1075,65 @@ public sealed partial class SpeakersPage : Page
                 }
             }
         }
-        else if (kind is "track" or "online")
+    }
+
+    private int ResetAlarmSearch()
+    {
+        var version = _alarmSong.BeginSearch();
+        AlarmHits.ItemsSource = null;
+        AlarmSearchStatus.Visibility = Visibility.Collapsed;
+        AlarmSearchBtn.IsEnabled = !string.IsNullOrWhiteSpace(AlarmQueryBox.Text);
+        AlarmSongStatus.Text = _alarmSong.Ready is { } song ? $"已选：{song.Label}" : "请搜索并选择一首歌";
+        UpdateAlarmSaveButton();
+        return version;
+    }
+
+    private async void OnAlarmQueryKeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
+    {
+        if (e.Key != global::Windows.System.VirtualKey.Enter) return;
+        e.Handled = true;
+        await SearchAlarmSongsAsync();
+    }
+
+    private async void OnAlarmSearchClick(object sender, RoutedEventArgs e) => await SearchAlarmSongsAsync();
+
+    private async Task SearchAlarmSongsAsync()
+    {
+        var query = AlarmQueryBox.Text.Trim();
+        if (query.Length == 0 || !AlarmSearchBtn.IsEnabled) return;
+        var version = ResetAlarmSearch();
+        AlarmSearchBtn.IsEnabled = false;
+        AlarmSearchStatus.Text = "正在搜索…";
+        AlarmSearchStatus.Visibility = Visibility.Visible;
+        try
         {
-            var repository = _services.ActiveRepository;
-            IReadOnlyList<TrackItem> tracks;
-            if (repository is TrackFerry.CoreBridge.Data.CoreMusicRepository core)
-            {
-                var page = await core.GetLibraryPageAsync(null, 100);
-                tracks = page.Rows;
-            }
-            else
-            {
-                tracks = (await repository.GetLibraryTracksAsync()).Take(100).ToArray();
-            }
-            foreach (var tr in tracks)
-            {
-                var lbl = $"{tr.Title} - {tr.ArtistName}";
-                if (long.TryParse(tr.Id, out var numId) && numId > 0)
-                {
-                    var refJson = JsonSerializer.Serialize(new { track_id = numId, title = tr.Title, artist = tr.ArtistName });
-                    choices.Add(new("track", refJson, lbl));
-                }
-                else
-                {
-                    var refJson = JsonSerializer.Serialize(new { source = tr.EffectiveSourceKey, key = tr.Id, title = tr.Title, artist = tr.ArtistName });
-                    choices.Add(new("online", refJson, lbl));
-                }
-            }
+            var result = await _services.ActiveRepository.SearchAsync(query);
+            if (!_alarmSong.IsCurrent(version)) return;
+            var hits = result.LocalTracks.Where(t => t.CanPlay).Select(t => AlarmSourceOption.FromSong(t, online: false))
+                .Concat(result.OnlineTracks.Where(t => t.CanPlay).Select(t => AlarmSourceOption.FromSong(t, online: true))).ToList();
+            AlarmHits.ItemsSource = hits;
+            var errors = string.Join(" · ", new[] { result.LibraryError, result.OnlineError }.Where(x => !string.IsNullOrWhiteSpace(x)));
+            AlarmSearchStatus.Text = errors.Length > 0 ? errors : hits.Count == 0 ? "没找到歌曲，请换个关键词" : "";
+            AlarmSearchStatus.Visibility = AlarmSearchStatus.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         }
+        catch (Exception ex)
+        {
+            if (_alarmSong.IsCurrent(version)) AlarmSearchStatus.Text = $"搜索失败：{ex.Message}";
+        }
+        finally { if (_alarmSong.IsCurrent(version)) AlarmSearchBtn.IsEnabled = true; }
+    }
+
+    private async void OnAlarmHitClick(object sender, ItemClickEventArgs e)
+    {
+        if (e.ClickedItem is not AlarmSourceOption song || !AlarmHits.Items.Contains(song)) return;
+        var selection = _alarmSong.SelectAsync(song, json => _services.ApiClient.PrepareAlarmAsync(json));
+        UpdateAlarmSaveButton();
+        if (!selection.IsCompleted) AlarmSongStatus.Text = $"已选：{song.Label} · 正在核验并缓存在线音源…";
+        var result = await selection;
+        if (result is null) return;
+        AlarmSongStatus.Text = result.Ok ? $"已选：{song.Label} · {result.Message}"
+            : $"{song.Label} 准备失败：{result.Message}。再次点击这首歌可重试。";
+        UpdateAlarmSaveButton();
     }
 
     private async void OnCreateAlarmClick(object sender, RoutedEventArgs e)
@@ -1118,6 +1162,13 @@ public sealed partial class SpeakersPage : Page
         {
             sourceRef = saved.RefJson;
             sourceLabel = saved.Label;
+        }
+        else if (sourceKind == "track")
+        {
+            if (_alarmSong.Ready is not { } song) return;
+            sourceKind = song.Kind;
+            sourceRef = song.RefJson;
+            sourceLabel = song.Label;
         }
         else if (sourceKind != "favorites")
         {

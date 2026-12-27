@@ -45,6 +45,7 @@ public interface ITrackFerryApiClient : IDisposable
     // 3. 音乐闹钟
     Task<IReadOnlyList<SpeakerAlarm>> GetAlarmsAsync(CancellationToken ct = default);
     Task<ApiActionResult> ToggleAlarmAsync(long alarmId, bool enabled, CancellationToken ct = default);
+    Task<ApiActionResult> PrepareAlarmAsync(string sourceRef, CancellationToken ct = default);
     Task<ApiActionResult> CreateAlarmAsync(string name, string deviceId, int hour, int minute, string repeatKind, string sourceLabel, int volume, CancellationToken ct = default, int weekdaysMask = 0b0111110, string sourceKind = "favorites", bool shuffle = true, string endMode = "duration", int endValue = 30, bool restoreVolume = true, bool fallbackTone = true, string conflictMode = "interrupt", string sourceRef = "");
     Task<ApiActionResult> UpdateAlarmAsync(long alarmId, AlarmDraftModel draft, CancellationToken ct = default);
     Task<ApiActionResult> DeleteAlarmAsync(long alarmId, CancellationToken ct = default);

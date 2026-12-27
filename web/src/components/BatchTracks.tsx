@@ -13,6 +13,7 @@ export interface TrackSelection {
 }
 
 export interface BatchTrackController {
+  buttonRef: React.RefObject<HTMLButtonElement | null>;
   active: boolean;
   selected: ReadonlySet<number>;
   selectedCount: number;
@@ -33,7 +34,7 @@ export interface BatchTrackController {
 }
 
 const selectGlyph = (
-  <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+  <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <rect x="3" y="3.5" width="14" height="13" rx="3" />
     <path d="m7 10 2.2 2.2L13.5 8" />
   </svg>
@@ -46,6 +47,7 @@ const listAddGlyph = (
 );
 
 export function useTrackSelection(tracks: readonly { id: number }[], resetKey = '', scope = ''): BatchTrackController {
+  const buttonRef = useRef<HTMLButtonElement>(null);
   const [active, setActive] = useState(false);
   const [selected, setSelected] = useState<Set<number>>(() => new Set());
   const [refused, setRefused] = useState(0);
@@ -97,6 +99,7 @@ export function useTrackSelection(tracks: readonly { id: number }[], resetKey = 
   const selection = useMemo<TrackSelection>(() => ({ active, selected, onToggle: toggle }), [active, selected, toggle]);
 
   return {
+    buttonRef,
     active,
     selected,
     selectedCount: orderedIds.length,
@@ -118,8 +121,9 @@ export function BatchSelectButton({ batch, className = '' }: { batch: BatchTrack
   if (batch.totalCount === 0) return null;
   return (
     <button
+      ref={batch.buttonRef}
       type="button"
-      className={`batch-toggle-btn ${batch.active ? 'on' : ''} ${className}`.trim()}
+      className={`catalog-sort batch-toggle ${className}`.trim()}
       aria-pressed={batch.active}
       onClick={batch.active ? batch.exit : batch.enter}
     >
@@ -133,7 +137,14 @@ export function BatchActionBar({ batch }: { batch: BatchTrackController }) {
   const [pending, setPending] = useState<SongRef[] | null>(null);
   const adding = pending !== null;
   const [toast, say] = useToast();
-  const { active, exit, refused } = batch;
+  const { active, exit, refused, buttonRef } = batch;
+  const cancel = useCallback(() => {
+    exit();
+    // 等操作条卸载、歌曲行移除 tabIndex 后，只接回丢失的焦点。
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) buttonRef.current?.focus({ preventScroll: true });
+    });
+  }, [exit, buttonRef]);
 
   useEffect(() => {
     if (!active) {
@@ -142,11 +153,11 @@ export function BatchActionBar({ batch }: { batch: BatchTrackController }) {
     }
     if (adding) return; // 弹窗自己处理 Esc
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.defaultPrevented) exit();
+      if (e.key === 'Escape' && !e.defaultPrevented && !document.querySelector('dialog[open]')) cancel();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [active, exit, adding]);
+  }, [active, cancel, adding]);
 
   useEffect(() => {
     if (refused > 0) say({ tone: 'bad', text: `一次最多选 ${MAX_BATCH_SONGS.toLocaleString('zh-CN')} 首，先加入这些，再选剩下的` });
@@ -157,35 +168,25 @@ export function BatchActionBar({ batch }: { batch: BatchTrackController }) {
     say(null);
     setPending(batch.selectedSongs);
   };
-  const scope = batch.scope ? `全选${batch.scope}` : '全选';
+  const count = batch.selectedCount.toLocaleString('zh-CN');
 
   return (
     <>
       {batch.active && !adding && createPortal(
-        <div className="batch-bar glass" role="region" aria-label="批量操作">
-          <div className="batch-bar-info">
-            <strong className="num" aria-live="polite">
-              已选 {batch.selectedCount.toLocaleString('zh-CN')} 首
-              {batch.atLimit && <small>已到上限</small>}
-            </strong>
-            <button type="button" className="batch-bar-link" onClick={batch.toggleAll}>
-              {batch.allSelected ? '取消全选' : `${scope} ${batch.totalCount.toLocaleString('zh-CN')} 首`}
-            </button>
-          </div>
-          <div className="batch-bar-acts">
-            <button type="button" className="btn btn-small btn-quiet" onClick={exit}>取消</button>
-            <button
-              type="button"
-              className="btn btn-small btn-primary"
-              disabled={batch.selectedCount === 0}
-              onClick={openAdd}
-            >
-              {listAddGlyph}
-              <span>加入歌单</span>
-            </button>
-          </div>
+        <div className="batch-bar glass dock-glass" role="region" aria-label="批量操作">
+          <strong className="num" aria-live="polite">
+            已选 {count} 首{batch.atLimit && <small>已到上限</small>}
+          </strong>
+          <button type="button" className="btn btn-quiet batch-bar-all" onClick={batch.toggleAll}>
+            {batch.allSelected ? '取消全选' : <>全选{batch.scope}<span className="num">{batch.totalCount.toLocaleString('zh-CN')} 首</span></>}
+          </button>
+          <button type="button" className="btn btn-quiet" onClick={cancel}>取消</button>
+          <button type="button" className="btn btn-primary" disabled={batch.selectedCount === 0} onClick={openAdd}>
+            {listAddGlyph}加入歌单
+          </button>
         </div>,
-        document.body,
+        // 放进页面外壳，和底部播放条吃同一套玻璃、安全区规则。
+        document.querySelector('.shell') ?? document.body,
       )}
       {pending && (
         <AddToSheet
@@ -250,12 +251,12 @@ export function FolderAddAllButton({
     <>
       <button
         type="button"
-        className="btn btn-small btn-quiet folder-add-all-btn"
+        className="btn btn-small"
         disabled={busy}
         onClick={() => void open()}
       >
         {busy ? <span className="spinner spinner-tiny" aria-hidden="true" /> : listAddGlyph}
-        <span>加入歌单</span>
+        加入歌单
       </button>
       {songs && (
         <AddToSheet

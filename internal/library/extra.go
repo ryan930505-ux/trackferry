@@ -368,7 +368,7 @@ func (l *Library) folderName(dir string, given map[string]string) string {
 		}
 	}
 	for _, t := range l.index().rows { // the music folder may be offline now
-		if t.GUID == "" {
+		if !t.Remote() {
 			taken[strings.ToLower(t.Root)] = true
 		}
 	}
@@ -426,7 +426,7 @@ func (l *Library) keepEmptyExtra(ctx context.Context, f ExtraFolder, indexed, fo
 // holdsFolder reports whether songs of an extra folder are known.
 func holdsFolder(known map[string]store.TrackRow, name string) bool {
 	for p, t := range known {
-		if t.GUID == "" && strings.HasPrefix(p, name+"/") {
+		if !t.Remote() && strings.HasPrefix(p, name+"/") {
 			return true
 		}
 	}

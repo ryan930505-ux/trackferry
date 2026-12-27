@@ -255,6 +255,10 @@ func (s *Server) answerSession(w http.ResponseWriter, r *http.Request, code int,
 	out.Window, out.Skipped, out.Resumed = s.showSongs(window), skipped, resumed
 	if whole {
 		out.Source, out.Follow = source, st.Origin.Follow
+		if st.Origin.Source == nil {
+			writeListJSON(w, r, out.Total, out)
+			return
+		}
 	}
 	writeJSON(w, code, out)
 }

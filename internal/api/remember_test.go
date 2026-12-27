@@ -10,6 +10,7 @@ import (
 )
 
 func TestSessionLasts(t *testing.T) {
+	t.Parallel()
 	s, _ := newServer(t)
 	if err := s.Store.SetAdminCredential(t.Context(), store.AdminCredential{Hash: []byte("h"), Salt: []byte("s"), Iterations: 1}, false); err != nil {
 		t.Fatal(err)

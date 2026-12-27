@@ -13,6 +13,7 @@ import (
 )
 
 func TestLocalRouting(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	for _, n := range []string{"周杰伦 - 晴天", "Beyond - 海阔天空", "信乐团 - 海阔天空", "南征北战 - 我的天空", "汪峰 - 怒放的生命", "林渡舟 - 你的梦里的海"} {

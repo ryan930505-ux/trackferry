@@ -1,0 +1,6 @@
+[
+  {"quality":"original","codec":"","format":"mp3","kbps":320},
+  {"quality":"320","codec":"mp3","format":"mp3","kbps":320},
+  {"quality":"192","codec":"aac","format":"mp3","kbps":320},
+  {"quality":"128","codec":"mp3","format":"mp3","kbps":320}
+]

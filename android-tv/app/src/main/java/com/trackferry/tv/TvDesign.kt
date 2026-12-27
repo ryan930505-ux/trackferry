@@ -1,13 +1,8 @@
 package com.trackferry.tv
 
+import androidx.compose.runtime.DisposableEffect
 import android.graphics.Bitmap
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.StartOffset
-import androidx.compose.animation.core.StartOffsetType
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -68,10 +63,7 @@ internal fun TrackTitle(title: String, current: Boolean, playing: Boolean, size:
 
 @Composable
 private fun TrackSoundBars() {
-    val animation = rememberInfiniteTransition(label = "current track")
-    val first by animation.animateFloat(.2f, 1f, infiniteRepeatable(tween(1100), RepeatMode.Reverse), label = "first bar")
-    val middle by animation.animateFloat(.2f, 1f, infiniteRepeatable(tween(780), RepeatMode.Reverse), label = "middle bar")
-    val last by animation.animateFloat(.2f, 1f, infiniteRepeatable(tween(940), RepeatMode.Reverse, StartOffset(400, StartOffsetType.FastForward)), label = "last bar")
+    val elapsed = rememberClock(true, indicator = true)
     Canvas(Modifier.size(width = 11.dp, height = 12.dp)) {
         val width = 2.5.dp.toPx()
         fun bar(x: Float, level: Float) {
@@ -79,9 +71,10 @@ private fun TrackSoundBars() {
             drawRect(CurrentTrackInk, Offset(x, size.height - height), Size(width, height))
         }
         val end = size.width - width
-        bar(0f, first)
-        bar(end / 2, middle)
-        bar(end, last)
+        val t = elapsed.floatValue
+        bar(0f, .2f + .8f * reverseTween(t, 1.1f))
+        bar(end / 2, .2f + .8f * reverseTween(t, .78f))
+        bar(end, .2f + .8f * reverseTween(t + .4f, .94f))
     }
 }
 
@@ -125,12 +118,14 @@ internal fun rememberSongArt(nas: NasConnection?, id: String, title: String, art
     var cover by remember(nas, id, title, artist, large) {
         mutableStateOf(nas?.peekSongArt(id, title, artist, album, large, quick))
     }
-    LaunchedEffect(nas, id, title, artist, large) {
+    val offline = LocalCarFrame.current != null && carOffline()
+    LaunchedEffect(nas, id, title, artist, large, offline) {
         if (nas == null) return@LaunchedEffect
         nas.peekSongArt(id, title, artist, album, large, quick)?.let { cover = it; return@LaunchedEffect }
         if (quick) kotlinx.coroutines.delay(45)
         try {
             cover = withContext(ArtIO) {
+                if (offline) return@withContext CarStore.picture(CarStore.artName(id, title, artist, album), if (large) 600 else 160)
                 (if (id.isNotBlank()) nas.artwork(id, large) else null)
                     ?: nas.findArtwork(title, artist, album, large, quick)
             }
@@ -168,6 +163,7 @@ internal fun FerryBrand() {
 internal fun TideBackdrop(tone: Color, playback: Boolean = false) {
     val rich = remember(tone) { enrichStageTone(tone) }
     val washState = animateColorAsState(rich, tween(520), label = "cover tone")
+    DisposableEffect(washState) { PageLight.wash = washState; onDispose { } }
     Box(
         Modifier.fillMaxSize().drawWithCache {
             val leftScrim = Brush.horizontalGradient(
@@ -178,24 +174,21 @@ internal fun TideBackdrop(tone: Color, playback: Boolean = false) {
                 listOf(Color.Transparent, StageVoid.copy(alpha = .36f), StageVoid.copy(alpha = .60f)),
                 startY = size.height * .55f,
             )
+            if (size.isEmpty()) return@drawWithCache onDrawBehind {}
+            val wash = washState.value
+            val secondary = shiftHue(wash, 36f)
+            val top = Brush.radialGradient(
+                listOf(wash.copy(alpha = .78f), wash.copy(alpha = .34f), Color.Transparent),
+                Offset(size.width * .84f, size.height * .05f), size.width * .88f,
+            )
+            val bottom = Brush.radialGradient(
+                listOf(secondary.copy(alpha = .50f), secondary.copy(alpha = .18f), Color.Transparent),
+                Offset(size.width * .16f, size.height * .96f), size.width * .84f,
+            )
             onDrawBehind {
-                val wash = washState.value
-                val secondary = shiftHue(wash, 36f)
                 drawRect(StageVoid)
-                drawRect(
-                    Brush.radialGradient(
-                        listOf(wash.copy(alpha = .78f), wash.copy(alpha = .34f), Color.Transparent),
-                        Offset(size.width * .84f, size.height * .05f),
-                        size.width * .88f,
-                    ),
-                )
-                drawRect(
-                    Brush.radialGradient(
-                        listOf(secondary.copy(alpha = .50f), secondary.copy(alpha = .18f), Color.Transparent),
-                        Offset(size.width * .16f, size.height * .96f),
-                        size.width * .84f,
-                    ),
-                )
+                drawRect(top)
+                drawRect(bottom)
                 drawRect(leftScrim)
                 drawRect(bottomScrim)
             }

@@ -614,6 +614,7 @@ internal fun AiModeConfigSheet(
     var triggersText by remember { mutableStateOf(draft.triggers.orEmpty().joinToString("、")) }
     var chatId by remember { mutableStateOf("openai") }
     var voiceId by remember { mutableStateOf("xiaoai") }
+    var modelFilter by remember { mutableStateOf("") }
     var modelOptions by remember { mutableStateOf<List<String>>(emptyList()) }
     var testText by remember { mutableStateOf("为什么黑胶唱片会有底噪？") }
     var testAnswer by remember { mutableStateOf<Pair<Double, String>?>(null) }
@@ -622,7 +623,7 @@ internal fun AiModeConfigSheet(
         mutableStateOf(initialSpeakerId.ifBlank { speakers.firstOrNull { it.isOnline }?.id ?: speakers.firstOrNull()?.id.orEmpty() })
     }
     var musicText by remember { mutableStateOf("帮我找一首歌，孙燕姿唱的，歌名好像有个「见」字。") }
-    var musicResult by remember { mutableStateOf<String?>(null) }
+    var musicResult by remember { mutableStateOf<JSONObject?>(null) }
     var busyLabel by remember { mutableStateOf("") }
     var feedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var streamReady by remember { mutableStateOf(true) }
@@ -638,9 +639,18 @@ internal fun AiModeConfigSheet(
     // 运行记录状态（AIHistory.tsx，支持 anchor 分页）
     var sessions by remember { mutableStateOf(if (com.trackferry.nativeapp.network.AdminApiHelper.isLive(app)) emptyList() else sandboxAiSessions(speakers)) }
     var historyPage by remember { mutableStateOf(1) }
-    var historyAnchor by remember { mutableStateOf(0L) }
-    var historyHasMore by remember { mutableStateOf(false) }
+    var historyAnchor by remember { mutableStateOf(0L) } // 0 是一直看最新的
+    var historyShown by remember { mutableStateOf(0L) } // 服务端答的，翻页时才用
+    var historyPages by remember { mutableStateOf(1) }
+    var historyTotal by remember { mutableStateOf<Int?>(null) }
+    var historyRevision by remember { mutableStateOf(0) }
+    var historyError by remember { mutableStateOf<String?>(null) }
     var historyPaging by remember { mutableStateOf(false) }
+    var activeSessions by remember { mutableStateOf(emptyList<Pair<String, Int>>()) }
+    var ending by remember { mutableStateOf(false) }
+    var confirming by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    var detailError by remember { mutableStateOf<String?>(null) }
+    var detailRevision by remember { mutableStateOf(0) }
     var expandedSessionId by remember { mutableStateOf<Int?>(null) }
     var expandedTurnId by remember { mutableStateOf<Int?>(null) }
     val turnDetails = remember { androidx.compose.runtime.mutableStateMapOf<Int, AiTurnSummary>() }
@@ -742,29 +752,97 @@ internal fun AiModeConfigSheet(
         }
     }
 
-    // 切换到运行记录分页时自动加载并每 3.5 秒刷新第一页（保留已翻页更早会话）
-    LaunchedEffect(tab, app, configLoaded) {
-        if (!configLoaded || tab != "history" || !com.trackferry.nativeapp.network.AdminApiHelper.isLive(app)) return@LaunchedEffect
+    LaunchedEffect(tab, historyPage, historyRevision, configLoaded, isLive) {
+        if (!configLoaded || tab != "history" || !isLive) return@LaunchedEffect
+        historyPaging = true
         while (true) {
-            val res = aiRequestJson(app, "GET", "/history?page=1&anchor=0")
-            res.getOrNull()?.let { obj ->
-                obj.optJSONArray("items")?.let { arr ->
-                    val page1 = parseAiHistory(arr)
-                    if (historyPage <= 1) {
-                        sessions = page1
-                    } else {
-                        val page1Ids = page1.map { it.id }.toSet()
-                        sessions = page1 + sessions.filterNot { it.id in page1Ids }
-                    }
-                }
-                if (historyPage <= 1) {
-                    val anc = obj.optLong("anchor", 0L)
-                    if (anc > 0L) historyAnchor = anc
-                    historyHasMore = hasMoreAiHistory(obj)
-                }
-            }
+            aiRequestJson(app, "GET", "/history?page=$historyPage&anchor=$historyAnchor").onSuccess { obj ->
+                sessions = parseAiHistory(obj.optJSONArray("items") ?: JSONArray())
+                historyTotal = obj.optInt("total", sessions.size)
+                historyPages = obj.optInt("pages", 1).coerceAtLeast(1)
+                historyShown = obj.optLong("anchor")
+                val live = obj.optJSONArray("active_sessions")
+                activeSessions = if (live == null) sessions.filter { it.active }.map { it.deviceId to it.id }
+                else (0 until live.length()).mapNotNull { i -> live.optJSONObject(i)?.let { it.optString("device") to it.optInt("session") } }
+                if (confirming !in activeSessions) confirming = null
+                historyError = null
+            }.onFailure { historyError = it.message ?: "读取运行记录失败" }
+            historyPaging = false
             kotlinx.coroutines.delay(3500L)
         }
+    }
+    fun page(number: Int, latest: Boolean = false) {
+        expandedSessionId = null
+        expandedTurnId = null
+        historyAnchor = if (latest) 0L else historyShown
+        historyPage = number
+        historyRevision++
+    }
+    // 进行中的那轮每次有进展就重读，已经结束的不再读
+    val openTurn = expandedTurnId?.let { id -> sessions.firstNotNullOfOrNull { group -> group.turns.find { it.id == id } } }
+    LaunchedEffect(tab, expandedTurnId, openTurn?.stage, openTurn?.elapsedMs, detailRevision) {
+        val id = expandedTurnId ?: return@LaunchedEffect
+        detailError = null
+        val turn = openTurn ?: return@LaunchedEffect
+        if (tab != "history" || !isLive || turnDetails[id]?.let { it.stage == turn.stage && it.elapsedMs == turn.elapsedMs } == true) return@LaunchedEffect
+        aiRequestJson(app, "GET", "/history/${turn.id}").onSuccess { d ->
+            val evArr = d.optJSONArray("events")
+            val baseAt = turn.atMs.takeIf { it > 0L }
+                ?: evArr?.optJSONObject(0)?.optLong("at", 0L)
+                ?: 0L
+            val evs = buildList {
+                if (evArr != null) {
+                    for (k in 0 until evArr.length()) {
+                        val e = evArr.optJSONObject(k) ?: continue
+                        val at = e.optLong("at", 0L)
+                        val delta = if (at > 0L && baseAt > 0L) (at - baseAt).coerceAtLeast(0L).toInt() else e.optInt("elapsed_ms", 0)
+                        add(Triple(delta, e.optString("stage"), e.optString("note").ifBlank { e.optString("detail") }))
+                    }
+                }
+            }
+            val modelsArr = d.optJSONArray("models")
+            var parsedModel = turn.modelLabel
+            var parsedAnswer = turn.answer
+            if (modelsArr != null && modelsArr.length() > 0) {
+                val modelParts = mutableListOf<String>()
+                val answerParts = mutableListOf<String>()
+                for (mIdx in 0 until modelsArr.length()) {
+                    val m = modelsArr.optJSONObject(mIdx) ?: continue
+                    val mName = m.optString("model")
+                    val mMs = m.optLong("ms", 0L)
+                    if (mName.isNotBlank()) {
+                        modelParts.add(if (mMs > 0L) "$mName（${mMs}ms）" else mName)
+                    }
+                    val mText = m.optString("text")
+                    val mErr = m.optString("error")
+                    if (mText.isNotBlank()) answerParts.add(mText)
+                    else if (mErr.isNotBlank()) answerParts.add("错误：$mErr")
+                }
+                if (modelParts.isNotEmpty()) parsedModel = modelParts.joinToString(" → ")
+                if (answerParts.isNotEmpty()) parsedAnswer = answerParts.joinToString("\n")
+            }
+            val speechArr = d.optJSONArray("speech")
+            var parsedSpeech = turn.speechText
+            if (speechArr != null && speechArr.length() > 0) {
+                val spParts = mutableListOf<String>()
+                for (sIdx in 0 until speechArr.length()) {
+                    val sp = speechArr.optJSONObject(sIdx) ?: continue
+                    val spText = sp.optString("text")
+                    val spVoice = sp.optString("voice").ifBlank { sp.optString("kind") }
+                    if (spText.isNotBlank()) {
+                        spParts.add(if (spVoice.isNotBlank()) "[$spVoice] $spText" else spText)
+                    }
+                }
+                if (spParts.isNotEmpty()) parsedSpeech = spParts.joinToString("\n")
+            }
+            turnDetails[turn.id] = turn.copy(
+                question = d.optString("question", turn.question),
+                answer = parsedAnswer,
+                modelLabel = parsedModel,
+                speechText = parsedSpeech,
+                events = evs.ifEmpty { turn.events },
+            )
+        }.onFailure { detailError = it.message ?: "读取这轮详情失败" }
     }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
@@ -949,20 +1027,10 @@ internal fun AiModeConfigSheet(
                                     )
                                 },
                             )
-                            if (chatId == "mimo") {
-                                Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp)) {
-                                    listOf(
-                                        "按量付费" to "https://api.xiaomimimo.com/v1",
-                                        "Token Plan" to "https://token-plan-cn.xiaomimimo.com/v1",
-                                    ).forEach { (label, addr) ->
-                                        PwaButton(
-                                            text = label,
-                                            kind = if (draft.chat.url == addr) PwaBtnKind.Primary else PwaBtnKind.Default,
-                                            small = true,
-                                            enabled = editEnabled,
-                                            onClick = { draft = draft.copy(chat = draft.chat.copy(url = addr)) },
-                                        )
-                                    }
+                            if (chatId == "mimo") MiMoPlan(draft.chat.url, editEnabled) { addr ->
+                                if (draft.chat.url != addr) {
+                                    modelOptions = emptyList()
+                                    draft = draft.copy(chat = draft.chat.copy(url = addr, key = "", hasKey = false))
                                 }
                             }
                             AiLabeledTextField("服务地址", draft.chat.url, "https://example.com/v1", fieldColors, enabled = editEnabled) {
@@ -1046,12 +1114,11 @@ internal fun AiModeConfigSheet(
                                 )
                             }
                             if (modelOptions.isNotEmpty()) {
-                                AiLabeledPick(
-                                    title = "快速选用模型",
-                                    options = modelOptions,
-                                    selected = draft.chat.model.ifBlank { modelOptions.first() },
-                                    enabled = editEnabled,
-                                    onSelect = { draft = draft.copy(chat = draft.chat.copy(model = it)) },
+                                AiLabeledTextField("筛选模型", modelFilter, "筛选模型", fieldColors, enabled = editEnabled) { modelFilter = it }
+                                val choices = modelOptions.filter { it.contains(modelFilter.trim(), ignoreCase = true) }
+                                if (choices.isNotEmpty()) AiLabeledPick(
+                                    title = "从列表选", options = choices, selected = draft.chat.model.ifBlank { choices.first() },
+                                    enabled = editEnabled, onSelect = { draft = draft.copy(chat = draft.chat.copy(model = it)) },
                                 )
                             }
                             Row(
@@ -1191,6 +1258,9 @@ internal fun AiModeConfigSheet(
                             val voiceNote = AI_VOICE_PRESETS.firstOrNull { it.id == voiceId }?.note.orEmpty()
                             if (voiceNote.isNotBlank()) {
                                 Text(voiceNote, color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
+                            }
+                            if (draft.speech.kind == "mimo") MiMoPlan(draft.speech.url, editEnabled) { addr ->
+                                if (addr != draft.speech.url) draft = draft.copy(speech = draft.speech.copy(url = addr, key = "", hasKey = false))
                             }
                             if (draft.speech.kind != "xiaoai") {
                                 AiLabeledTextField("语音服务地址", draft.speech.url, "https://example.com/v1", fieldColors, enabled = editEnabled) {
@@ -1344,17 +1414,23 @@ internal fun AiModeConfigSheet(
                                 musicText = it.take(400)
                                 musicResult = null
                             }
+                            val available = speakers.filter { it.inAccount }
+                            Text("发起对话的音箱", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
+                            SettingPickIndexButton(available.map { it.name }.ifEmpty { listOf("暂无音箱") },
+                                available.indexOfFirst { it.id == previewDeviceId }.coerceAtLeast(0),
+                                { idx -> previewDeviceId = available[idx].id; musicResult = null }, enabled = editEnabled && available.isNotEmpty())
                             PwaButton(
                                 text = if (busyLabel == "试找歌曲") "试找中…" else "试找歌曲",
                                 kind = PwaBtnKind.Default,
                                 small = true,
-                                enabled = musicText.isNotBlank() && busyLabel.isEmpty(),
+                                enabled = draft.chat.model.isNotBlank() && musicText.isNotBlank() && busyLabel.isEmpty(),
                                 onClick = {
                                     busyLabel = "试找歌曲"
+                                    musicResult = null
                                     scope.launch {
                                         if (!com.trackferry.nativeapp.network.AdminApiHelper.isLive(app)) {
                                             busyLabel = ""
-                                            musicResult = "演示结果：命中曲库《遇见》· 孙燕姿（本地 FLAC），将推送至当前音箱。"
+                                            musicResult = JSONObject().put("text", "演示结果：命中曲库《遇见》· 孙燕姿")
                                             return@launch
                                         }
                                         val res = aiRequestJson(
@@ -1364,27 +1440,11 @@ internal fun AiModeConfigSheet(
                                             JSONObject()
                                                 .put("chat", chatJson(draft.chat))
                                                 .put("text", musicText.trim())
-                                                .put("device", previewDeviceId),
+                                                .put("device", available.firstOrNull { it.id == previewDeviceId }?.id ?: available.firstOrNull()?.id.orEmpty()),
                                         )
                                         busyLabel = ""
                                         res.onSuccess { obj ->
-                                            val say = obj.optString("say").ifBlank { obj.optString("text") }
-                                            val cands = obj.optJSONArray("candidates")
-                                            val candLines = buildList {
-                                                if (cands != null) {
-                                                    for (i in 0 until cands.length()) {
-                                                        val c = cands.optJSONObject(i) ?: continue
-                                                        val t = c.optString("title")
-                                                        val a = c.optString("artist")
-                                                        val src = c.optString("source")
-                                                        if (t.isNotBlank()) add("${i + 1}. 《$t》${if (a.isNotBlank()) " · $a" else ""}${if (src.isNotBlank()) "（$src）" else ""}")
-                                                    }
-                                                }
-                                            }
-                                            musicResult = listOfNotNull(
-                                                say.takeIf { it.isNotBlank() },
-                                                candLines.takeIf { it.isNotEmpty() }?.joinToString("\n"),
-                                            ).joinToString("\n").ifBlank { "已完成找歌探测" }
+                                            musicResult = obj
                                             feedback = null
                                         }.onFailure { err ->
                                             feedback = false to (err.message ?: "试找歌曲失败")
@@ -1393,16 +1453,25 @@ internal fun AiModeConfigSheet(
                                 },
                             )
                             Text("试找会查曲库和目标设备，无需启动播放。", color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
-                            musicResult?.let { msg ->
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp))
-                                        .background(palette.teal.copy(alpha = 0.08f))
-                                        .padding(DesignTokens.Layout.dockBottomMarginDp),
-                                ) {
-                                    Text(msg, color = palette.inkBright, fontSize = DesignTokens.TypeSize.caption)
+                            musicResult?.let { result ->
+                                val candidates = result.optJSONArray("candidates") ?: JSONArray()
+                                for (i in 0 until candidates.length()) {
+                                    val item = candidates.optJSONObject(i) ?: continue
+                                    val source = item.optString("source")
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(item.optString("title"), color = palette.ink)
+                                            Text(listOf(item.optString("artist"), item.optString("album")).filter(String::isNotBlank).joinToString(" · "), color = palette.ink2)
+                                        }
+                                        if (source.isNotBlank()) {
+                                            SourceBadgeIcon(source, size = DesignTokens.Layout.gutterDp)
+                                            Text(com.trackferry.nativeapp.core.SourceCatalog.sourceDisplayName(source), color = palette.ink2)
+                                        }
+                                    }
                                 }
+                                val heading = if (result.optBoolean("tool")) "找歌结果" else "问答回复"
+                                Text(listOf(heading, result.optString("destination")).filter(String::isNotBlank).joinToString(" · "), color = palette.ink2)
+                                Text(result.optString("text").ifBlank { result.optString("say") }, color = palette.inkBright)
                             }
                         }
 
@@ -1495,78 +1564,33 @@ internal fun AiModeConfigSheet(
 
                         "history" -> {
                             AiSectionTitle("运行记录", "每次主动唤醒是一场会话。打开会话，再点一轮看完整回答和每一步。")
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text("最近 ${sessions.size} 次 AI 会话", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
-                                PwaButton(
-                                    text = "刷新最新",
-                                    kind = PwaBtnKind.Default,
-                                    small = true,
-                                    enabled = editEnabled,
-                                    onClick = {
+                            for (active in activeSessions) {
+                                val device = speakers.firstOrNull { it.id == active.first }?.name ?: "音箱"
+                                Text("$device · AI 模式中", color = palette.ink)
+                                if (active != confirming) PwaButton("结束问答", enabled = !ending, onClick = { confirming = active })
+                                else SettingConfirmBox("结束这次会话？", if (ending) "正在结束…" else "确认结束", onConfirm = {
+                                    if (!ending) {
+                                        ending = true
                                         scope.launch {
-                                            if (!com.trackferry.nativeapp.network.AdminApiHelper.isLive(app)) {
-                                                sessions = sandboxAiSessions(speakers)
-                                                historyPage = 1
-                                                historyAnchor = 0L
-                                                historyHasMore = false
-                                                feedback = true to "运行记录已刷新"
-                                                return@launch
-                                            }
-                                            aiRequestJson(app, "GET", "/history?page=1&anchor=0")
-                                                .onSuccess { obj ->
-                                                    val arr = obj.optJSONArray("items")
-                                                    if (arr != null) {
-                                                        sessions = parseAiHistory(arr)
-                                                    }
-                                                    historyPage = obj.optInt("page", 1)
-                                                    historyAnchor = obj.optLong("anchor", 0L)
-                                                    historyHasMore = hasMoreAiHistory(obj)
-                                                    feedback = true to "运行记录已刷新"
-                                                }
-                                                .onFailure { err ->
-                                                    feedback = false to (err.message ?: "刷新运行记录失败")
-                                                }
+                                            val id = java.net.URLEncoder.encode(active.first, "UTF-8").replace("+", "%20")
+                                            aiRequestJson(app, "DELETE", "/session/$id?session=${active.second}")
+                                                .onSuccess { confirming = null; historyRevision++ }
+                                                .onFailure { feedback = false to (it.message ?: "结束会话失败") }
+                                            ending = false
                                         }
-                                    },
-                                )
+                                    }
+                                }, onCancel = { if (!ending) confirming = null })
                             }
-                            if (historyHasMore) {
-                                PwaButton(
-                                    text = if (historyPaging) "正在加载更早会话…" else "加载更早会话",
-                                    kind = PwaBtnKind.Quiet,
-                                    small = true,
-                                    enabled = !historyPaging && editEnabled,
-                                    onClick = {
-                                        historyPaging = true
-                                        val nextPage = historyPage + 1
-                                        scope.launch {
-                                            aiRequestJson(app, "GET", "/history?page=$nextPage&anchor=$historyAnchor")
-                                                .onSuccess { obj ->
-                                                    val arr = obj.optJSONArray("items")
-                                                    if (arr != null) {
-                                                        val moreList = parseAiHistory(arr)
-                                                        val existingIds = sessions.map { it.id }.toSet()
-                                                        val fresh = moreList.filterNot { it.id in existingIds }
-                                                        sessions = sessions + fresh
-                                                        historyPage = obj.optInt("page", nextPage)
-                                                        historyHasMore = hasMoreAiHistory(obj) && fresh.isNotEmpty()
-                                                    } else {
-                                                        historyHasMore = false
-                                                    }
-                                                }
-                                                .onFailure { err ->
-                                                    feedback = false to (err.message ?: "加载更早会话失败")
-                                                }
-                                            historyPaging = false
-                                        }
-                                    },
-                                )
+                            Text(historyTotal?.let { "最近 $it 次 AI 会话" } ?: "记录未加载", color = palette.ink2)
+                            if (historyError != null) Text(historyError.orEmpty(), color = palette.bad)
+                            PwaButton(if (historyPaging) "正在读取…" else if (historyError != null) "重试" else "刷新最新",
+                                enabled = !historyPaging, onClick = { page(1, true) })
+                            if (historyPages > 1) Row(verticalAlignment = Alignment.CenterVertically) {
+                                PwaButton("上一页", small = true, enabled = historyPage > 1 && !historyPaging, onClick = { page(historyPage - 1) })
+                                Text("第 $historyPage / $historyPages 页", color = palette.ink2)
+                                PwaButton("下一页", small = true, enabled = historyPage < historyPages && !historyPaging, onClick = { page(historyPage + 1) })
                             }
-                            if (sessions.isEmpty()) {
+                            if (sessions.isEmpty() && !historyPaging && historyError == null) {
                                 Text("还没有运行记录。对已启用的音箱说进入口令即可试用。", color = palette.ink3, fontSize = DesignTokens.TypeSize.caption)
                             } else {
                                 sessions.forEach { group ->
@@ -1594,24 +1618,7 @@ internal fun AiModeConfigSheet(
                                                 Text(group.title, color = palette.inkBright, fontSize = DesignTokens.TypeSize.body, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                 Text("$devName · ${formatAiTime(group.atMs)}", color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
                                             }
-                                            if (group.active) {
-                                                PwaButton(
-                                                    text = "结束",
-                                                    kind = PwaBtnKind.Default,
-                                                    small = true,
-                                                    onClick = {
-                                                        scope.launch {
-                                                            val devEnc = java.net.URLEncoder.encode(group.deviceId, "UTF-8").replace("+", "%20")
-                                                            aiRequestJson(app, "DELETE", "/session/$devEnc?session=${group.id}")
-                                                                .onSuccess {
-                                                                    sessions = sessions.map { if (it.id == group.id) it.copy(active = false) else it }
-                                                                    feedback = true to "已结束当前问答会话"
-                                                                }
-                                                                .onFailure { err -> feedback = false to (err.message ?: "结束会话失败") }
-                                                        }
-                                                    },
-                                                )
-                                            }
+                                            if (group.active) Text("会话中", color = palette.ok)
                                             Text("${group.turns.size} 条记录", color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
                                             SvgPathIcon(
                                                 pathData = if (isOpen) "M6 15l6-6 6 6" else "M6 9l6 6 6-6",
@@ -1627,7 +1634,7 @@ internal fun AiModeConfigSheet(
                                                 verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
                                             ) {
                                                 group.turns.forEach { rawTurn ->
-                                                    val turn = turnDetails[rawTurn.id] ?: rawTurn
+                                                    val turn = turnDetails[rawTurn.id]?.copy(stage = rawTurn.stage, elapsedMs = rawTurn.elapsedMs) ?: rawTurn
                                                     val turnOpen = expandedTurnId == turn.id
                                                     Column(
                                                         modifier = Modifier
@@ -1637,68 +1644,6 @@ internal fun AiModeConfigSheet(
                                                             .clickable {
                                                                 val nextOpen = !turnOpen
                                                                 expandedTurnId = if (nextOpen) turn.id else null
-                                                                if (nextOpen && turn.answer.isBlank() && com.trackferry.nativeapp.network.AdminApiHelper.isLive(app)) {
-                                                                    scope.launch {
-                                                                        aiRequestJson(app, "GET", "/history/${turn.id}").onSuccess { d ->
-                                                                            val evArr = d.optJSONArray("events")
-                                                                            val baseAt = turn.atMs.takeIf { it > 0L }
-                                                                                ?: evArr?.optJSONObject(0)?.optLong("at", 0L)
-                                                                                ?: 0L
-                                                                            val evs = buildList {
-                                                                                if (evArr != null) {
-                                                                                    for (k in 0 until evArr.length()) {
-                                                                                        val e = evArr.optJSONObject(k) ?: continue
-                                                                                        val at = e.optLong("at", 0L)
-                                                                                        val delta = if (at > 0L && baseAt > 0L) (at - baseAt).coerceAtLeast(0L).toInt() else e.optInt("elapsed_ms", 0)
-                                                                                        add(Triple(delta, e.optString("stage"), e.optString("note").ifBlank { e.optString("detail") }))
-                                                                                    }
-                                                                                }
-                                                                            }
-                                                                            val modelsArr = d.optJSONArray("models")
-                                                                            var parsedModel = turn.modelLabel
-                                                                            var parsedAnswer = turn.answer
-                                                                            if (modelsArr != null && modelsArr.length() > 0) {
-                                                                                val modelParts = mutableListOf<String>()
-                                                                                val answerParts = mutableListOf<String>()
-                                                                                for (mIdx in 0 until modelsArr.length()) {
-                                                                                    val m = modelsArr.optJSONObject(mIdx) ?: continue
-                                                                                    val mName = m.optString("model")
-                                                                                    val mMs = m.optLong("ms", 0L)
-                                                                                    if (mName.isNotBlank()) {
-                                                                                        modelParts.add(if (mMs > 0L) "$mName（${mMs}ms）" else mName)
-                                                                                    }
-                                                                                    val mText = m.optString("text")
-                                                                                    val mErr = m.optString("error")
-                                                                                    if (mText.isNotBlank()) answerParts.add(mText)
-                                                                                    else if (mErr.isNotBlank()) answerParts.add("错误：$mErr")
-                                                                                }
-                                                                                if (modelParts.isNotEmpty()) parsedModel = modelParts.joinToString(" → ")
-                                                                                if (answerParts.isNotEmpty()) parsedAnswer = answerParts.joinToString("\n")
-                                                                            }
-                                                                            val speechArr = d.optJSONArray("speech")
-                                                                            var parsedSpeech = turn.speechText
-                                                                            if (speechArr != null && speechArr.length() > 0) {
-                                                                                val spParts = mutableListOf<String>()
-                                                                                for (sIdx in 0 until speechArr.length()) {
-                                                                                    val sp = speechArr.optJSONObject(sIdx) ?: continue
-                                                                                    val spText = sp.optString("text")
-                                                                                    val spVoice = sp.optString("voice").ifBlank { sp.optString("kind") }
-                                                                                    if (spText.isNotBlank()) {
-                                                                                        spParts.add(if (spVoice.isNotBlank()) "[$spVoice] $spText" else spText)
-                                                                                    }
-                                                                                }
-                                                                                if (spParts.isNotEmpty()) parsedSpeech = spParts.joinToString("\n")
-                                                                            }
-                                                                            turnDetails[turn.id] = turn.copy(
-                                                                                question = d.optString("question", turn.question),
-                                                                                answer = parsedAnswer,
-                                                                                modelLabel = parsedModel,
-                                                                                speechText = parsedSpeech,
-                                                                                events = evs.ifEmpty { turn.events },
-                                                                            )
-                                                                        }
-                                                                    }
-                                                                }
                                                             }
                                                             .padding(DesignTokens.Layout.playerCoverRadiusDp),
                                                         verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockCapsulePaddingDp),
@@ -1726,6 +1671,10 @@ internal fun AiModeConfigSheet(
                                                                 modifier = Modifier.padding(top = DesignTokens.Layout.trackCoverRadiusDp),
                                                                 verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
                                                             ) {
+                                                                if (detailError != null) {
+                                                                    Text(detailError.orEmpty(), color = palette.bad)
+                                                                    PwaButton("重试", small = true, onClick = { detailRevision++ })
+                                                                } else if (isLive && !turnDetails.containsKey(turn.id)) Text("正在读取这轮详情…", color = palette.ink2)
                                                                 if (turn.question.isNotBlank()) {
                                                                     Text("语音识别：${turn.question}", color = palette.ink2, fontSize = DesignTokens.TypeSize.micro)
                                                                 }
@@ -1763,6 +1712,7 @@ internal fun AiModeConfigSheet(
                         .height(DesignTokens.Glass.borderWidth)
                         .background(palette.line),
                 )
+                if (isDirty && busyLabel.isEmpty()) Text("有未保存的修改", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1934,4 +1884,17 @@ private fun AiSwitchRow(
             onCheckedChange = onCheckedChange,
         )
     }
+}
+
+@Composable
+private fun MiMoPlan(url: String, enabled: Boolean, select: (String) -> Unit) {
+    val context = LocalContext.current
+    val choices = listOf("按量付费" to "https://api.xiaomimimo.com/v1", "Token Plan" to "https://token-plan-cn.xiaomimimo.com/v1")
+    SegmentedRow(choices.map { it.first }, choices.firstOrNull { it.second == url }?.first.orEmpty(), enabled) { label ->
+        select(choices.first { it.first == label }.second)
+    }
+    PwaButton("小米官方语音指南 ↗", kind = PwaBtnKind.Quiet, small = true, onClick = {
+        val uri = android.net.Uri.parse("https://mimo.mi.com/docs/zh-CN/quick-start/usage-guide/audio/speech-synthesis-v2.5")
+        playbackResult { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri)) }
+    })
 }

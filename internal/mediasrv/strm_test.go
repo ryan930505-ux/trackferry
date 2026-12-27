@@ -3,6 +3,7 @@ package mediasrv
 import "testing"
 
 func TestEmbyUnprobedSTRMNotSkipped(t *testing.T) {
+	t.Parallel()
 	j, err := NewEmby(t.TempDir(), "test")
 	if err != nil {
 		t.Fatal(err)

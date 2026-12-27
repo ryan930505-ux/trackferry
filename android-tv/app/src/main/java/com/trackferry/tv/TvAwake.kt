@@ -1,6 +1,7 @@
 package com.trackferry.tv
 
 import android.content.Context
+import androidx.core.content.edit
 import android.view.WindowManager
 import androidx.activity.compose.LocalActivity
 import androidx.compose.runtime.Composable
@@ -22,7 +23,20 @@ internal object ScreenSettings {
     private val on = MutableStateFlow(true)
     val awake: StateFlow<Boolean> = on
 
-    fun load(context: Context) { on.value = context.getSharedPreferences("screen", Context.MODE_PRIVATE).getBoolean("awake", true) }
+    private val mode = MutableStateFlow(MotionMode.Auto)
+    val motion: StateFlow<MotionMode> = mode
+
+    fun load(context: Context) {
+        val disk = context.getSharedPreferences("screen", Context.MODE_PRIVATE)
+        on.value = disk.getBoolean("awake", true)
+        val saved = disk.getString("motion", null)
+        mode.value = MotionMode.entries.firstOrNull { it.name == saved } ?: MotionMode.Auto
+    }
+
+    fun choose(context: Context, motion: MotionMode) {
+        mode.value = motion
+        context.getSharedPreferences("screen", Context.MODE_PRIVATE).edit { putString("motion", motion.name) }
+    }
 
     fun choose(context: Context, awake: Boolean) {
         on.value = awake

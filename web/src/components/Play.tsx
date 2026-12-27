@@ -95,9 +95,10 @@ export const playGlyph = (
  *  in that order (and leaves the output so). */
 export function Play({ what, title, devices, label, ordered }: { what: Playback; title: string; devices: Device[]; label?: string; ordered?: string }) {
   const { target, output, busy, toast, go } = usePlayOn(devices);
+  const icon = busy ? <span className="spinner spinner-tiny" /> : playGlyph;
   return <span className={`play ${label ? 'play-label' : ''}`}>
-    <button type="button" className={label ? 'btn btn-small' : 'play-btn'} disabled={busy} aria-label={`播放${title}，${output}`} title={`播放到${output}`} onClick={() => go(what)}>
-      {busy ? <span className="spinner spinner-tiny" /> : playGlyph}
+    <button type="button" className={label ? 'btn btn-small' : 'play-hit'} disabled={busy} aria-label={`播放${title}，${output}`} title={`播放到${output}`} onClick={() => go(what)}>
+      {label ? icon : <span className="play-btn">{icon}</span>}
       {label}
     </button>
     {label && ordered && <InOrder folder={'collection' in what && what.collection.source === 'folder'} target={target} output={output} busy={busy} onPlay={() => go(what, true)} text={ordered} />}

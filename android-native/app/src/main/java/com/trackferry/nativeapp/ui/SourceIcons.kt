@@ -1,5 +1,8 @@
 package com.trackferry.nativeapp.ui
 
+import androidx.compose.runtime.LaunchedEffect
+import com.trackferry.nativeapp.network.AdminApiHelper
+import com.trackferry.nativeapp.TrackFerryApp
 import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.annotation.DrawableRes
@@ -16,7 +19,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,11 +40,25 @@ import com.trackferry.nativeapp.core.SourceCatalog
 import com.trackferry.nativeapp.design.DesignTokens
 import com.trackferry.nativeapp.design.LocalPalette
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private val decodedBadgeCache = ConcurrentHashMap<String, ImageBitmap>()
 
-private fun decodeBadgeDataUrl(dataUrl: String?): ImageBitmap? {
+@Composable
+private fun rememberBadge(dataUrl: String?): ImageBitmap? {
     if (dataUrl.isNullOrBlank()) return null
+    // 列表行复用时只显示当前来源的图，缓存没命中先用品牌图标。
+    return key(dataUrl) {
+        produceState(decodedBadgeCache[dataUrl]) {
+            if (value == null) value = withContext(Dispatchers.Default) { decodeBadgeDataUrl(dataUrl) }
+        }.value
+    }
+}
+
+// 同一页的多首歌可能同时请求同一个角标，只在后台串行解码。
+@Synchronized
+private fun decodeBadgeDataUrl(dataUrl: String): ImageBitmap? {
     decodedBadgeCache[dataUrl]?.let { return it }
     val comma = dataUrl.indexOf(',')
     if (comma < 0 || !dataUrl.startsWith("data:image/", ignoreCase = true)) return null
@@ -112,10 +130,10 @@ fun SourceBadgeIcon(
     val upstream = SourceCatalog.resolveOrigin(origin)
     val cornerRadius = size / 4f
     val customBadgeUrl = if (SourceCatalog.isServer(normSource)) SourceCatalog.badgeOf(normSource, catalog) else null
-    val customBitmap = remember(customBadgeUrl) { decodeBadgeDataUrl(customBadgeUrl) }
     val resolvedBrand = brand?.takeIf { it.isNotBlank() } ?: SourceCatalog.brandOf(normSource, catalog)
 
     if (isSrv && upstream != null) {
+        val customBitmap = rememberBadge(customBadgeUrl)
         val mainDrawable = platformDrawableRes(upstream)
         val cornerSize = size * 0.56f
         val cornerOffset = size * 0.12f
@@ -244,7 +262,7 @@ fun ServerBadgeIcon(
     modifier: Modifier = Modifier,
 ) {
     val cornerRadius = size / 4f
-    val customBitmap = remember(customBadgeUrl) { decodeBadgeDataUrl(customBadgeUrl) }
+    val customBitmap = rememberBadge(customBadgeUrl)
     if (customBitmap != null) {
         Image(
             bitmap = customBitmap,
@@ -338,4 +356,18 @@ private fun BuiltInTileIcon(
             }
         }
     }
+}
+
+/** [SourceCatalog.serversSaid]，还不知道服务器名字时先问一次；名字或开关变了跟着重画。 */
+@Composable
+internal fun rememberServersSaid(app: TrackFerryApp?): String {
+    val catalog by SourceCatalog.state.collectAsState()
+    val known = catalog.entries.keys.any(SourceCatalog::isServer)
+    LaunchedEffect(app, known) {
+        // 家庭成员读不到来源设置，就用默认的说法
+        if (!known) AdminApiHelper.requestJson(app, "GET", "/api/sources").onSuccess {
+            SourceCatalog.learnFromSourcesJson(it.optJSONArray("sources"), whole = true)
+        }
+    }
+    return SourceCatalog.serversSaid(catalog)
 }

@@ -11,6 +11,7 @@ import (
 )
 
 func TestRound(t *testing.T) {
+	t.Parallel()
 	var rows []store.TrackRow
 	for i := range 300 {
 		r := store.TrackRow{ID: int64(i + 1), Path: fmt.Sprint(i), Title: fmt.Sprint("歌", i), Artist: fmt.Sprint("歌手", i%20), Cover: "c", DurationMS: 200000, Tagged: true}
@@ -92,6 +93,7 @@ func TestRoundCache(t *testing.T) {
 }
 
 func TestFindRowsHasNoLimit(t *testing.T) {
+	t.Parallel()
 	var rows []store.TrackRow
 	for i := range listrules.LibraryPage * 3 {
 		rows = append(rows, store.TrackRow{ID: int64(i + 1), Path: fmt.Sprint(i), Title: fmt.Sprint("晴天", i), Artist: "示例歌手", Tagged: true})

@@ -181,11 +181,13 @@ func followWindow(t *testing.T, l *List, count int) {
 }
 
 func TestSessions(t *testing.T) {
+	t.Parallel()
 	sessiontest.Core(t, func(t *testing.T) sessiontest.Player { return &player{t: t} })
 }
 
 // 随便怎么操作：该在的歌不丢、不重，当前这首始终有效，存取后完全一样。
 func TestRandomEditsKeepEverySong(t *testing.T) {
+	t.Parallel()
 	for seed := range uint64(300) {
 		r := rand.New(rand.NewPCG(seed, 1))
 		pick := func(l *List) int { return l.Page(r.IntN(l.Len()), 1)[0].Slot }
@@ -319,6 +321,7 @@ func TestRandomEditsKeepEverySong(t *testing.T) {
 
 // 按重新展开的来源换列表：当前这首不动，还在的歌条目号不变。
 func TestRenew(t *testing.T) {
+	t.Parallel()
 	make := func(mode Mode) *List {
 		l, err := New(songs("a b c d"), 1, mode, 7)
 		if err != nil {
@@ -374,6 +377,7 @@ func TestRenew(t *testing.T) {
 
 // 曲库里换了编号：只换编号，条目、顺序和当前这首都不动。
 func TestRelink(t *testing.T) {
+	t.Parallel()
 	l, _ := New(songs("a b @m c d"), 1, Loop, 7)
 	if gone := l.Missing(func(id int64) bool { return id == 'a' || id == 'd' }); !slices.Equal(gone, []int64{'b', 'c'}) {
 		t.Fatal(gone)
@@ -388,6 +392,7 @@ func TestRelink(t *testing.T) {
 
 // 换过版本后同一首有两条：放完一条，下一轮不从另一条开始。
 func TestNewRoundStartsWithAnotherSong(t *testing.T) {
+	t.Parallel()
 	for seed := range uint64(60) {
 		l, err := New(songs("a b c d"), -1, Order, seed)
 		if err != nil {
@@ -409,6 +414,7 @@ func TestNewRoundStartsWithAnotherSong(t *testing.T) {
 
 // 在线歌加了又删：资料不越积越多，再加时用新的。
 func TestRemovedOnlineSongsLeaveNothing(t *testing.T) {
+	t.Parallel()
 	online := func(key, title string) Song { return Song{Online: &Online{Key: key, Title: title}} }
 	l, _ := New(songs("a @keep"), 0, Order, 7)
 	for i := range 300 {
@@ -438,6 +444,7 @@ func TestRemovedOnlineSongsLeaveNothing(t *testing.T) {
 
 // 已经打乱好的：这一轮照给的顺序，下一轮重新打乱。
 func TestDealt(t *testing.T) {
+	t.Parallel()
 	names := strings.Split("a b c d e f g h i j k l", " ")
 	l, err := New(songs(strings.Join(names, " ")), 3, Order, 7)
 	if err != nil {
@@ -458,6 +465,7 @@ func TestDealt(t *testing.T) {
 
 // 已经打乱好的重新展开：这一轮还按来源给的顺序；自己打乱过的才重新打乱。
 func TestRenewKeepsDealtOrder(t *testing.T) {
+	t.Parallel()
 	names := strings.Split("a b c d e f g h i j k l", " ")
 	l, err := New(songs(strings.Join(names, " ")), 3, Order, 7)
 	if err != nil {
@@ -486,6 +494,7 @@ func TestRenewKeepsDealtOrder(t *testing.T) {
 
 // 来源给好的这一轮切到单曲循环后重新展开：还是单曲循环，这一轮也还在；存取之后一样。
 func TestRenewKeepsModeAndRound(t *testing.T) {
+	t.Parallel()
 	names := strings.Split("a b c d e f g h i j k l", " ")
 	l, err := New(songs(strings.Join(names, " ")), 2, Order, 7)
 	if err != nil {
@@ -507,6 +516,7 @@ func TestRenewKeepsModeAndRound(t *testing.T) {
 
 // 只有一两首的随机列表，顺序和原来碰巧一样，也算打乱过：加歌后要重新打乱。
 func TestRenewShufflesSmallLists(t *testing.T) {
+	t.Parallel()
 	want := strings.Split("a b c d e f g h i j k l", " ")
 	for _, few := range []string{"a", "a b", "a b c"} {
 		for seed := range uint64(20) {
@@ -526,6 +536,7 @@ func TestRenewShufflesSmallLists(t *testing.T) {
 }
 
 func TestEveryRoundPlaysEachSongOnce(t *testing.T) {
+	t.Parallel()
 	const n = 3000 // 超过两块，也测到分块
 	in := make([]Song, n)
 	for i := range in {
@@ -559,6 +570,7 @@ func TestEveryRoundPlaysEachSongOnce(t *testing.T) {
 }
 
 func TestRefusesWhatItCannotHold(t *testing.T) {
+	t.Parallel()
 	for _, bad := range []Song{{}, {ID: -1}, {ID: math.MaxInt32 + 1}, {Online: &Online{}}, {ID: 1, Online: &Online{Key: "k"}}} {
 		if _, err := New([]Song{{ID: 1}, bad}, 0, Loop, 1); !errors.Is(err, ErrSong) {
 			t.Fatal(bad, err)
@@ -600,6 +612,7 @@ func saved(t testing.TB) []byte {
 }
 
 func TestDecodeRefusesDamage(t *testing.T) {
+	t.Parallel()
 	good := saved(t)
 	for i := range good {
 		bad := slices.Clone(good)

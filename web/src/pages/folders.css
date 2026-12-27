@@ -4,6 +4,13 @@
   padding-top: max(76px, calc(var(--safe-top) + 64px));
 }
 
+/* 手机宽度和曲库目录页一样只留状态栏下 12px；桌面仍留 76px 避开顶栏。飞牛 App 的 fnos-row 规则更具体，会按顶部菜单行让开。 */
+@media (max-width: 760px) {
+  .at-library .content:has(.folders-page) {
+    padding-top: calc(var(--safe-top) + 12px);
+  }
+}
+
 .folders-page {
   width: 100%;
   max-width: 1440px;
@@ -900,7 +907,8 @@
   transform: scale(.98);
 }
 
-.folder-play-secondary .play > .btn {
+.folder-play-secondary .play > .btn,
+.folder-hero-actions > .btn {
   min-height: 38px;
   padding: 0 15px;
   border-radius: 19px;
@@ -910,7 +918,13 @@
   font-weight: 520;
 }
 
-.folder-play-secondary .play > .btn:hover {
+.folder-hero-actions > .btn {
+  gap: 10px;
+  box-shadow: none;
+}
+
+.folder-play-secondary .play > .btn:hover,
+.folder-hero-actions > .btn:hover:not(:disabled) {
   background: rgb(var(--ink-rgb) / .14);
 }
 
@@ -1661,8 +1675,26 @@
   }
 }
 
-/* 手指点的小按钮：外观不变，点按范围扩到 40px 上下。 */
 @media (pointer: coarse) {
+  /* 视图切换中间没有缝，给每个按钮单独留足宽度。整组与排序框等高。 */
+  .folder-section-tools:has(.folder-layout-seg) .choose { min-width: 124px; }
+  .folder-section-tools:has(.folder-layout-seg) .pick-btn { padding-inline: 12px; }
+  .folder-layout-seg button { width: 44px; height: 38px; }
+  .folder-layout-seg button,
+  .folders-toggle-btn,
+  .folder-card-play .play-hit {
+    position: relative;
+  }
+
+  .folder-layout-seg button::before,
+  .folders-toggle-btn::before,
+  .folder-card-play .play-hit::before {
+    content: '';
+    position: absolute;
+    inset: min(0px, 50% - 22px);
+  }
+
+  /* 目录树里的小按钮只扩到相邻行的边缘。 */
   .folders-tree-tool,
   .folders-tree-clear,
   .folders-tree-arrow {

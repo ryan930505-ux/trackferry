@@ -35,10 +35,13 @@ func (l *Library) setMarks(paths map[string]bool, combined bool) {
 
 // ListPath references of a different music root must never match by relative path.
 func (x *index) listIndex(ref string) (int, bool) {
+	scope := ""
 	path := ref
 	if strings.HasPrefix(path, "/") {
 		// Whose folder it names is settled by comparing the whole reference below.
-		scope, inside, ok := strings.Cut(path[1:], "/")
+		var inside string
+		var ok bool
+		scope, inside, ok = strings.Cut(path[1:], "/")
 		if !ok {
 			return 0, false
 		}
@@ -48,6 +51,15 @@ func (x *index) listIndex(ref string) (int, bool) {
 		}
 	}
 	i, ok := x.byPath[path]
+	if !ok && len(x.cuePaths[path]) > 0 {
+		want := x.listRoot
+		if top, _, ok := strings.Cut(path, "/"); ok && x.extraScopes[top] != "" {
+			want = x.extraScopes[top]
+		}
+		if scope == want {
+			return x.cuePaths[path][0], true
+		}
+	}
 	if !ok {
 		return 0, false
 	}

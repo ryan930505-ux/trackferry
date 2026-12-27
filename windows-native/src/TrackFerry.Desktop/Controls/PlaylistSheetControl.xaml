@@ -60,6 +60,8 @@
                         Foreground="{ThemeResource TfInk3Brush}"
                         TextWrapping="Wrap"
                         Visibility="Collapsed" />
+                    <TextBlock x:Name="AddStatusText" Foreground="{ThemeResource TfInkBrush}" Visibility="Collapsed" TextWrapping="Wrap" />
+                    <Button x:Name="RetryAddBtn" Content="重试" Visibility="Collapsed" Click="OnRetryAddClick" />
                     <ScrollViewer HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
                         <StackPanel x:Name="SourceFilterBar" Orientation="Horizontal" Spacing="6" />
                     </ScrollViewer>

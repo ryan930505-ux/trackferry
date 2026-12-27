@@ -8,6 +8,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.PlaybackException
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -15,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -50,8 +52,10 @@ internal fun mediaUri(ref: String, title: String, artist: String): Uri = Uri.par
     if (ref.toLongOrNull() != null) {
         appendQueryParameter("track", ref)
         // 为当前播放条目固定码率，防止中途换网或改音质后 Range 请求跨原文件/转码文件错位（#16）
-        val lockedKbps = NasPlayback.connection?.link?.activeKbps ?: 0
+        val lockedKbps = NasPlayback.connection?.link?.kbpsNow() ?: 0
         appendQueryParameter("kbps", lockedKbps.toString())
+        // 本机区分队列里重复的同一首。NasConnection.audio 只转发曲目和码率。
+        if (CarMode.on.value) appendQueryParameter("entry", UUID.randomUUID().toString())
     } else {
         appendQueryParameter("online", ref)
         appendQueryParameter("title", title)
@@ -65,7 +69,7 @@ internal fun staleRanges(count: Int, on: Int, stale: (Int) -> Boolean): List<Int
 
 /** 改了音质或换了线路后，队列里除当前这首以外的歌按现在的音质取。 */
 internal fun Player.refreshRates() {
-    val now = (NasPlayback.connection ?: return).link.activeKbps.toString()
+    val now = (NasPlayback.connection ?: return).link.kbpsNow().toString()
     fun stale(item: MediaItem) = item.identity?.toLongOrNull() != null &&
         item.localConfiguration?.uri?.getQueryParameter("kbps")?.let { it != now } == true
     for (part in staleRanges(mediaItemCount, currentMediaItemIndex) { stale(getMediaItemAt(it)) }) {
@@ -88,14 +92,27 @@ internal fun Player.setMode(name: String) {
 internal fun Player.startMode(name: String, arranged: Boolean = false) =
     TvOrder.started(this, name.takeIf { it in modes } ?: "loop", arranged)
 
+private fun PlaybackException?.networkFailure() = this != null && (errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+    errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT || errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED)
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal fun PlaybackException?.carNetworkFailure(): Boolean {
+    if (this == null) return false
+    val response = generateSequence(cause) { it.cause }.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
+    return if (response != null) temporaryStatus(response.responseCode) else networkFailure()
+}
+
 /** Owns the local snapshot and the remote command channel of the same ExoPlayer. */
 internal class TvRemote(
     private val context: Context,
-    private val player: ExoPlayer,
+    private var player: ExoPlayer,
     private val scope: CoroutineScope,
     private val onContinuation: (Boolean) -> Unit,
 ) : Player.Listener {
     private val disk = context.getSharedPreferences("tv_playback", Context.MODE_PRIVATE)
+    // SharedPreferences 每次会重写整份文件。三秒一次的小快照和含完整队列的电视存档分开。
+    private val progress by lazy { context.getSharedPreferences("car_progress", Context.MODE_PRIVATE) }
+    private var ticker: Job? = null
     private var link: NasConnection? = null
     private var epoch = UUID.randomUUID().toString()
     private var sequence = 0L
@@ -124,6 +141,8 @@ internal class TvRemote(
         playlistSession = session
         onContinuation(automatic)
     }
+    private var carRetries = 0
+    private var ended = false
     private var retries = 0
     private var retryAt = 0L
 
@@ -132,21 +151,72 @@ internal class TvRemote(
     fun begin() {
         player.volume = disk.getFloat("volume", 1f)
         player.addListener(this)
+        ticker = scope.launch {
+            var drove = false
+            CarMode.on.collectLatest { on ->
+                if (!on) {
+                    if (drove) {
+                        retryAt = 0
+                        retries = 0
+                        save(true)
+                        link?.let { progress.edit().remove(it.link.server.pin).apply() }
+                    }
+                    return@collectLatest
+                }
+                carRetries = 0
+                drove = true
+                writtenQueue = ""
+                save(true)
+                while (true) {
+                    delay(3_000)
+                    if (player.isPlaying) save(true)
+                }
+            }
+        }
         loop = scope.launch {
             while (true) {
                 val nas = NasPlayback.connection
                 if (nas !== link) bind(nas)
-                if (nas != null && (NasPlayback.visible || player.playWhenReady && player.playbackState != Player.STATE_ENDED && player.playerError == null)) {
+                val probe = CarMode.on.value && player.playWhenReady && player.playerError.carNetworkFailure()
+                val keeping = CarMode.on.value && CarKeeper.downloading
+                val reconnect = CarMode.on.value && CarKeeper.waitingForNetwork
+                if (nas != null && CarMode.on.value && CarKeeper.rejected === nas) {
+                    handleRejection(nas, true)
+                } else if (nas != null && (NasPlayback.visible || keeping || reconnect || probe || player.playWhenReady && player.playbackState != Player.STATE_ENDED && player.playerError == null)) {
                     report(nas)
                 }
-                save(false)
-                delay(if (pending != null) 230L else if (NasPlayback.visible || player.isPlaying) 550L else 850L)
+                if (!CarMode.on.value) save(false)
+                // 车机连不上时隔久一点再试，网络一来马上试；电视照旧
+                if (CarMode.on.value && failures > 0) CarNet.rest(retryDelay(failures))
+                else if (CarMode.on.value && probe && !NasPlayback.visible && player.playerError != null)
+                    CarNet.rest((retryAt - SystemClock.elapsedRealtime()).coerceAtLeast(550))
+                else delay(if (pending != null) 230L else if (NasPlayback.visible || player.isPlaying) 550L else 850L)
             }
         }
     }
 
+    fun replacePlayer(next: ExoPlayer) {
+        player.removeListener(this)
+        player = next
+        player.addListener(this)
+    }
+
+    /** 在发布新连接之前清掉旧条目，避免用新服务器解析旧编号。快照仍按各自的公钥保存。 */
+    fun switchServer() {
+        save(true)
+        link = null
+        reconnect?.cancel()
+        setContinuation(false)
+        player.pause()
+        player.stop()
+        player.clearMediaItems()
+        NasPlayback.remoteSelection.value = null
+        if (CarMode.on.value) CarNet.knock()
+    }
+
     fun close() {
         save(true)
+        ticker?.cancel()
         loop?.cancel()
         reconnect?.cancel()
         player.removeListener(this)
@@ -158,12 +228,29 @@ internal class TvRemote(
         if (old?.link?.server?.pin == nas?.link?.server?.pin && old?.link?.token == nas?.link?.token) return
         epoch = UUID.randomUUID().toString(); sequence = 0; sentRevision = ""; writtenQueue = ""; handled = ""; receipt = null; pending = null
         awaitingLoadReceipt = null
-        reconnect?.cancel(); failures = 0
+        reconnect?.cancel(); failures = if (CarMode.on.value && CarNet.offline.value) 2 else 0
         if (nas == null) return
         if (player.mediaItemCount == 0) restore(nas)
     }
 
+    // ENDED 后紧接 stop 时，合并的 onEvents 可能只能看到 IDLE。断网等待也会进入 IDLE。
+    override fun onPlaybackStateChanged(playbackState: Int) {
+        if (playbackState != Player.STATE_IDLE) ended = playbackState == Player.STATE_ENDED
+    }
+
+    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+        ended = player.playbackState == Player.STATE_ENDED
+    }
+
     override fun onEvents(player: Player, events: Player.Events) {
+        if (CarMode.on.value) {
+            // prepare 只表示又开始取流，真正播起来才算恢复。
+            if (player.isPlaying || events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) carRetries = 0
+            if (events.contains(Player.EVENT_PLAYER_ERROR) && player.playerError.carNetworkFailure()) {
+                retryAt = SystemClock.elapsedRealtime() + retryDelay(++carRetries)
+                CarNet.knock()
+            }
+        }
         if (events.contains(Player.EVENT_VOLUME_CHANGED)) disk.edit().putFloat("volume", player.volume).apply()
         if (events.contains(Player.EVENT_TIMELINE_CHANGED)) {
             val entries = List(player.mediaItemCount, player::getMediaItemAt)
@@ -176,7 +263,8 @@ internal class TvRemote(
         }
         if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) || events.contains(Player.EVENT_POSITION_DISCONTINUITY) ||
             events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED) || events.contains(Player.EVENT_TIMELINE_CHANGED) ||
-            events.contains(Player.EVENT_REPEAT_MODE_CHANGED) || events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)) save(true)
+            events.contains(Player.EVENT_REPEAT_MODE_CHANGED) || events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED) ||
+            CarMode.on.value && events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED)) save(true)
     }
 
     private fun MediaItem.reference(details: Boolean): JSONObject? {
@@ -221,34 +309,72 @@ internal class TvRemote(
         if (state.optInt("count") !in 1..MAX_QUEUE) return
         previousWrite = now
         val key = nas.link.server.pin
+        if (CarMode.on.value) {
+            // 断网等待时 stop 会进入 IDLE，播放意愿仍在。播完和解码错误不自动重放。
+            state.put("car_playing", player.playWhenReady && !ended && player.playbackState != Player.STATE_ENDED &&
+                (player.playerError == null || player.playerError.carNetworkFailure()))
+            progress.edit().putString(key, state.toString()).apply()
+            if (writtenQueue == revision) return
+        }
         val edit = disk.edit().putString(key, state.toString())
         if (writtenQueue != revision) {
             writtenQueue = revision
             edit.putString("$key:queue", queue.toString())
+            if (CarMode.on.value) {
+                val songs = List(player.mediaItemCount, player::getMediaItemAt).mapNotNull { it.song() }
+                scope.launch(Dispatchers.IO) { CarStore.open(context); CarStore.keepQueue(songs, nas.link) }
+            }
         }
         edit.apply()
     }
 
     private fun restore(nas: NasConnection) {
-        val data = runCatching { JSONObject(disk.getString(nas.link.server.pin, null) ?: return) }.getOrNull() ?: return
+        val pin = nas.link.server.pin
+        val saved = runCatching { JSONObject(disk.getString(pin, null) ?: return) }.getOrNull() ?: return
+        val recent = if (CarMode.on.value) progress.getString(pin, null)?.let { orNull { JSONObject(it) } } else null
+        val data = recent?.takeIf { it.optString("revision") == saved.optString("revision") } ?: saved
+        val resume = data.optBoolean("car_playing", data === recent && data.optString("phase") == "playing")
         val refs = disk.getString("${nas.link.server.pin}:queue", null)?.let { runCatching { JSONArray(it) }.getOrNull() }
             ?: data.optJSONArray("queue") ?: return
         if (refs.length() !in 1..MAX_QUEUE) return
+        // 空队列还不会出声。先设置意愿，这样解析期间的暂停（包括媒体键）就不会被回填覆盖。
+        val resuming = CarMode.on.value && resume
+        if (CarMode.on.value) player.playWhenReady = resume
         scope.launch {
             try {
-                val items = withContext(Dispatchers.IO) { nas.resolve(refs) }
-                if (link !== nas || player.mediaItemCount != 0 || items.isEmpty()) return@launch
-                player.setMediaItems(items.map { it.mediaItem(true) }, data.optInt("index").coerceIn(items.indices), data.optLong("position_ms").coerceAtLeast(0))
+                val items = withContext(Dispatchers.IO) { if (CarMode.on.value) resolveInCar(nas, refs) else nas.resolve(refs) }
+                val car = CarMode.on.value
+                val media = if (car) withContext(Dispatchers.Default) { items.map { it.mediaItem(true) } } else items.map { it.mediaItem(true) }
+                // 本机恢复过程中，同一份配对可能已切到另一条核验通过的线路。
+                if (link !== nas && !(car && link?.link?.server?.pin == pin && link?.link?.token == nas.link.token) ||
+                    player.mediaItemCount != 0 || media.isEmpty()) return@launch
+                player.setMediaItems(media, data.optInt("index").coerceIn(media.indices), data.optLong("position_ms").coerceAtLeast(0))
                 player.startMode(data.optString("mode"), arranged = true)
                 setContinuation(data.optBoolean("drift", false), data.optString("list"), data.optString("playlist_id"), data.optLong("session_ms"))
-                player.prepare()
+                if (!CarMode.on.value || !CarNet.offline.value || player.playWhenReady ||
+                    CarStore.playable(player.currentMediaItem?.localConfiguration?.uri)) player.prepare()
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { /* A failed restore must leave the new playback queue alone. */ }
+            finally {
+                if (resuming && link === nas && player.mediaItemCount == 0) player.pause()
+            }
+        }
+    }
+
+    /** 没网时用本机留着的歌名接着上次的列表；配对被拒照样往外抛。 */
+    private fun resolveInCar(nas: NasConnection, refs: JSONArray): List<NasTrack> {
+        CarStore.open(context)
+        if (CarNet.offline.value || CarStore.hasStored(nas.link)) return CarStore.queue(refs)
+        return try { nas.resolve(refs) } catch (e: Exception) {
+            if (e !is org.json.JSONException && (e !is java.io.IOException || linkState(e) != LinkState.Lost)) throw e
+            if (NasPlayback.connection === nas && CarMode.on.value) CarNet.lost()
+            CarStore.queue(refs)
         }
     }
 
     private suspend fun report(nas: NasConnection) {
         checkPending()
+        val reportingInCar = CarMode.on.value
         val atRevision = revision
         val h = JSONObject().put("epoch",epoch).put("sequence",++sequence)
             .put("playback",snapshot(sentRevision != atRevision))
@@ -256,7 +382,9 @@ internal class TvRemote(
         try {
             val update = withContext(Dispatchers.IO) { nas.sync(h) }
             if (NasPlayback.connection !== nas) return
+            val reconnecting = failures > 0
             failures = 0
+            if (CarMode.on.value) CarNet.back()
             awaitingLoadReceipt?.let { load ->
                 if (!update.optBoolean("result_accepted", true)) pauseLoad(load)
                 awaitingLoadReceipt = null
@@ -266,26 +394,65 @@ internal class TvRemote(
             val cmd = update.optJSONObject("command")
             if (cmd != null && cmd.optString("id") != handled) perform(nas, cmd)
             else if (pending != null && cmd == null) cancelPending()
-            recoverPlayback()
+            if (CarMode.on.value) {
+                if (player.playWhenReady && player.playerError.carNetworkFailure() && pending == null &&
+                    (reconnecting || SystemClock.elapsedRealtime() >= retryAt)) player.prepare()
+            } else recoverPlayback()
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
+            if (NasPlayback.connection?.link?.server?.pin?.let { it != nas.link.server.pin } == true) return
             if (e is TvHttpError && e.status == 401) {
-                NasPlayback.revoked.value = true
-                NasPlayback.connection = null
-                player.stop(); player.clearMediaItems()
-            } else if (++failures >= 3 && reconnect?.isActive != true) {
-                reconnect = scope.launch { rediscover(nas) }
+                handleRejection(nas, reportingInCar)
+            } else {
+                reportFailed(nas)
+                if (CarMode.on.value && failures >= 3 && linkState(e) == LinkState.Lost) CarNet.lost()
             }
         }
+    }
+
+    private suspend fun handleRejection(nas: NasConnection, reportingInCar: Boolean) {
+        try {
+            if (reportingInCar && !CarMode.on.value) return
+            if (CarMode.on.value) {
+                if (NasPlayback.connection !== nas) return
+                nas.link.server.verifyBeforeUse = true
+                val verified = withContext(Dispatchers.IO) {
+                    try { nas.verifyServer(); true }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { false }
+                }
+                // 同一服务器也可能换了线路或重新配对。只处理发出上报的那份连接。
+                if (!CarMode.on.value || NasPlayback.connection !== nas) return
+                if (!verified) {
+                    CarNet.lost()
+                    reportFailed(nas)
+                    return
+                }
+            }
+            NasPlayback.revoked.value = true
+            NasPlayback.connection = null
+            if (CarMode.on.value) player.pause()
+            player.stop(); player.clearMediaItems()
+            if (CarMode.on.value) CarStore.stopAhead?.invoke()
+            if (CarMode.on.value) withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                TvCredentials(context).clearNow()
+                CarStore.open(context)
+                CarStore.wipe()
+            }
+        } finally {
+            if (reportingInCar) CarKeeper.checked(nas)
+        }
+    }
+
+    private fun reportFailed(nas: NasConnection) {
+        if (++failures >= 3 && reconnect?.isActive != true) reconnect = scope.launch { rediscover(nas) }
     }
 
     private fun recoverPlayback() {
         if (player.isPlaying) retries = 0
         val error = player.playerError ?: return
         if (pending != null || !player.playWhenReady || retries >= 2 || SystemClock.elapsedRealtime() < retryAt) return
-        if (error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
-            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
-            error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED) {
+        if (error.networkFailure()) {
             retries++
             retryAt = SystemClock.elapsedRealtime() + 2_000L * retries
             player.prepare()
@@ -300,10 +467,11 @@ internal class TvRemote(
                 if (NasPlayback.connection !== nas) return
                 val renewed = nas.link.copy(server = switched, alternate = nas.link.server)
                 withContext(Dispatchers.IO) { TvCredentials(context).save(renewed) }
+                if (CarMode.on.value && NasPlayback.connection !== nas) return
                 val current = NasConnection(renewed)
                 NasPlayback.connection = current
                 NasPlayback.relocated.value = current
-                if (player.playerError != null) player.prepare()
+                if (player.playerError != null && (!CarMode.on.value || player.playWhenReady && player.playerError.carNetworkFailure())) player.prepare()
                 return
             } catch (e: CancellationException) {
                 throw e
@@ -321,10 +489,11 @@ internal class TvRemote(
             if (NasPlayback.connection !== nas) return
             val renewed = nas.link.copy(server = server)
             withContext(Dispatchers.IO) { TvCredentials(context).save(renewed) }
+            if (CarMode.on.value && NasPlayback.connection !== nas) return
             val current = NasConnection(renewed)
             NasPlayback.connection = current
             NasPlayback.relocated.value = current
-            if (player.playerError != null) player.prepare()
+            if (player.playerError != null && (!CarMode.on.value || player.playWhenReady && player.playerError.carNetworkFailure())) player.prepare()
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { /* Try again after a failed report. */ }
     }

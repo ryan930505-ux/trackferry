@@ -19,6 +19,7 @@ const tooMany = "一次最多播放 20,000 首，请选择子目录或较小的�
 // Who is handed a list whole is refused one too long, as ever; a speaker and a cast device,
 // whose lists stay on this server, play all of it.
 func TestListLongerThanADeviceTakes(t *testing.T) {
+	t.Parallel()
 	const n = listrules.MaxQueue + 40
 	step := func(what string, f func(*testing.T)) { t.Log(what); f(t) }
 	s, h, tok := listServer(t, n)

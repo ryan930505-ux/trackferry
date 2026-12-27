@@ -62,6 +62,7 @@ func setupTransferAPIServer(t *testing.T) (*Server, string, string, int64) {
 
 // 受限歌单普通成员导入替换返回 403 且原曲目未变；普通成员新建歌单自动登记管理人。
 func TestImportPermissionAndManagerOwnership(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s, _, memberTok, memberID := setupTransferAPIServer(t)
 	h := s.Handler()
@@ -129,6 +130,7 @@ func TestImportPermissionAndManagerOwnership(t *testing.T) {
 
 // >16 KiB 的结构化歌单提交、>50 KiB 的长歌词保存均放行 200；超过各自上限返回 413。
 func TestLargeImportCommitAndLongLyricsAcceptedAndOverCap413(t *testing.T) {
+	t.Parallel()
 	s, admin, _, _ := setupTransferAPIServer(t)
 	h := s.Handler()
 
@@ -196,6 +198,7 @@ func TestLargeImportCommitAndLongLyricsAcceptedAndOverCap413(t *testing.T) {
 
 // 同一普通成员明确切换纯听歌模式后，可访问 Web 与客户端的全部歌词候选、ZIP 导出与导入预检，全部返 200。
 func TestLocalPlayerExperienceAllowsPickerAndTransfer(t *testing.T) {
+	t.Parallel()
 	s, _, memberTok, _ := setupTransferAPIServer(t)
 	h := s.Handler()
 
@@ -234,6 +237,7 @@ func TestLocalPlayerExperienceAllowsPickerAndTransfer(t *testing.T) {
 
 // 200 条各 32 字（29 汉字 + 3 数字，约 18.6 KiB）的合法非音乐放行词提交必须返 200（不被 16 KiB 默认上限 413 拦截）。
 func TestNonMusicWordsMax200EntriesOf32RunesAccepted(t *testing.T) {
+	t.Parallel()
 	s, admin, _, _ := setupTransferAPIServer(t)
 	h := s.Handler()
 
@@ -257,6 +261,7 @@ func TestNonMusicWordsMax200EntriesOf32RunesAccepted(t *testing.T) {
 
 // 缺少 mode 的空对象返回 400 且保留原有手动歌词选择；显式 mode="auto" 才清除。
 func TestLyricsChoiceRejectsEmptyModePreservesSelection(t *testing.T) {
+	t.Parallel()
 	s, admin, _, _ := setupTransferAPIServer(t)
 	h := s.Handler()
 
@@ -300,6 +305,7 @@ func TestLyricsChoiceRejectsEmptyModePreservesSelection(t *testing.T) {
 
 // ZIP 导出附带 manifest.txt 并在存在跳过项时明示清单。
 func TestExportZipIncludesManifestWithSkippedNotes(t *testing.T) {
+	t.Parallel()
 	zipBytes, err := lists.MarshalExportZipWithManifest(
 		[]lists.ExportPlaylist{{Name: "示例歌单", Tracks: []lists.ExportTrack{{Title: "测试歌甲", Artist: "示例歌手"}}}},
 		[]string{"坏掉的远端歌单: connection reset"},

@@ -4,7 +4,7 @@ import { timeAgo } from '../copy';
 import { Pick } from './Pick';
 import { SourceIcon } from './SourceIcon';
 import { sourceDisplayName } from '../route';
-import { DiskIcon, openSetting, Setting, type Light } from './Setting';
+import { DiskIcon, goToSetting, Setting, type Light } from './Setting';
 import './storage.css';
 
 export function size(bytes: number) {
@@ -36,8 +36,6 @@ const limits = [512, GB, 2 * GB, 4 * GB, 5 * GB, 10 * GB, 20 * GB, 50 * GB];
  * 除数据库外都是缓存，共用一个上限：超了先删最久没用的，不分是哪一种。
  * 最上面一条按种类分色的总量条；下面是两块盘各剩多少；再往下每种一行，能清的、能换位置的就地改。
  */
-const goTo = (id: string) => { openSetting(id); requestAnimationFrame(() => document.getElementById(`set-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })); };
-
 export function StorageCard({ onLight }: { onLight: (l: Light) => void }) {
   const [s, setS] = useState<StorageStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -180,7 +178,7 @@ export function StorageCard({ onLight }: { onLight: (l: Light) => void }) {
         ))}
         {savedPlace && saved && (
           <Row kind="saved" sum={`${n(saved.downloaded_files)} 首 · ${size(saved.downloaded_bytes)}`} where={saved.effective_dir || savedPlace.root} label={savedPlace.label}
-            how="在「转存」里选" acts={<button type="button" className="btn btn-small btn-quiet" onClick={() => goTo('acquire')}>去转存设置</button>} />
+            how="在「转存」里选" acts={<button type="button" className="btn btn-small btn-quiet" onClick={() => goToSetting('acquire')}>去转存设置</button>} />
         )}
         {db && <Row kind="db" sum={size(db.bytes)} where={db.path} at="data" how={fixed('db')} acts={null} />}
       </ul>

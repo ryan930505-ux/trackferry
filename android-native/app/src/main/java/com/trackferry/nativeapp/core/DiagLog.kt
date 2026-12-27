@@ -1,5 +1,7 @@
 package com.trackferry.nativeapp.core
 
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
 import android.content.Context
 import android.os.Build
 import com.trackferry.nativeapp.BuildConfig
@@ -61,6 +63,46 @@ object DiagLog {
             previous?.uncaughtException(thread, error)
         }
         i("启动", "TrackFerry ${BuildConfig.VERSION_NAME} · ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            writer.execute { runCatching { recordLastExit(context.applicationContext) } }
+        }
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
+    private fun recordLastExit(context: Context) {
+        val manager = context.getSystemService(ActivityManager::class.java) ?: return
+        val history = manager.getHistoricalProcessExitReasons(context.packageName, 0, 16)
+        val prefs = context.getSharedPreferences("diag", Context.MODE_PRIVATE)
+        val last = prefs.getLong("exitTime", 0L)
+        for (exit in history) {
+            if (exit.timestamp <= last) break
+            val reason = when (exit.reason) {
+                ApplicationExitInfo.REASON_CRASH_NATIVE -> "原生崩溃"
+                ApplicationExitInfo.REASON_CRASH -> "Java 崩溃"
+                ApplicationExitInfo.REASON_ANR -> "应用无响应 ANR"
+                ApplicationExitInfo.REASON_LOW_MEMORY -> "内存不足"
+                ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> "初始化失败"
+                ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "资源过度占用"
+                else -> continue
+            }
+            val trace = runCatching {
+                val native = exit.reason == ApplicationExitInfo.REASON_CRASH_NATIVE
+                // Android 11 只提供原生崩溃的退出信息，Android 12 起才有 tombstone。
+                if (native && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) null
+                else exit.traceInputStream?.let { exitTrace(it, native) { exit.traceInputStream } }
+            }.getOrNull()
+            val message = buildString {
+                append("$reason · 状态码 ${exit.status} · PSS ${exit.pss} KB · RSS ${exit.rss} KB")
+                exit.description?.let { append(" · ").append(it.take(512)) }
+                if (!trace.isNullOrBlank()) appendLine().append(trace)
+            }
+            // 已在日志线程，直接写入，保证紧接着的导出也能读到。
+            val entry = Entry(exit.timestamp, Level.Crash, "上次异常退出", redact(message))
+            publish(entry)
+            append(format(entry))
+            prefs.edit().putLong("exitTime", exit.timestamp).apply()
+            break
+        }
     }
 
     fun i(tag: String, message: String) = add(Level.Info, tag, message)
@@ -72,13 +114,17 @@ object DiagLog {
 
     private fun add(level: Level, tag: String, raw: String) {
         val entry = Entry(System.currentTimeMillis(), level, tag, redact(raw))
+        publish(entry)
+        val line = format(entry)
+        writer.execute { append(line) }
+    }
+
+    private fun publish(entry: Entry) {
         synchronized(ring) {
             ring.addLast(entry)
             while (ring.size > RING) ring.removeFirst()
             _entries.value = ring.toList()
         }
-        val line = format(entry)
-        writer.execute { append(line) }
     }
 
     private fun recordCrash(thread: Thread, error: Throwable) {

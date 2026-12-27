@@ -166,7 +166,7 @@ func (s *Server) albumHome(es []lists.Entry) string {
 			continue
 		}
 		name := "音乐文件夹"
-		if e.Track.GUID != "" {
+		if e.Track.Remote() {
 			if srv := s.Library.ServerOf(e.Track.Path); srv != nil {
 				name = srv.Name()
 			}

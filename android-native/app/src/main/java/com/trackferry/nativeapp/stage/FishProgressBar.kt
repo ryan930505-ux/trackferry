@@ -76,6 +76,7 @@ fun FishProgressBar(
     overridePositionMs: Long? = null,
     estimated: Boolean = false,
     isWaiting: Boolean = false,
+    blockedReason: String? = null,
     bufferedMs: Long = 0L,
     progressLabel: String? = null,
     compactHeight: Boolean = false,
@@ -93,6 +94,13 @@ fun FishProgressBar(
 
     var phase by remember { mutableFloatStateOf(0f) }
     var shimmerFrac by remember { mutableFloatStateOf(0f) }
+    var hint by remember(blockedReason) { mutableIntStateOf(0) }
+    LaunchedEffect(hint) {
+        if (hint > 0) {
+            kotlinx.coroutines.delay(2_200L)
+            hint = 0
+        }
+    }
     var trackWidthPx by remember { mutableIntStateOf(1) }
 
     // 仅在前台可见、开启动效且正在播放/拖动/取流缓冲时驱动 60/120fps 绘制阶段插值；暂停/后台/关动效立即停帧
@@ -128,7 +136,7 @@ fun FishProgressBar(
             }
             progressBarRangeInfo = ProgressBarRangeInfo(currentFrac, 0f..1f)
             setProgress {
-                if (durationMs > 0L) {
+                if (blockedReason != null) { hint++; false } else if (durationMs > 0L) {
                     onCommitScrub((it.coerceIn(0f, 1f) * durationMs).toLong())
                     true
                 } else false
@@ -155,14 +163,19 @@ fun FishProgressBar(
                 .weight(1f)
                 .height(trackHeight)
                 .onSizeChanged { trackWidthPx = it.width.coerceAtLeast(1) }
-                .pointerInput(durationMs) {
+                .pointerInput(durationMs, blockedReason) {
+                    if (blockedReason != null) {
+                        detectTapGestures(onPress = { hint++ })
+                        return@pointerInput
+                    }
                     detectTapGestures { offset ->
                         if (durationMs <= 0L) return@detectTapGestures
                         val ratio = (offset.x / trackWidthPx.toFloat()).coerceIn(0f, 1f)
                         onCommitScrub((ratio * durationMs).toLong())
                     }
                 }
-                .pointerInput(durationMs) {
+                .pointerInput(durationMs, blockedReason) {
+                    if (blockedReason != null) return@pointerInput
                     var dragX = 0f
                     detectHorizontalDragGestures(
                         onDragStart = { offset ->
@@ -192,7 +205,9 @@ fun FishProgressBar(
                 },
             contentAlignment = Alignment.Center,
         ) {
-            Canvas(modifier = Modifier.fillMaxWidth().height(trackHeight)) {
+            if (hint > 0 && blockedReason != null) {
+                Text(blockedReason, color = palette.ink, fontSize = DesignTokens.TypeSize.micro, textAlign = TextAlign.Center)
+            } else Canvas(modifier = Modifier.fillMaxWidth().height(trackHeight)) {
                 val curPhase = if (motion) phase else 0f
                 val livePosMs = overridePositionMs
                     ?: clockAnchor?.positionAt(System.currentTimeMillis())

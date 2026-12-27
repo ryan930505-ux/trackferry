@@ -9,6 +9,7 @@ import (
 )
 
 func TestFormatCategoryAndOrder(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		row  store.TrackRow
 		want string
@@ -32,6 +33,7 @@ func TestFormatCategoryAndOrder(t *testing.T) {
 }
 
 func TestSongFormatPriorityAndRecordingFavorite(t *testing.T) {
+	t.Parallel()
 	rows := []store.TrackRow{
 		{ID: 1, Path: "a/mp3.mp3", Title: "晴天", Artist: "周杰伦", Album: "叶惠美", DurationMS: 269000, Format: "mp3", Tagged: true, Favorite: true},
 		{ID: 2, Path: "a/flac.flac", Title: "晴天", Artist: "周杰伦", Album: "叶惠美", DurationMS: 270500, Format: "flac", SampleRate: 44100, Bits: 16, Tagged: true},
@@ -99,6 +101,7 @@ func TestSongFormatPriorityAndRecordingFavorite(t *testing.T) {
 }
 
 func TestFormatPrefsPersistence(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {

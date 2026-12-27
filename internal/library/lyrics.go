@@ -22,7 +22,7 @@ var sidecarLyricsExts = []string{".lrc", ".LRC", ".Lrc"}
 // Lyrics of a song of the music folder: prefer timed words, then the .lrc next to it.
 func (l *Library) Lyrics(trackPath string) (string, error) {
 	sidecar, err := l.SidecarLyrics(trackPath)
-	if err != nil || audio.HasTimedLyrics(sidecar) {
+	if virtual(trackPath) || err != nil || audio.HasTimedLyrics(sidecar) {
 		return sidecar, err
 	}
 	rel := filepath.FromSlash(trackPath)
@@ -38,6 +38,13 @@ func (l *Library) Lyrics(trackPath string) (string, error) {
 }
 
 func (l *Library) SidecarLyrics(trackPath string) (string, error) {
+	if virtual(trackPath) {
+		t, ok := l.cueAt(trackPath)
+		if !ok || t.Cue.Local == nil {
+			return "", nil
+		}
+		trackPath = displayPath(t)
+	}
 	rel := filepath.FromSlash(trackPath)
 	if !filepath.IsLocal(rel) || filepath.Ext(rel) == "" {
 		return "", nil

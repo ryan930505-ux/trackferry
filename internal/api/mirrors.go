@@ -46,7 +46,7 @@ func (s *Server) writeListDetail(w http.ResponseWriter, r *http.Request, include
 		detail["listening"] = s.Lists.PlaylistListening(ctx, l.ID)
 		detail["resume"] = s.Lists.ResumePlaylist(ctx, l.ID, es)
 	}
-	writeJSON(w, http.StatusOK, detail)
+	writeListJSON(w, r, len(es), detail)
 }
 
 func (s *Server) listOf(ctx context.Context, w http.ResponseWriter, id string) (lists.List, []lists.Entry, bool) {

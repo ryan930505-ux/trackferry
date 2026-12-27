@@ -18,6 +18,13 @@ services:
       - "18562:18562"
     volumes:
       - relay:/run/trackferry
+      # 音乐文件夹、MV 文件夹和缓存目录优先在 compose.yaml 里改，也可以直接加在这里。
+      # 可选：音乐文件夹（只读）
+      # - /vol1/1000/Music:/music:ro
+      # 可选：单独存放的 MV 文件夹（只找视频，不收歌）。和歌放在一起的会自动找到，不用挂。
+      # 左边改成 NAS 上的真实路径，右边如 /mv，保留 :ro 只读挂载；
+      # 挂好重建容器后，到网页「设置 → 曲库 → MV 文件夹」选 /mv
+      # - /vol1/1000/MV:/mv:ro
 
   relay:
     image: madrays/trackferry:latest

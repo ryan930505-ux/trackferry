@@ -20,6 +20,7 @@ func mp3(frames int) []byte {
 }
 
 func TestClassify(t *testing.T) {
+	t.Parallel()
 	for ip, want := range map[string]class{
 		"8.8.8.8": public, "2606:4700::1111": public, "192.168.1.1": home, "10.0.0.8": home, "172.20.0.1": home, "fd00::1": home,
 		"100.100.1.1": home, "127.0.0.1": never, "::1": never, "::ffff:127.0.0.1": never, "::ffff:192.168.1.1": home, "169.254.169.254": never,
@@ -33,6 +34,7 @@ func TestClassify(t *testing.T) {
 
 // The test servers are on loopback, which is refused whatever is allowed.
 func TestLoopbackIsNeverOpened(t *testing.T) {
+	t.Parallel()
 	asked := false
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { asked = true }))
 	defer srv.Close()
@@ -50,6 +52,7 @@ func TestLoopbackIsNeverOpened(t *testing.T) {
 func asHome(netip.Addr) class { return home }
 
 func TestRedirectToAnotherHomeAddressIsRefused(t *testing.T) {
+	t.Parallel()
 	asked := false
 	inner := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { asked = true }))
 	defer inner.Close()
@@ -65,6 +68,7 @@ func TestRedirectToAnotherHomeAddressIsRefused(t *testing.T) {
 }
 
 func TestLookAndClip(t *testing.T) {
+	t.Parallel()
 	song := mp3(500)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -111,6 +115,7 @@ func TestLookAndClip(t *testing.T) {
 }
 
 func TestHost(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{"192.168.1.10": "192.168.1.10:80", "https://NAS.local/x": "nas.local:443", " ha.local:8123 ": "ha.local:8123"} {
 		if got, err := Host(in); got != want || err != nil {
 			t.Errorf("%s: %s %v", in, got, err)

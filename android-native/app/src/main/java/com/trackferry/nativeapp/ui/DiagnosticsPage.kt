@@ -125,7 +125,7 @@ fun DiagnosticsSubPage(onBack: () -> Unit) {
                 bottom = DesignTokens.Layout.dockHeightDp + DesignTokens.Layout.nowBarHeightDp + DesignTokens.Layout.space6xlDp + DesignTokens.Layout.spaceLgDp + navBarBottom(),
             ),
             verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space2xlDp),
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().fadeUnderTopBar(),
         ) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceSmDp)) {
@@ -203,7 +203,7 @@ fun DiagnosticsSubPage(onBack: () -> Unit) {
             title = "诊断日志",
             scrolled = scrolled,
             onBack = onBack,
-            onScrollTop = { scope.launch { listState.animateScrollToItem(0) } },
+            onScrollTop = { scope.launch { listState.scrollToPageItem(0) } },
             modifier = Modifier.align(Alignment.TopCenter),
         )
     }

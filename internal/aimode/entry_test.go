@@ -43,6 +43,7 @@ func (s *entrySpeaker) Speak(ctx context.Context, id, text string) error {
 }
 
 func TestEntryAnnouncesAndListensForFirstQuestionWithoutContinuousMode(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, hardware string
 		canWake        bool
@@ -145,6 +146,7 @@ func TestEntryAnnouncesAndListensForFirstQuestionWithoutContinuousMode(t *testin
 }
 
 func TestPausedWithTrackIsStillBusy(t *testing.T) {
+	t.Parallel()
 	for _, status := range []xiaomi.PlayStatus{
 		{Status: xiaomi.PlayPlaying},
 		{Status: xiaomi.PlayPaused, AudioID: "existing track"},
@@ -169,6 +171,7 @@ func (s *staleSpeaker) PlayStatus(context.Context, string) (xiaomi.PlayStatus, e
 }
 
 func TestStaleQuietPauseStillGetsSpoken(t *testing.T) {
+	t.Parallel()
 	sp := &staleSpeaker{fakeSpeaker: fakeSpeaker{speak: make(chan string, 1), wake: make(chan struct{}, 1)}}
 	s, err := New(filepath.Join(t.TempDir(), "ai.json"), sp, nil, func(context.Context, string) (store.Device, error) {
 		return store.Device{DeviceID: "speaker", Hardware: "L05C", InAccount: true}, nil
@@ -186,6 +189,7 @@ func TestStaleQuietPauseStillGetsSpoken(t *testing.T) {
 }
 
 func TestDescribeStatusNamesEveryField(t *testing.T) {
+	t.Parallel()
 	got := describeStatus(xiaomi.PlayStatus{Status: xiaomi.PlayPaused, AudioID: "8817", Position: 12000, Duration: 180000})
 	if got != "状态 2 暂停，曲目 8817，进度 12.0 秒，时长 180.0 秒" {
 		t.Fatal(got)
@@ -232,6 +236,7 @@ func (s *adaptiveSpeechSpeaker) snapshotCalls() []string {
 }
 
 func TestSpeechAdaptiveRouteAndPlayAPI(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {

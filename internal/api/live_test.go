@@ -14,6 +14,7 @@ import (
 )
 
 func TestLiveFlowPrivacy(t *testing.T) {
+	t.Parallel()
 	s, _, _ := setupClientTestServer(t)
 	member, err := s.Store.CreateMember(t.Context(), "listener", "听众", store.AdminCredential{Hash: []byte{1}, Salt: []byte{1}, Iterations: 1})
 	if err != nil {

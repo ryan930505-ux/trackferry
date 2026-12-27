@@ -1,3 +1,4 @@
+import { scrollBehavior } from '../nav';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, type Account as AccountT, type Device, type LinkResult, type UpdateStatus } from '../api';
 import { useSession } from '../session';
@@ -170,11 +171,8 @@ export function Account({ account, devices = [], build, startScanning, onChanged
   const selectGroup = (key: string, el?: HTMLButtonElement | null) => {
     const next = activeGroup === key && key !== 'all' ? 'all' : key;
     setActiveGroup(next);
-    el?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
-    if (scrollY > 120) {
-      const smooth = !matchMedia('(prefers-reduced-motion: reduce)').matches;
-      scrollTo({ top: 0, behavior: smooth ? 'smooth' : 'auto' });
-    }
+    el?.scrollIntoView({ behavior: scrollBehavior(), inline: 'center', block: 'nearest' });
+    if (scrollY > 120) scrollTo({ top: 0, behavior: scrollBehavior() });
   };
   const showGroup = (key: string) => activeGroup === 'all' || activeGroup === key;
 
@@ -208,7 +206,6 @@ export function Account({ account, devices = [], build, startScanning, onChanged
     setAt(p);
     navLockUntil.current = Date.now() + 650;
     openSetting(p);
-    const smooth = !matchMedia('(prefers-reduced-motion: reduce)').matches;
     const alignTarget = (behavior: ScrollBehavior) => {
       const raw = document.getElementById(`set-${p}`);
       const deck = raw?.closest('.st-deck') as HTMLElement | null;
@@ -218,7 +215,7 @@ export function Account({ account, devices = [], build, startScanning, onChanged
       const top = Math.max(0, window.scrollY + target.getBoundingClientRect().top - offset);
       window.scrollTo({ top, behavior });
     };
-    requestAnimationFrame(() => requestAnimationFrame(() => alignTarget(smooth ? 'smooth' : 'auto')));
+    requestAnimationFrame(() => requestAnimationFrame(() => alignTarget(scrollBehavior())));
     if (navTimer.current !== null) window.clearTimeout(navTimer.current);
     // 卡片/合并页签展开有 ~260ms 过渡，高度稳定后若被上方展开挤偏则补一次精准校正
     navTimer.current = window.setTimeout(() => {

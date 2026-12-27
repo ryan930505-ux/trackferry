@@ -71,6 +71,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -302,14 +303,15 @@ internal const val FUNDING_LOADING = "loading"
 @Composable
 private fun WaitingBone(modifier: Modifier, shape: androidx.compose.ui.graphics.Shape = CircleShape) {
     val ink = LocalPalette.current.ink
-    val sweep by rememberInfiniteTransition(label = "WaitingBone").animateFloat(
+    val shimmer = if (LocalTabActive.current) rememberInfiniteTransition(label = "WaitingBone") else null
+    val sweep = shimmer?.animateFloat(
         initialValue = -0.6f,
         targetValue = 1.6f,
         animationSpec = infiniteRepeatable(tween(1_600, easing = LinearEasing), RepeatMode.Restart),
         label = "WaitingSweep",
     )
     Canvas(modifier.clip(shape)) {
-        val x = size.width * sweep
+        val x = size.width * (sweep?.value ?: -0.6f)
         val half = size.width * 0.4f
         drawRect(ink.copy(alpha = 0.07f))
         drawRect(
@@ -1675,7 +1677,7 @@ private fun PartnerAvatarFace(
     val context = LocalContext.current
     val app = context.applicationContext as? TrackFerryApp
     val baseUrl = app?.activeBaseUrl().orEmpty()
-    val token = app?.serverConfig?.value?.deviceToken.orEmpty()
+    val token = app?.serverConfig?.collectAsState()?.value?.deviceToken.orEmpty()
     val resolvedUrl = remember(avatar, baseUrl) { resolvePartnerAvatarUrl(avatar, baseUrl) }
     var retryTick by remember(resolvedUrl) { mutableStateOf(0) }
     var loadFailed by remember(resolvedUrl) { mutableStateOf(false) }
@@ -1760,7 +1762,18 @@ private fun partnerHue(id: Int): Color {
     return hslColor(partnerHueDeg(id), 0.70f, 0.72f)
 }
 
-private const val PARTNERS_PAGE_SIZE = 8
+private const val PARTNERS_PAGE_SIZE = 12
+
+internal fun partnerPages(page: Int, total: Int): List<Int?> = buildList {
+    if (total <= 7) { addAll(1..total); return@buildList }
+    val start = maxOf(2, page - 1)
+    val end = minOf(total - 1, page + 1)
+    add(1)
+    if (start > 2) add(null)
+    addAll(start..end)
+    if (end < total - 1) add(null)
+    add(total)
+}
 
 /**
  * 完整「同路人」全屏页（1:1 复刻 web/src/pages/Partners.tsx）。
@@ -1986,14 +1999,14 @@ fun PartnersFullScreen(
         // 3. 前三名领奖台（1:1 复刻 Partners.tsx Podium + partners.css:71-95 & 185-190）
         if (top.isNotEmpty()) {
             item {
-                val podiumAnim = rememberInfiniteTransition(label = "PodiumHalo")
-                val haloAngle by podiumAnim.animateFloat(
+                val podiumAnim = if (LocalTabActive.current) rememberInfiniteTransition(label = "PodiumHalo") else null
+                val haloAngle = podiumAnim?.animateFloat(
                     initialValue = 0f,
                     targetValue = 360f,
                     animationSpec = infiniteRepeatable(tween(4_000, easing = LinearEasing), RepeatMode.Restart),
                     label = "HaloSpin",
                 )
-                val crownBob by podiumAnim.animateFloat(
+                val crownBob = podiumAnim?.animateFloat(
                     initialValue = 0f,
                     targetValue = (2.0 * PI).toFloat(),
                     animationSpec = infiniteRepeatable(tween(3_000, easing = LinearEasing), RepeatMode.Restart),
@@ -2049,8 +2062,6 @@ fun PartnersFullScreen(
                             ) {
                                 // 第 1 名漂浮 SVG 皇冠（partners.css:77 .pt-crown）
                                 if (m.rank == 1) {
-                                    val bobY = sin(crownBob) * 5f
-                                    val bobRot = sin(crownBob) * -4f
                                     Canvas(
                                         modifier = Modifier
                                             .size(
@@ -2058,8 +2069,9 @@ fun PartnersFullScreen(
                                                 height = DesignTokens.Layout.controlSecondaryIconDp + DesignTokens.Layout.dockCapsulePaddingDp,
                                             )
                                             .graphicsLayer {
-                                                translationY = bobY
-                                                rotationZ = bobRot
+                                                val bob = sin(crownBob?.value ?: 0f)
+                                                translationY = bob * 5f
+                                                rotationZ = bob * -4f
                                             },
                                     ) {
                                         val sx = size.width / 48f
@@ -2113,7 +2125,7 @@ fun PartnersFullScreen(
                                         Canvas(
                                             modifier = Modifier
                                                 .fillMaxSize()
-                                                .graphicsLayer { rotationZ = haloAngle },
+                                                .graphicsLayer { rotationZ = haloAngle?.value ?: 0f },
                                         ) {
                                             drawCircle(
                                                 brush = Brush.sweepGradient(
@@ -2222,7 +2234,9 @@ fun PartnersFullScreen(
         // 4. 最近上船横向无缝循环跑马灯（1:1 复刻 Partners.tsx:267-278 + partners.css:96-109 .pt-ticker）
         if (latest.size > 2) {
             item {
-                val blinkAlpha by rememberInfiniteTransition(label = "TickerBlink").animateFloat(
+                val active = LocalTabActive.current
+                val blink = if (active) rememberInfiniteTransition(label = "TickerBlink") else null
+                val blinkAlpha = blink?.animateFloat(
                     initialValue = 1f,
                     targetValue = 0.30f,
                     animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse),
@@ -2249,7 +2263,7 @@ fun PartnersFullScreen(
                         Box(
                             modifier = Modifier
                                 .size(DesignTokens.Layout.trackCoverRadiusDp)
-                                .graphicsLayer { alpha = blinkAlpha }
+                                .graphicsLayer { alpha = blinkAlpha?.value ?: 1f }
                                 .clip(CircleShape)
                                 .background(palette.ok),
                         )
@@ -2279,7 +2293,7 @@ fun PartnersFullScreen(
                                 )
                             }
                             .basicMarquee(
-                                iterations = Int.MAX_VALUE,
+                                iterations = if (active) Int.MAX_VALUE else 0,
                                 velocity = DesignTokens.Layout.controlSecondaryIconDp * 1.4f,
                             ),
                         horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp),
@@ -2483,7 +2497,7 @@ fun PartnersFullScreen(
                     val target = next.coerceIn(1, totalPages)
                     if (target != safePage) {
                         wallPage = target
-                        scope.launch { listState.animateScrollToItem(wallHeaderIndex) }
+                        scope.launch { listState.scrollToPageItem(wallHeaderIndex) }
                     }
                 }
                 Row(
@@ -2512,11 +2526,14 @@ fun PartnersFullScreen(
                             fontWeight = FontWeight.Medium,
                         )
                     }
-                    Text(
-                        text = "$safePage / $totalPages · 共 ${wall.size} 位",
-                        color = palette.ink2,
-                        fontSize = DesignTokens.TypeSize.caption,
-                    )
+                    androidx.compose.foundation.layout.FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.Center) {
+                        partnerPages(safePage, totalPages).forEach { number ->
+                            Text(number?.toString() ?: "…", color = if (number == safePage) palette.stone else palette.ink2,
+                                fontSize = DesignTokens.TypeSize.caption, modifier = Modifier
+                                    .clickable(enabled = number != null && number != safePage) { number?.let(goPage) }
+                                    .padding(horizontal = DesignTokens.Layout.spaceMdDp, vertical = DesignTokens.Layout.spaceLgDp))
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .height(DesignTokens.Layout.sheetHandleWidthDp)
@@ -2570,9 +2587,10 @@ fun PartnersFullScreen(
                             joinOpen = nextOpen
                             if (nextOpen) {
                                 scope.launch {
-                                    delay(180)
+                                    if (android.animation.ValueAnimator.areAnimatorsEnabled()) delay(180)
+                                    else androidx.compose.runtime.withFrameNanos { }
                                     val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                                    listState.animateScrollToItem(lastIdx)
+                                    listState.scrollToPageItem(lastIdx)
                                 }
                             }
                         }
@@ -2848,19 +2866,19 @@ private fun PartnersOrbitStage(
     onPick: (PartnerMate) -> Unit,
 ) {
     val palette = LocalPalette.current
-    val inf = rememberInfiniteTransition(label = "PartnerOrbit3D")
-    val phase by inf.animateFloat(
+    val inf = if (LocalTabActive.current) rememberInfiniteTransition(label = "PartnerOrbit3D") else null
+    val phase = inf?.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(42_000, easing = LinearEasing), RepeatMode.Restart),
         label = "OrbitPhase3D",
-    )
-    val bob by inf.animateFloat(
+    )?.value ?: 0f
+    val bob = inf?.animateFloat(
         initialValue = -1f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(2_800, easing = LinearEasing), RepeatMode.Reverse),
         label = "FishBob",
-    )
+    )?.value ?: -1f
 
     // 3 道轨道半径与槽位（对齐 Partners.tsx RINGS）
     val ringSpecs = remember {

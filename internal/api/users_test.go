@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"crypto/pbkdf2"
 	"crypto/sha256"
 	"encoding/json"
 	"io"
@@ -17,7 +18,6 @@ import (
 	"time"
 
 	"trackferry/internal/alarm"
-	"trackferry/internal/auth"
 	"trackferry/internal/library"
 	"trackferry/internal/lists"
 	"trackferry/internal/routing"
@@ -27,12 +27,14 @@ import (
 
 func setupAdminUser(t testing.TB, s *Server, password string) {
 	t.Helper()
-	hash, salt, err := auth.Hash(password)
+	// 测试不关心口令的迭代强度（由 internal/auth 的测试守着），低迭代让登录和权限用例快很多。
+	salt := []byte("trackferry-test!")
+	hash, err := pbkdf2.Key(sha256.New, password, salt, 1000, 32)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Store.SetAdminCredential(t.Context(), store.AdminCredential{
-		Hash: hash, Salt: salt, Iterations: auth.Iterations,
+		Hash: hash, Salt: salt, Iterations: 1000,
 	}, false); err != nil {
 		t.Fatal(err)
 	}
@@ -117,8 +119,8 @@ func fillRoutePattern(pattern string) (method, path string) {
 
 // New 会写包级 errLog，本文件的测试都在建好各自的服务后才并行。
 func TestRouteRoleTableAndEnforcement(t *testing.T) {
-	s, adminTok := newServer(t)
 	t.Parallel()
+	s, adminTok := newServer(t)
 	setupAdminUser(t, s, "AdminPass123!")
 	h := s.Handler()
 
@@ -202,8 +204,8 @@ func TestRouteRoleTableAndEnforcement(t *testing.T) {
 }
 
 func TestWebMemberLyricsOffset(t *testing.T) {
-	s, admin, _ := setupClientTestServer(t)
 	t.Parallel()
+	s, admin, _ := setupClientTestServer(t)
 	h := s.Handler()
 	const path = "/api/library/tracks/1/lyrics"
 	password := t.Name() + "1!"
@@ -234,8 +236,8 @@ func TestWebMemberLyricsOffset(t *testing.T) {
 }
 
 func TestUserLifecycleAndImmediateRevocation(t *testing.T) {
-	s, adminTok := newServer(t)
 	t.Parallel()
+	s, adminTok := newServer(t)
 	setupAdminUser(t, s, "AdminPass123!")
 	h := s.Handler()
 
@@ -391,8 +393,8 @@ func TestUserLifecycleAndImmediateRevocation(t *testing.T) {
 }
 
 func TestLoginRateLimitPerUsername(t *testing.T) {
-	s, adminTok := newServer(t)
 	t.Parallel()
+	s, adminTok := newServer(t)
 	setupAdminUser(t, s, "AdminPass123!")
 	h := s.Handler()
 
@@ -430,8 +432,8 @@ func TestLoginRateLimitPerUsername(t *testing.T) {
 }
 
 func TestClientV1MultiUserAuthAndPairing(t *testing.T) {
-	s, adminTok := newServer(t)
 	t.Parallel()
+	s, adminTok := newServer(t)
 	setupAdminUser(t, s, "AdminPass123!")
 	h := s.Handler()
 
@@ -566,8 +568,8 @@ func attachListsService(t *testing.T, s *Server) int64 {
 }
 
 func TestListManagersPermissions(t *testing.T) {
-	s, adminTok := newServer(t)
 	t.Parallel()
+	s, adminTok := newServer(t)
 	setupAdminUser(t, s, "AdminPass123!")
 	trackID := attachListsService(t, s)
 	h := s.Handler()
@@ -686,8 +688,8 @@ func TestListManagersPermissions(t *testing.T) {
 }
 
 func TestAlarmGrantsPermissions(t *testing.T) {
-	s, adminTok := newServer(t)
 	t.Parallel()
+	s, adminTok := newServer(t)
 	setupAdminUser(t, s, "AdminPass123!")
 	if _, err := s.Store.SyncDevices(t.Context(), []store.DiscoveredDevice{
 		{DeviceID: "d1", Name: "书房", Hardware: "LX06"},
@@ -817,8 +819,8 @@ func TestAlarmGrantsPermissions(t *testing.T) {
 
 // 管理员能改自己和成员的用户名；有了成员以后，登录不能再省略用户名。
 func TestUsernameRenameAndRequiredWithMembers(t *testing.T) {
-	s, adminTok := newServer(t)
 	t.Parallel()
+	s, adminTok := newServer(t)
 	setupAdminUser(t, s, "AdminPass123!")
 	h := s.Handler()
 
@@ -874,8 +876,8 @@ func TestUsernameRenameAndRequiredWithMembers(t *testing.T) {
 
 // admin 这个用户名只留给管理员，reset-admin 重建时才不会撞名。
 func TestAdminUsernameReservedForAdmin(t *testing.T) {
-	s, adminTok := newServer(t)
 	t.Parallel()
+	s, adminTok := newServer(t)
 	setupAdminUser(t, s, "AdminPass123!")
 	h := s.Handler()
 

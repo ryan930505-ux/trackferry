@@ -16,6 +16,7 @@ import (
 )
 
 func TestClientOpenAPIRegistration(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile("../../docs/openapi-client-v1.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -73,6 +74,7 @@ func TestClientOpenAPIRegistration(t *testing.T) {
 //
 // 然后同步运行 `cd native-core && cargo test -p tf-core --test go_wire_contract` 校验 Rust 反序列化。
 func TestGoRustWireContractGolden(t *testing.T) {
+	t.Parallel()
 	row := store.TrackRow{
 		ID:         4201,
 		Title:      "夜渡潮声",

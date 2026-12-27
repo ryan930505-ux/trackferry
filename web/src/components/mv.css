@@ -1,12 +1,12 @@
 /* ---- 小标：有 MV 的歌才有 ---- */
 .mv-tag { position: relative; display: inline-flex; align-items: center; justify-content: center; flex: none; width: 34px; height: 18px; margin: 0; padding: 0; border: 0; border-radius: 5px; background: none; box-shadow: inset 0 0 0 1px rgb(var(--ink-rgb) / .3); color: var(--ink2); font-size: 11px; font-weight: 560; line-height: 18px; letter-spacing: .03em; vertical-align: 1px; text-shadow: none; cursor: pointer; transition: color .2s, box-shadow .2s, background .2s; }
-.mv-tag::after { content: ''; position: absolute; inset: -11px -8px; }
+.mv-tag::after { content: ''; position: absolute; inset: -13px -8px; }
 .mv-tag span { transition: transform .25s var(--out); } .mv-tag svg { position: absolute; right: 5px; opacity: 0; transition: opacity .2s; }
 .mv-tag:focus-visible { outline-offset: 1px; border-radius: 5px; color: var(--ink); } .mv-tag:focus-visible span { transform: translateX(-5px); } .mv-tag:focus-visible svg { opacity: 1; }
 @media (hover: hover) { .mv-tag:hover { color: var(--ink); background: rgb(var(--ink-rgb) / .1); box-shadow: inset 0 0 0 1px rgb(var(--ink-rgb) / .5); } .mv-tag:hover span { transform: translateX(-5px); } .mv-tag:hover svg { opacity: 1; } }
 .mv-tag:active { background: rgb(var(--ink-rgb) / .18); }
 /* 省略号要裁掉多出来的字，上下留出点得到的地方 */
-small:has(> .mv-tag) { padding: 9px 0 9px 3px; margin: -9px 0 -9px -3px; }
+small:has(> .mv-tag) { padding: 13px 0 13px 5px; margin: -13px 0 -13px -5px; }
 .track-name small > .mv-tag + *, .entry-name small > .mv-tag + * { margin-left: 8px; }
 .track-name small > .mv-tag + span { color: inherit; }
 .hits .mv-tag { margin: 0 8px 0 12px; }
@@ -47,9 +47,11 @@ small:has(> .mv-tag) { padding: 9px 0 9px 3px; margin: -9px 0 -9px -3px; }
 .mv-to { position: absolute; z-index: 2; inset: 0; width: fit-content; height: fit-content; margin: auto; padding: 8px 20px; border-radius: 24px; background: rgb(8 14 17 / .6); color: rgb(255 255 255 / .7); font-size: 16px; pointer-events: none; } .mv-to b { color: #fff; font-size: 24px; font-weight: 560; }
 
 /* 按钮：大小、图形、手感都是播放页的 */
-:is(.mv-wide .mv-top, .mv-tall .mv-x, .mv-deck, .mv-lie) { animation: fade .4s .14s both; transition: opacity .35s, transform .5s var(--out); }
+:is(.mv-wide .mv-top, .mv-tall .mv-x, .mv-deck) { animation: fade .4s .14s both; transition: opacity .35s, transform .5s var(--out); }
 .mv .mv-x { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--ink); cursor: pointer; transition: transform .2s; } .mv-x:active { transform: scale(.92); }
 .mv .foot-btn:focus-visible, .mv .ctl:focus-visible, .mv .mv-x:focus-visible { outline-offset: -2px; border-radius: 24px; }
+.mv .foot-talk.is-off { opacity: .45; } .mv .foot-talk.is-off:hover { color: var(--ink2); }
+.mv-tip { position: absolute; z-index: 4; left: 50%; bottom: calc(max(12px, var(--sb)) + 114px); transform: translateX(-50%); max-width: min(300px, 100cqw - 40px); padding: 7px 16px; border-radius: 18px; background: rgb(8 14 17 / .72); color: #fff; font-size: 13.5px; line-height: 1.4; white-space: nowrap; pointer-events: none; animation: fade .2s both; }
 .mv .ctl-play .mv-ten svg { width: 27px; height: 27px; } .mv-ten small { position: absolute; inset: 2px 0 0; display: grid; place-items: center; font-size: 8.5px; font-weight: 600; }
 .mv-name { display: flex; align-items: center; min-width: 0; } .mv-name > span { min-width: 0; } .mv-name h2, .mv-name p { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .mv-name p { color: var(--ink2); }
 .mv-lab { display: none; } .mv-acts:empty, .mv-talk:empty { display: none; }
@@ -66,6 +68,9 @@ small:has(> .mv-tag) { padding: 9px 0 9px 3px; margin: -9px 0 -9px -3px; }
   --glass-border: conic-gradient(from 300deg at 50% 50%, rgb(255 255 255 / .7), rgb(255 255 255 / .1) 22%, rgb(255 255 255 / .06) 42%, rgb(255 255 255 / .5) 56%, rgb(255 255 255 / .08) 76%, rgb(255 255 255 / .7)); }
 .mv-wide .mv-back { background: #000; } .mv-wide .mv-back::after { background: rgb(0 0 0 / .3); } .mv-wide:has(.mv-said) .mv-back::after { background: rgb(0 0 0 / .56); }
 .mv-wide .mv-stage { position: absolute; inset: 0; display: grid; place-items: center; } .mv-wide .mv-stage > :is(.mv-frame, .mv-said) { grid-area: 1 / 1; }
+/* 手机横屏铺满屏幕宽度，上下略裁；完整画面走默认 contain */
+.mv-wide.mv-crop .mv-frame { width: 100cqw; height: 100cqh; aspect-ratio: auto; }
+.mv-wide.mv-crop .mv-video video { object-fit: cover; }
 /* 画面边上收成黑的，再慢慢透出颜色：视频自带的黑边就看不出接缝 */
 .mv-wide .mv-frame::before { content: ''; position: absolute; inset: 0; opacity: 0; box-shadow: 0 0 60px 16px #000; transition: opacity .6s; } .mv-wide[data-seen] .mv-frame::before { opacity: 1; }
 .mv-wide .mv-top { position: absolute; z-index: 3; top: max(18px, var(--st)); left: max(22px, var(--sl)); }
@@ -88,8 +93,10 @@ small:has(> .mv-tag) { padding: 9px 0 9px 3px; margin: -9px 0 -9px -3px; }
   .mv-wide .mv-top { top: max(12px, var(--st)); left: max(16px, var(--sl)); }
   .mv-wide .mv-deck { left: max(16px, var(--sl)); right: max(16px, var(--sr)); bottom: max(6px, var(--sb)); grid-template-rows: 34px 54px; column-gap: 12px; }
   .mv-wide .mv-main { gap: 12px; } .mv-wide .mv-name .cover { width: 38px; height: 38px; } .mv-wide .mv-in::after { height: 190px; } .mv-wide .mv-in::before { height: 104px; }
+  .mv-wide .mv-tip { bottom: calc(max(6px, var(--sb)) + 98px); }
 }
 @container mv (max-width: 720px) { .mv-wide .mv-name .cover { display: none; } .mv-wide .mv-main { gap: 6px; } }
+@container mv (max-width: 640px) { .mv-wide .mv-acts .foot-btn { width: 40px; } }
 
 /* ---- 弹幕：最多三行，矮的画面两行，都在画面上部 ---- */
 .drift { position: absolute; z-index: 2; inset: 0; overflow: hidden; overflow: clip; pointer-events: none; --fly-top: max(max(18px, var(--st)) + 54px, var(--fly-min)); --fly-step: 42px; --fly-min: 0px; }
@@ -115,9 +122,7 @@ small:has(> .mv-tag) { padding: 9px 0 9px 3px; margin: -9px 0 -9px -3px; }
 .mv-tall .mv-top { position: relative; z-index: 3; order: -1; flex: none; } .mv-tall .mv-top .brand { display: flex; } .mv-tall .mv-x { margin: -2px -11px -2px auto; }
 /* 从播放页打开时，底下就是同一条品牌栏，不淡入淡出，看着没动过 */
 :root:not(:has(.shell.at-home)) .mv-tall .mv-top .brand { animation: fade .22s both; }
-.mv-lie { background: rgb(8 14 17 / .46); color: #fff; }
-.mv-lie { position: absolute; z-index: 3; right: 12px; bottom: 12px; display: flex; align-items: center; gap: 7px; height: 40px; padding: 0 14px 0 11px; border: 0; border-radius: 20px; font-size: 14px; font-weight: 520; cursor: pointer; } .mv-lie:not(:has(span)) { padding: 0 9px; } .mv-lie::after { content: ''; position: absolute; inset: -4px; } .mv-lie:active { transform: scale(.95); }
-.mv-idle.mv-tall .mv-lie { opacity: .55; }
+.mv-tall .mv-tip { bottom: calc(max(12px, var(--sb) - 8px) + 74px); }
 .mv-tall .mv-deck { position: relative; z-index: 2; flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 0 18px max(12px, var(--sb) - 8px); }
 /* 有热评时歌名在上、气泡在中间；没有时歌名滑下来挨着进度条，中间只剩倒影，不空一块 */
 .mv-tall .mv-deck::before { content: ''; flex: 1 1 0; transition: flex-grow .7s var(--out); } .mv-tall .mv-talk { display: block; flex: 0 1 0; min-height: 0; transition: flex-grow .7s var(--out); } .mv-tall.mv-talks .mv-deck::before { flex-grow: 0; } .mv-tall.mv-talks .mv-talk { flex-grow: 1; }
@@ -137,11 +142,12 @@ small:has(> .mv-tag) { padding: 9px 0 9px 3px; margin: -9px 0 -9px -3px; }
 }
 
 /* 关掉：画面换回封面，封面飞回去，底下的页面露出来 */
-.mv-closing { pointer-events: none; } .mv-closing .mv-back { opacity: 0; transition: opacity .3s .08s; animation: none; } .mv-closing :is(.mv-x, .mv-deck, .mv-said, .mv-lie, .mv-water, .mv-sky), .mv.mv-closing .mv-in::before, .mv.mv-closing .mv-in::after, .mv.mv-closing .mv-frame::before { opacity: 0; transition: opacity .12s; animation: none; } :root:not(:has(.shell.at-home)) .mv-closing .mv-top .brand { opacity: 0; transition: opacity .2s; animation: none; }
+.mv-closing { pointer-events: none; } .mv-closing .mv-back { opacity: 0; transition: opacity .3s .08s; animation: none; } .mv-closing :is(.mv-x, .mv-deck, .mv-said, .mv-tip, .mv-water, .mv-sky), .mv.mv-closing .mv-in::before, .mv.mv-closing .mv-in::after, .mv.mv-closing .mv-frame::before { opacity: 0; transition: opacity .12s; animation: none; } :root:not(:has(.shell.at-home)) .mv-closing .mv-top .brand { opacity: 0; transition: opacity .2s; animation: none; }
 .mv.mv-closing .mv-video { opacity: 0; transition-duration: .14s; } .mv.mv-closing .mv-cover { opacity: 1; transition-duration: .08s; }
 
 /* 页面内横过来时，盖在上面的对话框也转过来，靠画面的右边 */
 html[data-turned] .sheet.sheet[open] { inset: 0 auto auto 100vw; width: min(400px, 100dvh - 24px); height: calc(100vw - 24px); max-height: none; margin: 0; border-radius: 28px; transform-origin: 0 0; transform: rotate(90deg) translate(calc(100dvh - 100% - max(12px, env(safe-area-inset-bottom))), 12px); animation: fade .25s both; }
+html[data-turned] .sheet.sheet[open] > .sheet-in { height: 100%; }
 
 /* ---- 改配对话框 ---- */
 .mv-pick h3 { margin: 14px 14px 6px; color: var(--ink2); font-size: 13px; font-weight: 540; } .mv-pick h3:first-child { margin-top: 2px; }

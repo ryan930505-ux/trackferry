@@ -83,6 +83,7 @@ func speakerOf(t *testing.T, h http.Handler, key, id string) home.Speaker {
 }
 
 func TestHomeAssistantLyrics(t *testing.T) {
+	t.Parallel()
 	s, _, _, admin, key := haServer(t)
 	s.Feiniu = &feiniu.Manager{} // 注册 HA 歌词路由，测试只读本地曲库。
 	h := s.Handler()
@@ -124,6 +125,7 @@ func TestHomeAssistantLyrics(t *testing.T) {
 }
 
 func TestHomeAssistantBrowsesAndPlays(t *testing.T) {
+	t.Parallel()
 	s, _, h, _, key := haServer(t)
 	open := func(id string) map[string]string {
 		t.Helper()
@@ -201,6 +203,7 @@ func TestHomeAssistantBrowsesAndPlays(t *testing.T) {
 }
 
 func TestHomeAssistantRefs(t *testing.T) {
+	t.Parallel()
 	for _, x := range []haRef{{kind: "favorites"}, {kind: "artist", value: "甲?乙:丙&丁/ +"}, {kind: "online", value: "netease:1", title: "a&b=c", artist: "歌手"}, {kind: "playlist", value: "l:1", ref: "netease:9?x"}, {kind: "album", value: "fn:a", track: 12}} {
 		if got, ok := parseHARef(x.String()); !ok || got != x {
 			t.Errorf("%s: %+v", x, got)
@@ -214,6 +217,7 @@ func TestHomeAssistantRefs(t *testing.T) {
 }
 
 func TestHomeAssistantTokenOpensOnlyItsEndpoint(t *testing.T) {
+	t.Parallel()
 	s, _, h, admin, key := haServer(t)
 	for _, c := range [][2]string{{"GET", "/api/push/speakers"}, {"POST", "/api/push"}, {"GET", "/api/status"}, {"GET", "/api/library/search?q=a"}, {"POST", "/api/devices/d1/play"}, {"POST", "/api/announce"}, {"PUT", "/api/home"}} {
 		if rec := call(h, c[0], c[1], key, "{}"); rec.Code != http.StatusUnauthorized && rec.Code != http.StatusNotFound {
@@ -239,6 +243,7 @@ func TestHomeAssistantTokenOpensOnlyItsEndpoint(t *testing.T) {
 }
 
 func TestHomeAssistantAnnounces(t *testing.T) {
+	t.Parallel()
 	_, sp, h, _, key := haServer(t)
 	clip := speech(400*time.Millisecond, 0.3)
 	code, v := ask(t, h, "POST", "/api/ha/announce?device=d1&device=d2&volume=44", key, clip)
@@ -271,6 +276,7 @@ func TestHomeAssistantAnnounces(t *testing.T) {
 
 // What stands on the machine that asks may be fetched from, nothing else at home.
 func TestHomeAssistantPlaysAnAddress(t *testing.T) {
+	t.Parallel()
 	s, sp, h, _, key := haServer(t)
 	ip := lan(t)
 	l, err := net.Listen("tcp", net.JoinHostPort(ip, "0"))
@@ -346,6 +352,7 @@ func TestHomeAssistantPlaysAnAddress(t *testing.T) {
 }
 
 func TestSameMachine(t *testing.T) {
+	t.Parallel()
 	nets := func(list ...string) (out []net.Addr) {
 		for _, x := range list {
 			i, n, err := net.ParseCIDR(x)

@@ -15,6 +15,10 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import com.trackferry.nativeapp.player.AudioDspController
 import com.trackferry.nativeapp.player.PlaybackStore
+import com.trackferry.nativeapp.player.ListeningArchive
+import com.trackferry.nativeapp.player.PlaybackController
+import com.trackferry.nativeapp.data.SandboxAudioGenerator
+import com.trackferry.nativeapp.data.SandboxRepository
 import com.trackferry.nativeapp.model.PlayMode
 import com.trackferry.nativeapp.model.ClientMeInfo
 import com.trackferry.nativeapp.model.QualityTier
@@ -77,6 +81,25 @@ class NativePolicyContractTest {
         assertTrue(shuffled != tracks)
         // 随机下一首就是列表里的下一首，「接下来」所见即所放
         assertEquals(1, store.computeNextIndex())
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+        val archive = ListeningArchive(context.filesDir, "demo", 1)
+        store.moveQueueItem(1, 3) // 随机时拖动只改本轮，不应改变恢复后的顺序
+        val edited = store.state.value.queue
+        archive.save(store.state.value, 1234, null, emptyList())
+        val restarted = PlaybackController(context, PlaybackStore(), AudioDspController(), SandboxRepository(),
+            SandboxAudioGenerator(context.cacheDir))
+        try {
+            kotlinx.coroutines.runBlocking { restarted.listening.bind(ClientMeInfo(serverId = "demo"), "") { true } }
+            assertEquals(edited.map { it.id }, restarted.store.state.value.queue.map { it.id })
+            restarted.selectOutputForControl("tv")
+            restarted.selectOutputForControl("local")
+            restarted.cyclePlayMode()
+            assertEquals(tracks.map { it.id }, restarted.store.state.value.queue.map { it.id })
+            assertEquals(4, restarted.store.state.value.currentIndex)
+        } finally {
+            restarted.release()
+            restarted.store.closeQueue()
+        }
         store.arrange(false)
         assertEquals(tracks, store.state.value.queue)
         assertEquals(4, store.state.value.currentIndex)

@@ -7,6 +7,7 @@ import (
 )
 
 func TestWritableMusicIsReported(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "a.mp3"), nil, 0o600)
 	m := CheckMusic(dir)
@@ -19,6 +20,7 @@ func TestWritableMusicIsReported(t *testing.T) {
 }
 
 func TestMissingMusic(t *testing.T) {
+	t.Parallel()
 	m := CheckMusic(filepath.Join(t.TempDir(), "missing"))
 	if m.Readable || m.Error == "" {
 		t.Fatalf("got %+v", m)
@@ -26,6 +28,7 @@ func TestMissingMusic(t *testing.T) {
 }
 
 func TestData(t *testing.T) {
+	t.Parallel()
 	if d := CheckData(t.TempDir()); !d.Writable {
 		t.Fatalf("got %+v", d)
 	}

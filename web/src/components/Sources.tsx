@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError, type CacheStatus, type FillStatus, type Quality, type SourceHealth } from '../api';
 import { clock } from '../copy';
 import { size } from './Storage';
-import { openSetting, Setting, WavesIcon, type Light } from './Setting';
+import { goToSetting, Setting, WavesIcon, type Light } from './Setting';
 import { Netease } from './Netease';
 import { Lx } from './Lx';
 import { SourceIcon } from './SourceIcon';
@@ -86,7 +86,7 @@ export function Sources({ onLight }: { onLight: (l: Light) => void }) {
       {quality && (
         <div className="kept">
           <div><b>在线音质</b><small>{quality === 'high' ? '要最高' : '省流量'}。和本机播放器、音箱的音质放在一起，在“音质”里改</small></div>
-          <button className="btn btn-small btn-quiet" onClick={() => { openSetting('quality'); requestAnimationFrame(() => document.getElementById('set-quality')?.scrollIntoView({ behavior: 'smooth', block: 'start' })); }}>去改</button>
+          <button className="btn btn-small btn-quiet" onClick={() => goToSetting('quality')}>去改</button>
         </div>
       )}
       {fill && (
@@ -104,7 +104,7 @@ export function Sources({ onLight }: { onLight: (l: Light) => void }) {
         <div className="kept">
           <div><b>听过的歌留一份</b><small>{cache.on ? <>已存 <span className="num">{cache.songs}</span> 首，{size(cache.bytes)}{cache.fallback ? '；选的位置写不进去，暂放在另一处' : ''}</> : '关着：每次都从线上取'}</small></div>
           <span className="kept-acts">
-          <button className="btn btn-small btn-quiet" onClick={() => { openSetting('storage'); requestAnimationFrame(() => document.getElementById('set-storage')?.scrollIntoView({ behavior: 'smooth', block: 'start' })); }}>去看看</button>
+          <button className="btn btn-small btn-quiet" onClick={() => goToSetting('storage')}>去看看</button>
           <label className="switch"><input type="checkbox" role="switch" checked={cache.on} aria-label="听过的歌留一份" onChange={async (e) => {
             const on = e.target.checked;
             try { setCache(await api.setCacheSongs(on)); } catch (err) { setError((err as ApiError).message); }

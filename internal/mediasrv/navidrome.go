@@ -143,11 +143,11 @@ func (n *Navidrome) row(s subsonic.Song) library.Row {
 	}
 	switch {
 	case s.ID == "" || strings.TrimSpace(s.Title) == "" || s.IsDir:
-		return library.Row{Skip: "broken", Name: name}
+		return library.Row{GUID: s.ID, FilePath: s.Path, Skip: "broken", Name: name}
 	case s.Type != "" && s.Type != "music":
-		return library.Row{Skip: "format", Name: name}
+		return library.Row{GUID: s.ID, FilePath: s.Path, Skip: "format", Name: name}
 	case f == "":
-		return library.Row{Skip: "format", Name: name}
+		return library.Row{GUID: s.ID, FilePath: s.Path, Skip: "format", Name: name}
 	}
 	t := store.TrackRow{Path: n.prefix + s.ID, GUID: s.ID, Root: n.root(), Size: s.Size, Title: strings.TrimSpace(s.Title),
 		Artist: strings.TrimSpace(s.Artist), Album: strings.TrimSpace(s.Album), DurationMS: int64(s.Duration) * 1000, Format: f,

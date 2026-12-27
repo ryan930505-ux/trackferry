@@ -3,6 +3,7 @@ package intent
 import "testing"
 
 func TestFolderRequests(t *testing.T) {
+	t.Parallel()
 	for q, want := range map[string]Intent{
 		"播放华语文件夹":         {Kind: KindList, Control: ListFolder, Title: "华语"},
 		"播放文件夹华语":         {Kind: KindList, Control: ListFolder, Title: "华语"},

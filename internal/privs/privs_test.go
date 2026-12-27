@@ -6,6 +6,7 @@ import (
 )
 
 func TestIdentity(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		u, g   string
 		wu, wg int
@@ -25,6 +26,7 @@ func TestIdentity(t *testing.T) {
 }
 
 func TestOrdinaryIdentityIsLeftAlone(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("root")
 	}

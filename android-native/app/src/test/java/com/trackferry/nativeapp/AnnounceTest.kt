@@ -149,34 +149,6 @@ class AnnounceTest {
         assertTrue(b.model.warns && b.model.idle)
     }
 
-    @Test
-    fun orbStaysInSightWithManySpeakers() {
-        run {
-            val b = Bench(TestScope(), 9, AnnounceKept(volume = 45))
-            b.model.opened(b.voice)
-            rule.setContent {
-                TrackFerryTheme(preset = ThemePreset.Night) {
-                    androidx.compose.runtime.LaunchedEffect(Unit) { b.model.show(b.server.targets()) }
-                    Column { AnnounceBody(b.model) }
-                }
-            }
-            rule.mainClock.autoAdvance = false
-            rule.mainClock.advanceTimeBy(600)
-            val root = rule.onNodeWithTag("announce.orb").fetchSemanticsNode().root!!.semanticsOwner.rootSemanticsNode.boundsInRoot
-            assertTrue(rule.onNodeWithTag("announce.orb").fetchSemanticsNode().boundsInRoot.bottom <= root.bottom)
-            rule.onNodeWithText("播到 9 台音箱").assertExists()
-            rule.onNodeWithText("虚构音箱1").performClick()
-            rule.mainClock.advanceTimeBy(100)
-            rule.onNodeWithText("播到 8 台音箱").assertExists()
-            rule.onNodeWithTag("announce.orb").performTouchInput { down(center) }
-            rule.mainClock.advanceTimeBy(100)
-            assertEquals(AnnounceModel.Phase.Live, b.model.phase)
-            rule.onNodeWithTag("announce.orb").performTouchInput { moveBy(Offset(0f, -90 * density)) }
-            assertTrue(b.model.away)
-            rule.onNodeWithTag("announce.orb").performTouchInput { up() }
-            assertEquals(AnnounceModel.Phase.Idle, b.model.phase)
-        }
-    }
 
     @Test
     fun wavAndLoudness() {

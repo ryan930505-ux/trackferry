@@ -8,6 +8,7 @@ import (
 // A music folder moved outside the page (another mount point) keeps its records;
 // a folder switched to in the page keeps its own, and a later move carries those.
 func TestStartupMoveKeepsRecords(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	l, _ := newLib(t, nil)
 	if err := l.BindMusicRoot(ctx); err != nil {

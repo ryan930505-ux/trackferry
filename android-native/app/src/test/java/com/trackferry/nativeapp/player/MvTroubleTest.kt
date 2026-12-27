@@ -1,5 +1,6 @@
 package com.trackferry.nativeapp.player
 
+import android.view.KeyEvent
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -7,6 +8,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.SilenceMediaSource
 import androidx.media3.session.MediaSession
 import androidx.test.core.app.ApplicationProvider
 import com.trackferry.nativeapp.TrackFerryApp
@@ -65,12 +67,21 @@ class MvTroubleTest {
         }
     }
 
-    @Test
-    fun sessionForwardingPlayClearsPauseBeforeMvOpens() {
+    private fun openingMv(expectedPlaying: Boolean, phase: MvPhase = MvPhase.OPENING, press: (Player) -> Unit) {
         val app = ApplicationProvider.getApplicationContext<TrackFerryApp>()
         app.updateServerConfig(ServerConfig(isSandboxMode = true))
         val host = FakeMvHost()
-        val wait = CompletableDeferred<Unit>().also { host.wait = it }
+        val wait = CompletableDeferred<Unit>()
+        if (phase == MvPhase.HUSHING) {
+            host.song = null
+            host.far = object : MvFar {
+                override val name = "音箱"
+                override suspend fun stop() = wait.await()
+                override fun state() = MvFar.State.HELD
+                override suspend fun resume() = Unit
+                override suspend fun next() = Unit
+            }
+        } else host.wait = wait
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val mvField = TrackFerryApp::class.java.getDeclaredField("mv").apply { isAccessible = true }
         val origMv = app.mv
@@ -83,18 +94,45 @@ class MvTroubleTest {
             val forwarding = session.player
             testMv.open(FakeMvHost.track(), 7)
             Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            // 打开途中先按暂停，再按播放
-            forwarding.pause()
-            forwarding.play()
+            assertEquals(phase, testMv.show.value?.phase)
+            press(forwarding)
             wait.complete(Unit)
             Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             assertEquals(MvPhase.ON, testMv.show.value?.phase)
-            assertTrue("先暂停再播放后，MV 应该正常出声打开", host.player.playing)
+            assertEquals(expectedPlaying, host.player.playing)
         } finally {
             svcCtrl.destroy()
             mvField.set(app, origMv)
             scope.cancel()
         }
+    }
+
+    @Test
+    fun sessionForwardingPlayClearsPauseBeforeMvOpens() = openingMv(expectedPlaying = true) {
+        it.pause()
+        it.play()
+    }
+
+    @Test
+    fun sessionStopStopsSongAndKeepsLateMvSilent() = openingMv(expectedPlaying = false) { session ->
+        val app = ApplicationProvider.getApplicationContext<TrackFerryApp>()
+        val song = app.playbackController.getOrCreatePlayer()
+        song.setMediaSource(SilenceMediaSource(60_000_000L))
+        song.prepare()
+        song.play()
+        assertTrue(song.playbackState != Player.STATE_IDLE)
+        assertFalse(app.mv.takeKey(KeyEvent.KEYCODE_MEDIA_STOP, true))
+        session.stop()
+        assertEquals(Player.STATE_IDLE, song.playbackState)
+    }
+
+    @Test
+    fun sessionStopWhileWaitingForSpeakerKeepsMvSilent() =
+        openingMv(expectedPlaying = false, phase = MvPhase.HUSHING) { it.stop() }
+
+    @Test
+    fun stoppingSongInternallyDoesNotHoldMv() = openingMv(expectedPlaying = true) {
+        ApplicationProvider.getApplicationContext<TrackFerryApp>().playbackController.getOrCreatePlayer().stop()
     }
 
     @Test

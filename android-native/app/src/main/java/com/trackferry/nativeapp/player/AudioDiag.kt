@@ -45,7 +45,8 @@ object AudioDiag {
                 line("扬声器外放", runCatching { @Suppress("DEPRECATION") am.isSpeakerphoneOn }.getOrNull())
                 if (Build.VERSION.SDK_INT >= 32) {
                     val sp = am.spatializer
-                    line("空间音频", "支持级别 ${sp.immersiveAudioLevel} · 可用 ${sp.isAvailable} · 开启 ${sp.isEnabled} · 头部追踪 ${runCatching { sp.isHeadTrackerAvailable }.getOrNull()}")
+                    val tracking = if (Build.VERSION.SDK_INT >= 33) runCatching { sp.isHeadTrackerAvailable }.getOrNull() else null
+                    line("空间音频", "支持级别 ${sp.immersiveAudioLevel} · 可用 ${sp.isAvailable} · 开启 ${sp.isEnabled} · 头部追踪 $tracking")
                 }
             }
         section("可用设备（不代表当前路由）") {

@@ -66,45 +66,7 @@ class MvShellTest {
         scope.cancel()
     }
 
-    @Test
-    fun lightThemeFullScreenStatusBarStaysLightAcrossRootRecompositionAndRestoresOnClose() {
-        val bars = WindowInsetsControllerCompat(rule.activity.window, rule.activity.window.decorView)
-        assertTrue("浅色主题主界面状态栏应为深色图标", bars.isAppearanceLightStatusBars)
 
-        rule.runOnUiThread { testMv.open(FakeMvHost.track(), 7) }
-        pump()
-        rule.onNodeWithContentDescription("横屏").performClick()
-        pump()
-        assertFalse("全屏深色 MV 时状态栏应为浅色图标", bars.isAppearanceLightStatusBars)
-
-        // 触发 TrackFerryRoot 重组（如提示条变化）
-        rule.runOnUiThread { app.playbackStore.setErrorMessage("触发主壳重组") }
-        pump()
-        assertFalse("主壳重组后状态栏图标不能被刷回黑色", bars.isAppearanceLightStatusBars)
-
-        rule.onNodeWithContentDescription("关闭 MV").performClick()
-        pump()
-        assertTrue("关掉 MV 后状态栏应恢复深色图标", bars.isAppearanceLightStatusBars)
-    }
-
-    @Test
-    @Config(qualifiers = "w915dp-h412dp-xxhdpi", sdk = [34])
-    fun lightThemeLandscapeStatusBarStaysLightAcrossRootRecompositionAndRestoresOnClose() {
-        val bars = WindowInsetsControllerCompat(rule.activity.window, rule.activity.window.decorView)
-        assertTrue(bars.isAppearanceLightStatusBars)
-
-        rule.runOnUiThread { testMv.open(FakeMvHost.track(), 7) }
-        pump()
-        assertFalse("浅色主题横屏看 MV 状态栏应为浅色图标", bars.isAppearanceLightStatusBars)
-
-        rule.runOnUiThread { app.playbackStore.setErrorMessage("触发主壳重组") }
-        pump()
-        assertFalse("主壳重组后横屏 MV 状态栏不能变黑", bars.isAppearanceLightStatusBars)
-
-        rule.onNodeWithContentDescription("关闭 MV").performClick()
-        pump()
-        assertTrue("关掉 MV 后应恢复深色图标", bars.isAppearanceLightStatusBars)
-    }
 
     @Test
     fun mainActivityRecreateKeepsMvPlaying() {

@@ -3,6 +3,7 @@ package intent
 import "testing"
 
 func TestFavorite(t *testing.T) {
+	t.Parallel()
 	for q, want := range map[string]string{
 		"收藏": "add", "收藏这首歌": "add", "加入收藏": "add", "把这首歌加入收藏": "add", "小爱同学，帮我收藏一下这首歌": "add", "这首歌收藏一下": "add",
 		"收藏一下": "add", "收藏起来": "add", "我喜欢这首歌": "add", "把它加到收藏里": "add", "收藏了": "add",

@@ -1,6 +1,22 @@
 package com.trackferry.nativeapp
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.assertHeightIsEqualTo
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertWidthIsEqualTo
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Alignment
@@ -11,6 +27,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.trackferry.nativeapp.data.SandboxRepository
@@ -87,19 +104,132 @@ class SpecParityTest {
     )
 
     @Test
-    fun libraryBatchBarSelectsPageAndReachesLimit() {
-        val count = androidx.compose.runtime.mutableIntStateOf(0)
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun libraryBatchBarFitsPhoneAndSelectsPage() {
+        val selection = com.trackferry.nativeapp.ui.TrackSelection()
+        val song = SandboxRepository().library.value.tracks.first()
+        selection.enter((1..2001).map { song.copy(id = it.toString(), sourceKey = "library") }, paged = true)
+        val layout = DesignTokens.Layout
         rule.setContent {
             TrackFerryTheme(preset = ThemePreset.Night) {
-                com.trackferry.nativeapp.ui.BatchBar(count.intValue, 2001, true,
-                    onAll = { count.intValue = 2000 }, onCancel = { count.intValue = 0 }, onAdd = {})
+                Box(Modifier.width(360.dp).padding(horizontal = layout.dockHorizontalMarginDp)) {
+                    if (selection.active) com.trackferry.nativeapp.ui.BatchActionBar(selection)
+                }
             }
         }
-        rule.onNodeWithTag("library.batch").assertIsDisplayed()
-        rule.onNodeWithText("全选本页").performClick()
-        rule.onNodeWithText("已选 2000 首（已到上限）").assertIsDisplayed()
-        rule.onNodeWithText("取消").performClick()
+        val bar = rule.onNodeWithTag("library.batch").assertIsDisplayed()
+        bar.assertHeightIsEqualTo(layout.nowBarHeightDp).assertWidthIsEqualTo(360.dp - layout.dockHorizontalMarginDp * 2)
+        val attributes = bar.fetchSemanticsNode().config
+        assertTrue(attributes.getOrNull(SpecRadius) == layout.nowBarRadiusDp.value)
+        assertTrue(attributes.getOrNull(SpecPadLeft) == layout.space3xlDp.value)
+        assertTrue(attributes.getOrNull(SpecPadRight) == layout.spaceSmDp.value)
+        assertTrue(attributes.getOrNull(SpecFont) == (14f to 520))
+        rule.onNodeWithText("加入歌单").assertIsNotEnabled()
+        rule.onNodeWithText("全选本页").assertHeightIsEqualTo(layout.chipHeightDp).performClick()
+        rule.onNodeWithText("已选 2000 首").assertIsDisplayed()
+        rule.onNodeWithText("加入歌单").assertIsEnabled().assertIsDisplayed()
+        for (label in listOf("已选 2000 首", "取消全选", "取消", "加入歌单")) {
+            val results = mutableListOf<TextLayoutResult>()
+            rule.onNodeWithText(label, useUnmergedTree = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+            val result = results.single()
+            assertTrue("$label / $result / 文字宽高 ${result.multiParagraph.width} × ${result.multiParagraph.height}",
+                result.lineCount == 1 && !result.hasVisualOverflow && result.getLineEnd(0) == label.length)
+        }
+        rule.onNodeWithText("取消全选").performClick()
         rule.onNodeWithText("已选 0 首").assertIsDisplayed()
+        rule.onNodeWithText("取消").performClick()
+        bar.assertDoesNotExist()
+    }
+
+    @Test
+    fun missingEntryOffersSearchAndRemovalWithoutPlayback() {
+        val song = SandboxRepository().library.value.tracks.first().copy(sourceKey = "missing", streamUrl = null)
+        var removed = false
+        rule.setContent {
+            TrackFerryTheme(preset = ThemePreset.Night) {
+                com.trackferry.nativeapp.ui.TrackMenuSheetContent(
+                    song, targets = emptyList(), playback = PlaybackSnapshot(), entryMenu = true,
+                    onDismiss = {}, onSelectTarget = {}, onPlayNow = {}, onPlayNext = {}, onAddToTail = {},
+                    onAddToPlaylist = {}, onToggleFavorite = {}, onViewAlbum = {}, onViewArtist = {}, onSearchTrack = {},
+                    fromPlaylistName = "甲", onRemoveFromPlaylist = { removed = true },
+                )
+            }
+        }
+        for (action in listOf("从这首开始", "下一首放", "放到队尾", "加入歌单", "看歌手", "看专辑")) {
+            rule.onNodeWithText(action).assertDoesNotExist()
+        }
+        rule.onNodeWithText("去搜一下").assertIsDisplayed()
+        rule.onNodeWithText("从这个歌单移除").performClick()
+        rule.runOnIdle { assertTrue(removed) }
+    }
+
+    @Test
+    fun renameKeepsErrorInSheetAndBlocksDuplicateSubmission() = checkPlaylistFailure(com.trackferry.nativeapp.ui.PlaylistEdit.Rename)
+
+    @Test
+    fun deleteKeepsErrorInSheetAndBlocksDuplicateSubmission() = checkPlaylistFailure(com.trackferry.nativeapp.ui.PlaylistEdit.Delete)
+
+    private fun checkPlaylistFailure(mode: com.trackferry.nativeapp.ui.PlaylistEdit) {
+        val playlist = SandboxRepository().library.value.playlists.first()
+        val reply = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var submissions = 0
+        var closed = false
+        rule.setContent {
+            TrackFerryTheme(preset = ThemePreset.Night) {
+                com.trackferry.nativeapp.ui.PlaylistEditDialog(mode, playlist, emptySet(), onClose = { closed = true }) { _, _ ->
+                    submissions++
+                    reply.await()
+                    error("模拟服务器拒绝")
+                }
+            }
+        }
+        rule.onNodeWithText(mode.confirm).performClick()
+        rule.onNodeWithText("正在处理").assertIsNotEnabled()
+        rule.onNodeWithText("取消").assertIsNotEnabled()
+        rule.runOnIdle { reply.complete(Unit) }
+        rule.onNodeWithText("模拟服务器拒绝").assertIsDisplayed()
+        rule.onNodeWithText(mode.confirm).assertIsEnabled()
+        rule.runOnIdle { assertTrue(!closed && submissions == 1) }
+    }
+
+    @Test
+    fun playlistNameKeepsItsValueAcrossDestinationLimits() {
+        val sources = listOf(com.trackferry.nativeapp.model.PlaylistSource.Local,
+            com.trackferry.nativeapp.model.PlaylistSource("feiniu", "乙", true),
+            com.trackferry.nativeapp.model.PlaylistSource("other", "丙", false))
+        rule.setContent {
+            TrackFerryTheme(preset = ThemePreset.Night) {
+                com.trackferry.nativeapp.ui.NewPlaylistForm(sources, isOpen = { true }, onCancel = {}, onCreated = {})
+            }
+        }
+        rule.onNodeWithText("丙").assertDoesNotExist()
+        rule.onNodeWithTag("lists.name").performTextInput("歌".repeat(40))
+        rule.onNodeWithText("创建歌单").assertIsEnabled()
+        rule.onNodeWithText("乙").performClick()
+        rule.onNodeWithText("创建歌单").assertIsNotEnabled()
+        rule.onNodeWithText(sources.first().name).performClick()
+        rule.onNodeWithText("创建歌单").assertIsEnabled()
+    }
+
+    @Test
+    fun listWriteResultsShowOnlyFailedRetryTargets() {
+        val report = com.trackferry.nativeapp.network.WriteResults(listOf(
+            com.trackferry.nativeapp.network.WriteTarget("a", "甲", "queued"),
+            com.trackferry.nativeapp.network.WriteTarget("b", "乙", "failed", "未连接"),
+            com.trackferry.nativeapp.network.WriteTarget("c", "丙", "skipped"),
+        ))
+        var retried = emptyList<String>()
+        rule.setContent {
+            TrackFerryTheme(preset = ThemePreset.Night) {
+                Box(Modifier.width(360.dp)) {
+                    com.trackferry.nativeapp.ui.WriteResultsPanel(report, false, null) { retried = it }
+                }
+            }
+        }
+        report.targets.forEach { rule.onNodeWithText(it.name).assertIsDisplayed() }
+        rule.onNodeWithText(report.targets[1].detail).assertIsDisplayed()
+        rule.onNodeWithText("重试失败的位置").performClick()
+        rule.runOnIdle { assertTrue(retried == listOf("b")) }
     }
 
     @Test
@@ -131,9 +261,6 @@ class SpecParityTest {
 
     @Test
     fun homePageMatchesSpec() = renderHome(false)
-
-    @Test
-    fun listeningHomeMatchesSpec() = renderHome(true)
 
     @Test
     fun modeRowAndRecentSongsAreCompactAndActionable() {
@@ -170,7 +297,7 @@ class SpecParityTest {
             }
         }
         rule.onNodeWithTag("listen.about", useUnmergedTree = true).assertIsDisplayed()
-        rule.onNodeWithText("下载应用").performClick()
+        rule.onNodeWithText("下载客户端").performClick()
         rule.onNodeWithText("安卓手机").assertExists()
         rule.onNodeWithText("madrays ↗").assertExists()
     }
@@ -199,33 +326,6 @@ class SpecParityTest {
         rule.runOnIdle { assertTrue(opened && dismissed) }
     }
 
-    /** 没有逐字时间的歌也按这一句的时长匀速扫过，不是一到就整句亮起。 */
-    @Test
-    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
-    fun lineWithoutWordTimesSweepsOnTheHomePage() {
-        val lines = listOf(LyricLine(1000L, 5000L, "没有逐字时间的一句"), LyricLine(9000L, 13000L, "下一句"))
-        val at = androidx.compose.runtime.mutableLongStateOf(1000L)
-        val track = SandboxRepository().library.value.tracks.first()
-        lateinit var view: android.view.View
-        rule.setContent {
-            view = androidx.compose.ui.platform.LocalView.current
-            HomeFixture(false, PlaybackSnapshot(queue = listOf(track), pendingSeekTargetMs = at.longValue), lines)
-        }
-        fun bright(ms: Long): Int {
-            rule.runOnIdle { at.longValue = ms }
-            rule.mainClock.advanceTimeBy(900)
-            val row = rule.onNodeWithTag("home.lyrics.active", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
-            return rule.runOnIdle {
-                val image = android.graphics.Bitmap.createBitmap(view.width, view.height, android.graphics.Bitmap.Config.ARGB_8888)
-                view.draw(android.graphics.Canvas(image))
-                (row.top.toInt() until row.bottom.toInt()).sumOf { y ->
-                    (row.left.toInt() until row.right.toInt()).count { x -> android.graphics.Color.luminance(image.getPixel(x, y)) > .9f }
-                }
-            }
-        }
-        val (start, middle, end) = listOf(1000L, 3000L, 6000L).map(::bright)
-        assertTrue("刚开唱 $start，唱到一半 $middle，唱完 $end", start < end / 8 && middle in end / 4..end * 3 / 4)
-    }
 
     @Test
     fun activeLyricCentersAndControlsClearNavigation() {
@@ -247,50 +347,51 @@ class SpecParityTest {
         assertTrue(bounds("home.outputChip").bottom <= rule.onRoot().fetchSemanticsNode().boundsInRoot.bottom - clearance)
     }
 
-    @Test
-    @Config(qualifiers = "w800dp-h360dp-land-xhdpi")
-    fun shortWindow800x360KeepsControls() = controlsFit()
 
     @Test
-    @Config(qualifiers = "w844dp-h390dp-land-xhdpi")
-    fun shortWindow844x390KeepsControls() = controlsFit()
+    @Config(qualifiers = "w360dp-h800dp-xhdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun homePillOn360() = checkHomePill(mvMin = 68, acquireMin = 72)
 
     @Test
-    @Config(qualifiers = "w800dp-h480dp-land-xhdpi")
-    fun shortWindow800x480KeepsControls() = controlsFit()
+    @Config(qualifiers = "w320dp-h720dp-xhdpi")
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun homePillOn320() = checkHomePill(mvMin = 28, acquireMin = 32)
 
-    @Test
-    @Config(qualifiers = "w820dp-h520dp-land-xhdpi")
-    fun shortWindow820x520KeepsControls() = controlsFit()
-
-    @Test
-    @Config(qualifiers = "w900dp-h600dp-land-xhdpi")
-    fun shortWindow900x600KeepsControls() = controlsFit()
-
-    @Test
-    @Config(qualifiers = "w1280dp-h800dp-land-xhdpi")
-    fun shortWindow1280x800KeepsControls() = controlsFit()
-
-    /** 横屏和矮窗口：播放、输出切换完整可见，歌词至少放得下几行。 */
-    private fun controlsFit() {
-        val track = SandboxRepository().library.value.tracks.first().copy(title = "一首名字特别特别长的虚构歌曲".repeat(4))
-        val lines = List(20) { LyricLine(it * 4_000L, it * 4_000L + 4_000L, "第 $it 句虚构的歌词，写得稍微长一点") }
-        rule.setContent { HomeFixture(false, PlaybackSnapshot(queue = listOf(track), currentIndex = 0), lines) }
-        fun height(tag: String) = with(rule.density) {
-            rule.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.height.toDp().value
+    private fun checkHomePill(mvMin: Int, acquireMin: Int) {
+        val quality = "FLAC 24bit 96kHz"
+        val local = SandboxRepository().library.value.tracks.first().copy(
+            id = "42", sourceKey = "library", qualityLabel = quality, isOfflineCached = false,
+        )
+        val online = local.copy(id = "kugou:1", sourceKey = "kugou")
+        val song = androidx.compose.runtime.mutableStateOf(local)
+        val mv = com.trackferry.nativeapp.ui.MvEntry(setOf(42L)) { _, _ -> }
+        rule.setContent {
+            CompositionLocalProvider(com.trackferry.nativeapp.ui.LocalMv provides mv) {
+                HomeFixture(false, PlaybackSnapshot(queue = listOf(song.value)), emptyList())
+            }
         }
-        val chip = DesignTokens.Layout.chipHeightDp.value
-        assertTrue("输出切换只剩 ${height("home.outputChip")}dp", height("home.outputChip") >= chip - 1)
-        assertTrue("播放按钮只剩 ${height("home.play")}dp", height("home.play") >= chip)
-        assertTrue("歌词只剩 ${height("home.lyricStage")}dp", height("home.lyricStage") >= chip * 2)
+        // 无歌词时多一个查找键，仍要给来源和音质留下原来的宽度。
+        rule.onNodeWithContentDescription("MV", substring = true).assertIsDisplayed()
+        val pill = rule.onNodeWithText(quality)
+        pill.assertWidthIsAtLeast(mvMin.dp)
+        song.value = online
+        pill.assertWidthIsAtLeast(acquireMin.dp)
+        rule.onNodeWithContentDescription("转存", substring = true)
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+            .assertHasClickAction()
     }
 
     private fun renderHome(listen: Boolean) {
-        check("home", listening = listen) { HomeFixture(listen, PlaybackSnapshot(), emptyList()) }
+        // 基准截图里网页顶上有一条“还没有关联小米账号”，这里也摆上
+        val notices = com.trackferry.nativeapp.ui.homeNotices(com.trackferry.nativeapp.ui.VoiceStatus(paused = "unlinked"), hidden = false)
+        check("home") {
+            HomeFixture(listen, PlaybackSnapshot(), emptyList(), notices = { com.trackferry.nativeapp.ui.HomeNotices(notices, {}, {}) })
+        }
     }
 
     @Composable
-    private fun HomeFixture(listen: Boolean, playback: PlaybackSnapshot, lyrics: List<LyricLine>, topBarEnd: @Composable () -> Unit = {}) {
+    private fun HomeFixture(listen: Boolean, playback: PlaybackSnapshot, lyrics: List<LyricLine>, notices: @Composable () -> Unit = {}, topBarEnd: @Composable () -> Unit = {}) {
         val output = OutputTarget(
             id = "local",
             name = "本机",
@@ -331,6 +432,7 @@ class SpecParityTest {
                             onUpdateScrub = {},
                             onCommitScrub = {},
                             onSeekToLyric = {},
+                            notices = notices,
                             topBarEnd = topBarEnd,
                         )
                         Box(
@@ -354,9 +456,9 @@ class SpecParityTest {
     }
 
     @Test
-    fun listeningMoreMatchesSpec() {
+    fun listeningMoreOpensPlayerSettingsFromPlaySettings() {
         var chosen: SheetRoute? = null
-        check("more", listening = true) {
+        rule.setContent {
             TrackFerryTheme(preset = ThemePreset.Night) {
                 CompositionLocalProvider(LocalGlassBlurEnabled provides false, LocalListening provides true) {
                     MoreHomeContent(ThemePreset.Night, onOpenThemeSheet = {}, onOpenSubPage = { error("家庭路由") },
@@ -392,9 +494,6 @@ class SpecParityTest {
     @Test
     fun searchPageMatchesSpec() = renderSearch(false)
 
-    @Test
-    fun listeningSearchMatchesSpec() = renderSearch(true)
-
     private fun renderSearch(listen: Boolean) {
         val repo = SandboxRepository()
         val library = repo.library.value
@@ -405,7 +504,7 @@ class SpecParityTest {
             subtitle = "",
             isOnline = true,
         )
-        check("search", listening = listen) {
+        check("search") {
             TrackFerryTheme(preset = ThemePreset.Night) {
                 CompositionLocalProvider(
                     LocalGlassBlurEnabled provides false,
@@ -430,9 +529,6 @@ class SpecParityTest {
     @Test
     fun libraryPageMatchesSpec() = renderLibrary(false)
 
-    @Test
-    fun listeningLibraryMatchesSpec() = renderLibrary(true)
-
     private fun renderLibrary(listen: Boolean) {
         val repo = SandboxRepository()
         val raw = repo.library.value
@@ -446,7 +542,7 @@ class SpecParityTest {
             subtitle = "",
             isOnline = true,
         )
-        check("library", listening = listen) {
+        check("library") {
             TrackFerryTheme(preset = ThemePreset.Night) {
                 CompositionLocalProvider(
                     LocalGlassBlurEnabled provides false,
@@ -474,16 +570,11 @@ class SpecParityTest {
     private fun check(
         page: String,
         skipIds: Set<String> = emptySet(),
-        listening: Boolean = false,
         content: @Composable () -> Unit,
     ) {
         rule.setContent { content() }
         val wrong = mutableListOf<String>()
-        val measured = if (!listening) spec else {
-            val file = listOf("../../", "../", "").map { File("${it}design/parity/local-player/spec.json") }.first(File::exists)
-            JSONObject(file.readText())
-        }
-        val els = measured.getJSONObject("elements")
+        val els = spec.getJSONObject("elements")
         assertTrue(els.keys().asSequence().any { els.getJSONObject(it).getString("page") == page })
         val keys = els.keys()
         while (keys.hasNext()) {

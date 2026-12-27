@@ -18,7 +18,7 @@ const twinGap = 3000
 // sourceOf names where a song comes from: a server's kind, or "files"; "" when no known
 // server's (kept before paths named their server).
 func (l *Library) sourceOf(t store.TrackRow) string {
-	if t.GUID == "" {
+	if !t.Remote() {
 		return SourceFiles
 	}
 	if srv := l.ServerOf(t.Path); srv != nil {
@@ -41,7 +41,7 @@ func (l *Library) twin(rows []store.TrackRow, rank map[string]int) ([]store.Trac
 	groups := map[string][]int{}
 	for i, t := range rows {
 		title := names.Norm(t.Title)
-		if title == "" {
+		if title == "" || t.Cue != nil && t.Cue.Local != nil && !t.Tagged {
 			continue
 		}
 		k := title + "\x00" + names.Norm(t.Artist)

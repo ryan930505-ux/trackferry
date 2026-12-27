@@ -1,3 +1,4 @@
+import { scrollBehavior } from '../nav';
 import { Children, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 export type Light = 'ok' | 'warn' | 'bad' | 'off';
@@ -19,6 +20,11 @@ export interface CardSwitch {
 /** Ask a card to open: the side navigation sends it before scrolling there. */
 export const OPEN_SETTING = 'trackferry:open-setting';
 export const openSetting = (id: string) => dispatchEvent(new CustomEvent(OPEN_SETTING, { detail: id }));
+
+export function goToSetting(id: string) {
+  openSetting(id);
+  requestAnimationFrame(() => document.getElementById(`set-${id}`)?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' }));
+}
 
 interface EmbedReport {
   id: string;
@@ -305,7 +311,7 @@ export function SettingDeck({
 
   const pickTab = (tabId: string, el: HTMLButtonElement) => {
     setActive(tabId);
-    el.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    el.scrollIntoView({ behavior: scrollBehavior(), inline: 'center', block: 'nearest' });
   };
 
   return (

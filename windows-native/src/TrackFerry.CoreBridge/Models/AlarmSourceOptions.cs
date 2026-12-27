@@ -6,6 +6,22 @@ public sealed record AlarmSourceOption(string Kind, string RefJson, string Label
 {
     public string Category => Kind == "online" ? "track" : Kind;
 
+    public static AlarmSourceOption FromSong(TrackItem track, bool online)
+    {
+        var title = track.Title;
+        var artist = track.ArtistName;
+        var label = string.IsNullOrWhiteSpace(artist) ? title : $"{title} - {artist}";
+        var album = string.IsNullOrWhiteSpace(track.AlbumTitle) ? "" : $" · {track.AlbumTitle}";
+        if (!online && long.TryParse(track.Id, out var id) && id > 0)
+        {
+            var json = JsonSerializer.Serialize(new { track_id = id, title, artist });
+            return new("track", json, label, $"曲库 · {label}{album}");
+        }
+        var key = track.Id.StartsWith("online:", StringComparison.OrdinalIgnoreCase) ? track.Id[7..] : track.Id;
+        var reference = JsonSerializer.Serialize(new { source = track.EffectiveSourceKey, key, title, artist });
+        return new("online", reference, $"{label}（{track.SourceTag}）", $"{track.SourceTag} · {label}{album}");
+    }
+
     // 只用标识匹配候选。保存时仍用完整的原引用，包括在线单曲的额外字段。
     internal (string? Platform, string? Id) Identity()
     {
@@ -63,5 +79,36 @@ public sealed class AlarmSourceOptions
         Items = choices;
         Loading = false;
         return true;
+    }
+}
+
+/// <summary>搜索与核验共用一轮选择，换词、换歌或重置表单均使旧回调失效。</summary>
+public sealed class AlarmSongSelection
+{
+    private int _version;
+    public AlarmSourceOption? Ready { get; private set; }
+
+    public void Reset(AlarmSourceOption? original)
+    {
+        ++_version;
+        Ready = original?.Category == "track" ? original : null;
+    }
+
+    public int BeginSearch() => ++_version;
+    public bool IsCurrent(int version) => version == _version;
+
+    public async Task<ApiActionResult?> SelectAsync(AlarmSourceOption song, Func<string, Task<ApiActionResult>> prepare)
+    {
+        var version = ++_version;
+        Ready = null;
+        ApiActionResult result;
+        try
+        {
+            result = song.Kind == "track" ? new(true, "曲库曲目已就绪") : await prepare(song.RefJson);
+        }
+        catch (Exception ex) { result = new(false, ex.Message); }
+        if (!IsCurrent(version)) return null;
+        if (result.Ok) Ready = song;
+        return result;
     }
 }

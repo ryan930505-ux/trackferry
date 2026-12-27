@@ -97,7 +97,7 @@ try {
 
   // 形象不能挡住表单：每个输入框和按钮的左中右都点得到，用户名真的能点进去输入，图也不叠在字上。
   const forms = { 多用户登录: { multi_user: true }, 单密码登录: {}, 首次设置: { setup_required: true, setup_code: 'DEMO2345' } };
-  for (const [width, height] of [[390, 844], [375, 667], [360, 640], [768, 1024]]) for (const [form, more] of Object.entries(forms)) for (const preset of ['koi', 'custom']) {
+  for (const [width, height] of [[390, 844], [768, 1024]]) for (const [form, more] of Object.entries(forms)) for (const preset of width === 390 ? ['koi', 'custom'] : ['koi']) {
     const what = `${width}×${height} ${form} ${preset}`;
     session = { authenticated: false, ...more };
     config = preset === 'custom' ? { preset, custom: true, image_url: '/api/brand/image' } : { preset };

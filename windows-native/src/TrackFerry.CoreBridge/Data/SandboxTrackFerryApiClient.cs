@@ -342,6 +342,9 @@ public sealed partial class SandboxTrackFerryApiClient : ITrackFerryApiClient
         return Task.FromResult(new ApiActionResult(true, enabled ? "闹钟已开启。" : "闹钟已关闭。"));
     }
 
+    public Task<ApiActionResult> PrepareAlarmAsync(string sourceRef, CancellationToken ct = default)
+        => Task.FromResult(new ApiActionResult(true, "演示音源已就绪"));
+
     public Task<ApiActionResult> CreateAlarmAsync(string name, string deviceId, int hour, int minute, string repeatKind, string sourceLabel, int volume, CancellationToken ct = default, int weekdaysMask = 0b0111110, string sourceKind = "favorites", bool shuffle = true, string endMode = "duration", int endValue = 30, bool restoreVolume = true, bool fallbackTone = true, string conflictMode = "interrupt", string sourceRef = "")
     {
         var spk = _speakers.FirstOrDefault(s => s.DeviceId == deviceId);

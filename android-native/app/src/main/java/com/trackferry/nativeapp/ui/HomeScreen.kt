@@ -1,5 +1,19 @@
 package com.trackferry.nativeapp.ui
 
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawscope.clipRect
+import com.trackferry.nativeapp.player.nextPlayMode
+import com.trackferry.nativeapp.core.EqPresets
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.WindowInsets
 import android.os.Build
 import com.trackferry.nativeapp.network.AdminApiHelper
 import androidx.compose.animation.AnimatedContent
@@ -125,6 +139,8 @@ import com.trackferry.nativeapp.model.OutputKind
 import com.trackferry.nativeapp.model.OutputTarget
 import com.trackferry.nativeapp.model.PerformanceTier
 import com.trackferry.nativeapp.model.PlaybackSnapshot
+import com.trackferry.nativeapp.model.TalkLoadStatus
+import com.trackferry.nativeapp.model.TalkUiState
 import com.trackferry.nativeapp.model.SandboxSimulationState
 import com.trackferry.nativeapp.stage.CoverArtwork
 import com.trackferry.nativeapp.stage.FishProgressBar
@@ -192,7 +208,14 @@ internal fun BrandTopBar(
 fun HomeScreen(
     playback: PlaybackSnapshot,
     lyrics: List<LyricLine>,
+    lyricSource: String = "",
+    lyricChosen: Boolean = false,
+    lyricFailed: Boolean = false,
+    offsetFailed: Boolean = false,
+    seekReason: String? = null,
     comments: List<CommentItem>,
+    talk: TalkUiState = TalkUiState(if (comments.isEmpty()) TalkLoadStatus.Empty else TalkLoadStatus.Ready, comments),
+    onRetryComments: () -> Unit = {},
     spectrum: FloatArray,
     activeOutput: OutputTarget,
     simulation: SandboxSimulationState,
@@ -221,6 +244,7 @@ fun HomeScreen(
     onCommitScrub: (Long) -> Unit,
     onSeekToLyric: (Long) -> Unit,
     onOpenSearch: () -> Unit = {},
+    onOpenSay: () -> Unit = {},
     onOpenSearchQuery: (String) -> Unit = { onOpenSearch() },
     onOpenLibrary: () -> Unit = {},
     onOpenLibraryRoute: (LibraryRoute) -> Unit = { onOpenLibrary() },
@@ -229,6 +253,10 @@ fun HomeScreen(
     modifier: Modifier = Modifier,
     /** 顶栏右侧的空位，和品牌字同一行，不盖住任何内容。 */
     topBarEnd: @Composable () -> Unit = {},
+    /** 封面（没歌时是小鱼）底边在屏幕里的位置，像素；没有封面的布局给空。水线贴着它。 */
+    onRaftBottom: (Float?) -> Unit = {},
+    /** 顶栏下面的提示条，没有提示时什么都不画。 */
+    notices: @Composable () -> Unit = {},
 ) {
     val palette = LocalPalette.current
     val tabActive = LocalTabActive.current
@@ -253,7 +281,7 @@ fun HomeScreen(
     var randomContextBusy by remember { mutableStateOf(false) }
     val sourceCatalog by SourceCatalog.state.collectAsState()
     val uiScope = rememberCoroutineScope()
-    var songTech by remember(track?.id, playback.qualityTier) { mutableStateOf<SongTech?>(null) }
+    var songTech by remember(track?.id, playback.qualityTier, activeOutput.id) { mutableStateOf<SongTech?>(null) }
     var acquireBusy by remember(track?.id) { mutableStateOf(false) }
     var acquireDone by remember(track?.id) { mutableStateOf(false) }
     val isLive = AdminApiHelper.rememberIsLive(app)
@@ -277,13 +305,13 @@ fun HomeScreen(
     }
 
     // 1:1 对齐 web/src/components/Quality.tsx:72-87：切歌或改本机音质时向 /api/tech 读取真实音质、存放来源与上游分类
-    LaunchedEffect(track?.id, playback.qualityTier) {
+    LaunchedEffect(track?.id, playback.qualityTier, activeOutput.id) {
         songTech = null
         val cur = track ?: return@LaunchedEffect
         val liveApp = app ?: return@LaunchedEffect
         if (liveApp.switchingRepository.isSandboxMode()) return@LaunchedEffect
         val isOnline = cur.id.contains(':') || (cur.id.toLongOrNull() == null)
-        val reqKbps = playback.qualityTier.bitrateKbps.takeIf { !isOnline && it > 0 }
+        val reqKbps = playback.qualityTier.bitrateKbps.takeIf { activeOutput.kind == OutputKind.Local && !isOnline && it > 0 }
         var tries = 0
         while (tries < 6) {
             val fetched = liveApp.networkRepository.fetchSongTech(cur, kbps = reqKbps, codec = "aac").getOrNull()
@@ -338,6 +366,12 @@ fun HomeScreen(
         }
     }
 
+    // 播放器按钮的读屏名称和网页同一套说法
+    val eq = app?.audioDsp?.eqState?.collectAsState()?.value
+    val eqPreset = eq?.takeIf { it.enabled && !it.bypassed }?.presetId ?: "flat"
+    val eqName = if (eqPreset == "custom") "自定义" else EqPresets.presets.firstOrNull { it.id == eqPreset }?.name ?: "原声"
+    val volumePercent = (playback.volume.coerceIn(0f, 1f) * 100f).roundToInt()
+
     val cfg = LocalConfiguration.current
     // 双栏右侧要叠下标题、歌词、进度和播控，矮窗口放不下：改用左歌词右播控的矮布局
     val isShortWide = cfg.screenWidthDp >= 600 && cfg.screenHeightDp < 600
@@ -355,6 +389,8 @@ fun HomeScreen(
             // 1. 顶栏 .topbar（严格对齐 spec.json：topbar.fish x=16 y=8 40×40，topbar.wordmark x=62 y=14.5 100×27）
             BrandTopBar(withSpec = true, end = topBarEnd)
         }
+
+        notices()
 
         // 内外网切网提示条（仅模拟或真实切网时轻巧浮现）
         AnimatedVisibility(visible = !simulation.routeNotice.isNullOrBlank()) {
@@ -381,48 +417,51 @@ fun HomeScreen(
         @Composable
         fun TransportAndFoot(horizontalPad: Dp, compactSpacing: Boolean) {
             // 5. 主播控行（竖屏严格对齐 spec.json；平板宽屏右栏内收紧，不拉成跨屏空洞）
+            val outputTitle = activeOutput.name
+            // 本机没有歌时三个键都暗着按不动，只有一首时上下首按不动（网页 Deck 的 off / alone）
+            val here = activeOutput.kind == OutputKind.Local
+            val idle = here && playback.queue.isEmpty()
+            val alone = here && playback.queue.size < 2
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = horizontalPad)
+                    .padding(horizontal = if (compactSpacing) horizontalPad else horizontalPad - DesignTokens.Layout.nowBarCoverRadiusDp)
                     .height(DesignTokens.Layout.dockHeightDp - DesignTokens.Layout.dockCapsulePaddingDp / 2),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
                     modifier = Modifier
                         .size(DesignTokens.Layout.trackCoverSizeDp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onCyclePlayMode),
+                        .deckButton("${outputTitle}播放方式：${playback.playMode.label}，点一下换成${nextPlayMode(playback.playMode).label}", onClick = onCyclePlayMode),
                     contentAlignment = Alignment.Center,
                 ) {
                     TfVectorIcon(
                         icon = playback.playMode.toIcon(),
                         tint = palette.ink2,
-                        size = DesignTokens.Layout.controlSecondaryIconDp,
+                        size = DesignTokens.Layout.controlIconDp,
                     )
                 }
 
-                Spacer(Modifier.weight(if (compactSpacing) 1f else 0.411f))
+                Spacer(Modifier.weight(1f))
 
                 Box(
                     modifier = Modifier
                         .size(DesignTokens.Layout.trackCoverSizeDp)
                         .spec(id = "home.prev", radius = DesignTokens.Layout.controlSecondaryIconDp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onPrev),
+                        .deckButton("${outputTitle}上一首", enabled = !alone, onClick = onPrev),
                     contentAlignment = Alignment.Center,
                 ) {
                     TfVectorIcon(
                         icon = TfIcon.Prev,
                         tint = palette.ink,
-                        size = DesignTokens.Layout.controlSecondaryIconDp,
+                        size = DesignTokens.Layout.controlIconDp,
                     )
                 }
 
                 if (compactSpacing) {
                     Spacer(Modifier.width(DesignTokens.Layout.gutterDp))
                 } else {
-                    Spacer(Modifier.weight(0.589f))
+                    Spacer(Modifier.weight(1f))
                 }
 
                 Box(
@@ -434,6 +473,8 @@ fun HomeScreen(
                     PlayPauseOrbButton(
                         isPlaying = playback.isPlaying,
                         isBuffering = playback.isBuffering,
+                        label = outputTitle + if (playback.isPlaying) "暂停" else "播放",
+                        enabled = !idle,
                         onClick = onTogglePlayPause,
                     )
                 }
@@ -441,43 +482,44 @@ fun HomeScreen(
                 if (compactSpacing) {
                     Spacer(Modifier.width(DesignTokens.Layout.gutterDp))
                 } else {
-                    Spacer(Modifier.weight(0.589f))
+                    Spacer(Modifier.weight(1f))
                 }
 
                 Box(
                     modifier = Modifier
                         .size(DesignTokens.Layout.trackCoverSizeDp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onNext),
+                        .deckButton("${outputTitle}下一首", enabled = !alone, onClick = onNext),
                     contentAlignment = Alignment.Center,
                 ) {
                     TfVectorIcon(
                         icon = TfIcon.Next,
                         tint = palette.ink,
-                        size = DesignTokens.Layout.controlSecondaryIconDp,
+                        size = DesignTokens.Layout.controlIconDp,
                     )
                 }
 
-                Spacer(Modifier.weight(if (compactSpacing) 1f else 0.411f))
+                Spacer(Modifier.weight(1f))
 
                 // 播放列表 + 右上角数字角标
+                val displayQueueCount = if (activeOutput.kind == OutputKind.XiaoAi && playback.remoteQueueCount > 0) {
+                    playback.remoteQueueCount
+                } else {
+                    playback.queue.size
+                }
                 Box(
                     modifier = Modifier
                         .size(DesignTokens.Layout.trackCoverSizeDp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onOpenQueueSheet),
+                        .deckButton(
+                            outputTitle + if (displayQueueCount > 0) "播放列表，$displayQueueCount 首" else "播放列表",
+                            onClick = onOpenQueueSheet,
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     TfVectorIcon(
                         icon = TfIcon.Queue,
                         tint = palette.ink2,
-                        size = DesignTokens.Layout.controlSecondaryIconDp,
+                        size = DesignTokens.Layout.controlIconDp,
                     )
-                    val displayQueueCount = if (activeOutput.kind == OutputKind.XiaoAi && playback.remoteQueueCount > 0) {
-                        playback.remoteQueueCount
-                    } else {
-                        playback.queue.size
-                    }
                     if (displayQueueCount > 1) {
                         Box(
                             modifier = Modifier
@@ -499,7 +541,9 @@ fun HomeScreen(
             }
 
             // 6. 底部操作行 .deck-foot（1:1 对齐 Deck.tsx:82-91 + Home.tsx:419-427 + spec.json）
+            // 网页按钮自己的字号是 15，里面的设备名是 14
             val chipFontStyle = TextStyle(fontSize = DesignTokens.TypeSize.body, fontWeight = FontWeight.Medium)
+            val chipNameStyle = TextStyle(fontSize = DesignTokens.TypeSize.folderNote, fontWeight = FontWeight.Medium)
             val isSpeakerOutput = activeOutput.kind == OutputKind.XiaoAi
             val isLocalOutput = activeOutput.kind == OutputKind.Local
             Row(
@@ -513,6 +557,7 @@ fun HomeScreen(
                     // 原地展开的内联音量滑块（1:1 对齐 Deck.tsx:23-53, 83）
                     DeckFootIconButton(
                         icon = if (playback.volume <= 0.005f) TfIcon.Mute else TfIcon.Volume,
+                        label = "收起音量",
                         active = true,
                         onClick = { inlineVolumeOpen = false },
                     )
@@ -565,22 +610,23 @@ fun HomeScreen(
                                 .then(if (listen) Modifier.widthIn(min = DesignTokens.Layout.listenSourceMinWidthDp) else Modifier)
                                 .clip(RoundedCornerShape(DesignTokens.Layout.dockBottomMarginDp))
                                 .clickable(enabled = !(listen && listenContext is ListenContextAction.Random && randomContextBusy), onClick = chipClick)
-                                .padding(horizontal = DesignTokens.Layout.dockCapsulePaddingDp),
+                                .then(if (listen) Modifier else Modifier.semantics { contentDescription = "播放设备：$chipText" }),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (listen) SvgPathIcon(listenContext?.iconPath ?: LISTEN_ICON_SHUFFLE, palette.ink2, size = DesignTokens.Layout.gutterDp)
-                            else MiniWaveBars(isPlaying = playback.isPlaying, tint = palette.ink2)
+                            else if (playback.isPlaying) MiniWaveBars(isPlaying = true, tint = palette.ink2)
+                            else OutputDeviceGlyph(kind = activeOutput.kind, tint = palette.ink2, iconSize = DesignTokens.Layout.deviceIconDp)
                             Spacer(Modifier.width(DesignTokens.Layout.trackCoverRadiusDp))
                             Text(
                                 text = chipText,
                                 color = palette.ink2,
-                                style = chipFontStyle,
+                                style = chipNameStyle,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false),
                             )
                             if (!listen) {
-                                Spacer(Modifier.width(DesignTokens.Layout.dockCapsulePaddingDp))
+                                Spacer(Modifier.width(DesignTokens.Layout.spaceMdDp))
                                 TfVectorIcon(icon = TfIcon.ChevronDown, tint = palette.ink3, size = DesignTokens.Layout.dockBottomMarginDp)
                             }
                         }
@@ -599,7 +645,8 @@ fun HomeScreen(
                             ) {
                                 DeckFootIconButton(
                                     icon = TfIcon.Equalizer,
-                                    active = false,
+                                    label = "音效：$eqName",
+                                    active = eqPreset != "flat",
                                     onClick = onOpenEqSheet,
                                 )
                             }
@@ -613,6 +660,7 @@ fun HomeScreen(
                             ) {
                                 DeckFootIconButton(
                                     icon = if (playback.volume <= 0.005f) TfIcon.Mute else TfIcon.Volume,
+                                    label = "${activeOutput.name}音量 $volumePercent",
                                     active = false,
                                     onClick = {
                                         inlineVolumeLastTouch += 1
@@ -623,6 +671,7 @@ fun HomeScreen(
                             if (isSpeakerOutput) {
                                 DeckFootIconButton(
                                     icon = TfIcon.Wake,
+                                    label = "${activeOutput.name}唤醒",
                                     active = false,
                                     onClick = onWakeSpeaker,
                                 )
@@ -639,26 +688,30 @@ fun HomeScreen(
                         if (track != null) {
                             if (!listen) DeckFootIconButton(
                                 icon = TfIcon.Cast,
+                                label = "切换输出",
                                 active = false,
                                 onClick = onOpenSwitchOutputSheet,
                             )
                             if (isSpeakerOutput && canOpenFlow) {
                                 DeckFootIconButton(
                                     icon = TfIcon.FlowRoute,
+                                    label = "看它怎么走",
                                     active = false,
                                     onClick = onOpenFlowPage,
                                 )
                             }
                             DeckFootCommentButton(
                                 active = playback.showCommentBubbles && comments.isNotEmpty(),
-                                hasComments = comments.isNotEmpty(),
+                                talk = talk,
+                                onRetry = onRetryComments,
+                                onEmpty = { app?.playbackStore?.showSuccess(it) },
                                 onToggleBubbles = onToggleCommentBubbles,
                                 onOpenComments = { onOpenCommentsSheet(null) },
                             )
                         }
-                        if (listen) Box(Modifier.spec("listen.home.history").semantics { contentDescription = "最近播放" }) {
-                            DeckFootHistoryButton(onClick = onOpenHistorySheet)
-                        } else DeckFootHistoryButton(onClick = onOpenHistorySheet)
+                        if (listen) Box(Modifier.spec("listen.home.history")) {
+                            DeckFootHistoryButton(label = "最近播放", onClick = onOpenHistorySheet)
+                        } else DeckFootHistoryButton(label = "点歌记录", onClick = onOpenHistorySheet)
                     }
                 }
             }
@@ -693,12 +746,11 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
                 ) {
-                    Image(
-                        painter = com.trackferry.nativeapp.core.rememberBrandHeroPainter(animate = tabActive),
-                        contentDescription = "在本机上听",
-                        contentScale = ContentScale.Fit,
+                    BrandOnWater(
+                        animate = tabActive,
                         modifier = Modifier
                             .size(DesignTokens.Layout.updateGateRingDp + DesignTokens.Layout.updateBadgeDp)
+                            .raftBottom(onRaftBottom)
                             .spec(id = "home.cover", radius = DesignTokens.Layout.dockCapsulePaddingDp * 0),
                     )
                     Spacer(Modifier.width(DesignTokens.Layout.space7xlDp + DesignTokens.Layout.space2xlDp))
@@ -731,14 +783,13 @@ fun HomeScreen(
                                     modifier = Modifier.clickable(onClick = if (available) onOpenLibrary else onOpenSearch).padding(DesignTokens.Layout.spaceMdDp))
                             }
                         } else Text(
-                            text = "去找歌",
+                            text = if (activeOutput.kind == OutputKind.XiaoAi) "看看都能怎么说" else "去找歌",
                             color = palette.ink2,
                             fontSize = DesignTokens.TypeSize.bodyLarge,
                             textDecoration = TextDecoration.Underline,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(DesignTokens.Layout.trackCoverRadiusDp))
-                                .clickable(onClick = onOpenSearch)
-                                .padding(horizontal = DesignTokens.Layout.dockBottomMarginDp, vertical = DesignTokens.Layout.dockCapsulePaddingDp),
+                                .clickable(role = Role.Button, onClick = if (activeOutput.kind == OutputKind.XiaoAi) onOpenSay else onOpenSearch)
+                                .padding(vertical = DesignTokens.Layout.dockCapsulePaddingDp),
                         )
                     }
                 }
@@ -761,16 +812,20 @@ fun HomeScreen(
                         .weight(1f),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Spacer(Modifier.height(DesignTokens.Layout.dockHeightDp + DesignTokens.Layout.dockCapsulePaddingDp / 2))
-                    Image(
-                        painter = com.trackferry.nativeapp.core.rememberBrandHeroPainter(animate = tabActive),
-                        contentDescription = "在本机上听",
-                        contentScale = ContentScale.Fit,
+                    // 网页 `.scene` 顶上留 56，小鱼取 62vw 和 27svh 里小的；矮屏幕再小一号
+                    val low = cfg.screenHeightDp <= 720
+                    val pageHeight = cfg.screenHeightDp.dp - WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+                    val raft = minOf(cfg.screenWidthDp.dp * if (low) 0.50f else 0.62f, pageHeight * if (low) 0.20f else 0.27f)
+                        .coerceAtMost(DesignTokens.Layout.raftDp)
+                    Spacer(Modifier.height(DesignTokens.Layout.spaceMdDp))
+                    BrandOnWater(
+                        animate = tabActive,
                         modifier = Modifier
-                            .size(247.dp)
+                            .size(raft)
+                            .raftBottom(onRaftBottom)
                             .spec(id = "home.cover", radius = DesignTokens.Layout.dockCapsulePaddingDp * 0),
                     )
-                    Spacer(Modifier.height(DesignTokens.Layout.chipRadiusDp))
+                    Spacer(Modifier.height(if (low) DesignTokens.Layout.space2xlDp else DesignTokens.Layout.chipRadiusDp))
                     Box(
                         modifier = Modifier
                             .height(DesignTokens.Layout.controlSecondaryIconDp)
@@ -796,7 +851,7 @@ fun HomeScreen(
                             style = titleStyle,
                         )
                     }
-                    Spacer(Modifier.height(DesignTokens.Layout.gutterDp))
+                    Spacer(Modifier.height(DesignTokens.Layout.space3xlDp))
                     if (listen) {
                         val available = (library?.trackCount ?: library?.tracks?.size ?: 0) > 0
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceMdDp)) {
@@ -807,19 +862,27 @@ fun HomeScreen(
                                 modifier = Modifier.clickable(onClick = if (available) onOpenLibrary else onOpenSearch).padding(DesignTokens.Layout.spaceMdDp))
                         }
                     } else Text(
-                        text = "去找歌",
+                        text = if (activeOutput.kind == OutputKind.XiaoAi) "看看都能怎么说" else "去找歌",
                         color = palette.ink2,
                         fontSize = DesignTokens.TypeSize.bodyLarge,
                         textDecoration = TextDecoration.Underline,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(DesignTokens.Layout.trackCoverRadiusDp))
-                            .clickable(onClick = onOpenSearch)
-                            .padding(horizontal = DesignTokens.Layout.dockBottomMarginDp, vertical = DesignTokens.Layout.dockCapsulePaddingDp),
+                            .clickable(role = Role.Button, onClick = if (activeOutput.kind == OutputKind.XiaoAi) onOpenSay else onOpenSearch)
+                            .padding(vertical = DesignTokens.Layout.dockCapsulePaddingDp),
                     )
                 }
                 TransportAndFoot(horizontalPad = DesignTokens.Layout.gutterDp, compactSpacing = false)
             }
         } else {
+            var showLyricPicker by remember(track.id) { mutableStateOf(false) }
+            if (showLyricPicker) {
+                LyricsPickerDialog(
+                    app = app,
+                    track = track,
+                    onApplied = { app?.networkRepository?.replaceLyrics(track.id, it) },
+                    onDismiss = { showLyricPicker = false },
+                )
+            }
             // 公共曲目音质/来源胶囊与收藏/加歌单/转存操作行（竖屏与平板右栏共用）
             @Composable
             fun TrackMetaActionsRow(tight: Boolean) {
@@ -852,10 +915,18 @@ fun HomeScreen(
                     } else {
                         SourceCatalog.sourceDisplayName(playedFrom, resolvedUpstream, sourceCatalog)
                     }
+                    val remoteSong = if (activeOutput.kind == OutputKind.XiaoAi) app?.networkRepository?.liveState?.collectAsState()?.value?.onDeck(activeOutput.id) else null
+                    val mp3 = remoteSong?.convertedMp3 == true &&
+                        (remoteSong.trackId > 0 && remoteSong.trackId.toString() == track.id ||
+                            remoteSong.onlineKey.isNotBlank() && remoteSong.onlineKey.removePrefix("online:") == track.id.removePrefix("online:"))
                     val qualityText = when {
                         simulation.weakNetworkDowngrade -> "AAC 192k"
                         tech != null && tech.label.isNotBlank() -> {
-                            val base = tech.shortLabel()
+                            val base = when {
+                                tech.from.isNotBlank() -> "转码 ${tech.shortLabel()} · 原 ${tech.from}"
+                                mp3 && tech.tier in listOf("hires", "lossless") -> "转码 MP3 320k · 原 ${tech.label}"
+                                else -> tech.shortLabel()
+                            }
                             val off = if (simulation.offlineCacheHit || track.isOfflineCached) " · 离线" else ""
                             "$base$off"
                         }
@@ -932,12 +1003,13 @@ fun HomeScreen(
                             }
                         }
                     }
-                    Spacer(Modifier.width(if (tight) DesignTokens.Layout.spaceXlDp else DesignTokens.Layout.dockCapsulePaddingDp))
+                    if (tight) Spacer(Modifier.width(DesignTokens.Layout.spaceXlDp))
                     Box(
                         modifier = Modifier
-                            .size(DesignTokens.Layout.sheetHandleWidthDp)
+                            .size(DesignTokens.Layout.folderTouchDp)
                             .clip(CircleShape)
-                            .clickable(onClick = onToggleFavorite),
+                            .semantics { contentDescription = (if (track.isFavorite) "取消收藏" else "收藏") + track.title }
+                            .clickable(role = Role.Button, onClick = onToggleFavorite),
                         contentAlignment = Alignment.Center,
                     ) {
                         TfVectorIcon(
@@ -946,12 +1018,12 @@ fun HomeScreen(
                             size = DesignTokens.Layout.chipRadiusDp,
                         )
                     }
-                    Spacer(Modifier.width(DesignTokens.Layout.dockCapsulePaddingDp / 2))
                     Box(
                         modifier = Modifier
-                            .size(DesignTokens.Layout.sheetHandleWidthDp)
+                            .size(DesignTokens.Layout.folderTouchDp)
                             .clip(CircleShape)
-                            .clickable(onClick = onOpenAddToPlaylist),
+                            .semantics { contentDescription = "把${track.title}加入歌单" }
+                            .clickable(role = Role.Button, onClick = onOpenAddToPlaylist),
                         contentAlignment = Alignment.Center,
                     ) {
                         TfVectorIcon(
@@ -961,21 +1033,32 @@ fun HomeScreen(
                         )
                     }
                     if (LocalMv.current.has(track)) {
-                        Spacer(Modifier.width(DesignTokens.Layout.dockCapsulePaddingDp))
+                        if (tight) Spacer(Modifier.width(DesignTokens.Layout.dockCapsulePaddingDp))
                         MvTag(track, big = true)
+                    }
+                    if (lyrics.isEmpty()) {
+                        Box(
+                            modifier = Modifier.size(DesignTokens.Layout.folderTouchDp).clip(CircleShape)
+                                .semantics { contentDescription = "手动查找歌词" }
+                                .clickable(role = Role.Button) { showLyricPicker = true },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            TfVectorIcon(TfIcon.Search, palette.ink2, size = DesignTokens.Layout.folderToolbarRadiusDp)
+                        }
                     }
                     // 对齐 Home.tsx:495 AcquireButton：在线歌曲且服务端已配置转存时展示「转存到曲库」下载键
                     if (isOnlineTrack && !listen && acquireReady) {
-                        Spacer(Modifier.width(DesignTokens.Layout.dockCapsulePaddingDp / 2))
+                        if (tight) Spacer(Modifier.width(DesignTokens.Layout.dockCapsulePaddingDp / 2))
                         Box(
                             modifier = Modifier
                                 .size(DesignTokens.Layout.sheetHandleWidthDp)
                                 .clip(CircleShape)
-                                .clickable(enabled = !acquireBusy) {
+                                .semantics { contentDescription = "把${track.title}转存到曲库" }
+                                .clickable(enabled = !acquireBusy, role = Role.Button) {
                                     val liveApp = app ?: return@clickable
                                     if (liveApp.switchingRepository.isSandboxMode()) {
                                         acquireDone = true
-                                        liveApp.playbackStore.setErrorMessage("《${track.title}》已加入转存队列")
+                                        liveApp.playbackStore.showSuccess("《${track.title}》已加入转存队列")
                                         return@clickable
                                     }
                                     acquireBusy = true
@@ -988,7 +1071,7 @@ fun HomeScreen(
                                                 } else {
                                                     "《${track.title}》已加入转存队列"
                                                 }
-                                                liveApp.playbackStore.setErrorMessage(msg)
+                                                liveApp.playbackStore.showSuccess(msg)
                                             }
                                             .onFailure { err ->
                                                 liveApp.playbackStore.setErrorMessage(err.message ?: "加入转存队列失败")
@@ -998,7 +1081,7 @@ fun HomeScreen(
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
-                            TfVectorIcon(
+                            if (acquireBusy) PlaybackSpinner() else TfVectorIcon(
                                 icon = if (acquireDone) TfIcon.Check else TfIcon.Download,
                                 tint = if (acquireDone) palette.ok else palette.ink2,
                                 size = DesignTokens.Layout.chipRadiusDp,
@@ -1008,11 +1091,11 @@ fun HomeScreen(
                 }
             }
 
-            var showLyricPicker by remember(track.id) { mutableStateOf(false) }
 
             // 公共歌词右下角微调工具条
             @Composable
             fun LyricToolsAnchor(modifier: Modifier) {
+                if (lyrics.isEmpty()) return
                 Box(modifier = modifier.zIndex(5f)) {
                     AnimatedContent(
                         targetState = showLyricTools,
@@ -1028,6 +1111,8 @@ fun HomeScreen(
                                 offsetMs = playback.lyricOffsetMs,
                                 fontSize = lyricFontSize,
                                 hasTranslation = hasTranslation,
+                                timed = lyrics.any { it.startMs >= 0L },
+                                saveFailed = offsetFailed,
                                 showTranslation = showTranslation,
                                 onToggleTranslation = onToggleTranslation,
                                 onAdjustOffset = onAdjustLyricOffset,
@@ -1044,45 +1129,45 @@ fun HomeScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.dockCapsulePaddingDp),
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(DesignTokens.Layout.chipHeightDp)
-                                        .clip(CircleShape)
-                                        .clickable { showLyricPicker = true },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    TfVectorIcon(
-                                        icon = TfIcon.Search,
-                                        tint = palette.ink3,
-                                        size = DesignTokens.Layout.gutterDp,
+                                if (lyricSource.isNotBlank() && (lyricSource != track.sourceKey || lyricChosen)) {
+                                    val label = SourceCatalog.stopLabel(lyricSource, sourceCatalog).ifBlank { lyricSource }
+                                    Text(
+                                        text = "歌词来自 $label" + if (lyricChosen) " · 已指定" else "",
+                                        color = if (lyricChosen) palette.stone else palette.ink2,
+                                        fontSize = DesignTokens.TypeSize.caption,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                            .clickable(role = Role.Button) { showLyricPicker = true }
+                                            .padding(vertical = DesignTokens.Layout.spaceMdDp),
                                     )
+                                } else {
+                                    Box(
+                                        modifier = Modifier.size(DesignTokens.Layout.chipHeightDp).clip(CircleShape)
+                                            .semantics { contentDescription = if (lyricChosen) "歌词已指定，切换来源" else "选择歌词来源" }
+                                            .clickable(role = Role.Button) { showLyricPicker = true },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        TfVectorIcon(TfIcon.Search, if (lyricChosen) palette.stone else palette.ink3,
+                                            size = DesignTokens.Layout.folderToolbarRadiusDp)
+                                    }
                                 }
                                 Box(
                                     modifier = Modifier
                                         .size(DesignTokens.Layout.chipHeightDp)
                                         .clip(CircleShape)
-                                        .clickable { showLyricTools = true },
+                                        .semantics { contentDescription = "调整歌词" }
+                                        .clickable(role = Role.Button) { showLyricTools = true },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     TfVectorIcon(
                                         icon = TfIcon.LyricOffset,
                                         tint = if (playback.lyricOffsetMs != 0L) palette.stone else palette.ink3,
-                                        size = DesignTokens.Layout.gutterDp,
+                                        size = DesignTokens.Layout.deviceIconDp,
                                     )
                                 }
                             }
                         }
                     }
-                }
-                if (showLyricPicker) {
-                    LyricsPickerDialog(
-                        app = app,
-                        track = track,
-                        onApplied = { raw ->
-                            app?.networkRepository?.replaceLyrics(track.id, raw)
-                        },
-                        onDismiss = { showLyricPicker = false },
-                    )
                 }
             }
 
@@ -1121,12 +1206,15 @@ fun HomeScreen(
                             contentAlignment = Alignment.TopCenter,
                         ) {
                             ReflectedPlayerCover(
+                                animateReflection = performanceTier != PerformanceTier.Low,
                                 artwork = track.artwork,
                                 coverSize = idealCover,
                                 cornerRadius = DesignTokens.Layout.space2xlDp,
                                 hideArtwork = simulation.hideCover,
                                 coverUrl = track.coverUrl,
-                                modifier = Modifier.padding(top = ((paneH - idealCover * 1.72f) / 2f).coerceAtLeast(DesignTokens.Layout.spaceMdDp)),
+                                modifier = Modifier
+                                    .padding(top = ((paneH - idealCover * 1.72f) / 2f).coerceAtLeast(DesignTokens.Layout.spaceMdDp))
+                                    .raftBottom(onRaftBottom, idealCover),
                             )
                         }
                         if (playback.showCommentBubbles && comments.isNotEmpty()) {
@@ -1207,6 +1295,7 @@ fun HomeScreen(
                                 fontSize = lyricFontSize,
                                 performanceTier = performanceTier,
                                 onSeekToLine = onSeekToLyric,
+                                retry = if (lyricFailed) ({ app?.networkRepository?.retryLyrics(track.id) }) else null,
                                 forceStartAlign = true,
                             )
                             LyricToolsAnchor(modifier = Modifier.align(Alignment.BottomEnd))
@@ -1220,6 +1309,7 @@ fun HomeScreen(
                             isPlaying = playback.isPlaying,
                             isScrubbing = playback.isScrubbing,
                             isWaiting = playback.isBuffering,
+                            blockedReason = seekReason,
                             onBeginScrub = onBeginScrub,
                             onUpdateScrub = onUpdateScrub,
                             onCommitScrub = onCommitScrub,
@@ -1280,6 +1370,7 @@ fun HomeScreen(
                                 fontSize = lyricFontSize,
                                 performanceTier = performanceTier,
                                 onSeekToLine = onSeekToLyric,
+                                retry = if (lyricFailed) ({ app?.networkRepository?.retryLyrics(track.id) }) else null,
                                 forceStartAlign = true,
                             )
                             if (playback.showCommentBubbles && comments.isNotEmpty()) {
@@ -1302,6 +1393,7 @@ fun HomeScreen(
                             isPlaying = playback.isPlaying,
                             isScrubbing = playback.isScrubbing,
                             isWaiting = playback.isBuffering,
+                            blockedReason = seekReason,
                             onBeginScrub = onBeginScrub,
                             onUpdateScrub = onUpdateScrub,
                             onCommitScrub = onCommitScrub,
@@ -1317,18 +1409,21 @@ fun HomeScreen(
                 Spacer(Modifier.height(DesignTokens.Layout.sheetHandleHeightDp))
 
                 // 2. 左上角 76dp 封面（带真实水面倒影）+ 右侧歌名/歌手/音质/收藏/加歌单
+                // 操作行向右借用外边距，歌名和歌手仍保留原来的右边距。
+                val actionInset = DesignTokens.Layout.spaceXlDp
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = DesignTokens.Layout.gutterDp),
+                        .padding(start = DesignTokens.Layout.gutterDp, end = DesignTokens.Layout.gutterDp - actionInset),
                 ) {
                     ReflectedPlayerCover(
+                        animateReflection = performanceTier != PerformanceTier.Low,
                         artwork = track.artwork,
                         coverSize = DesignTokens.Layout.playerCoverDp,
                         cornerRadius = DesignTokens.Layout.playerCoverRadiusDp,
                         hideArtwork = simulation.hideCover,
                         coverUrl = track.coverUrl,
-                        modifier = Modifier.clickable(
+                        modifier = Modifier.raftBottom(onRaftBottom, DesignTokens.Layout.playerCoverDp).clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                             onClick = { largeCoverMode = !largeCoverMode },
@@ -1348,6 +1443,7 @@ fun HomeScreen(
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(end = actionInset),
                         )
                         Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
                         Text(
@@ -1357,6 +1453,7 @@ fun HomeScreen(
                             lineHeight = DesignTokens.TypeSize.bodyLineHeight,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(end = actionInset),
                         )
                         Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
                         TrackMetaActionsRow(tight = false)
@@ -1420,6 +1517,7 @@ fun HomeScreen(
                                 fontSize = lyricFontSize,
                                 performanceTier = performanceTier,
                                 onSeekToLine = onSeekToLyric,
+                                retry = if (lyricFailed) ({ app?.networkRepository?.retryLyrics(track.id) }) else null,
                             )
                         }
                     }
@@ -1451,6 +1549,7 @@ fun HomeScreen(
                         isPlaying = playback.isPlaying,
                         isScrubbing = playback.isScrubbing,
                         isWaiting = playback.isBuffering,
+                        blockedReason = seekReason,
                         onBeginScrub = onBeginScrub,
                         onUpdateScrub = onUpdateScrub,
                         onCommitScrub = onCommitScrub,
@@ -1474,6 +1573,8 @@ fun HomeScreen(
 private fun LyricInlineToolsBar(
     offsetMs: Long,
     fontSize: LyricFontSize,
+    timed: Boolean,
+    saveFailed: Boolean,
     hasTranslation: Boolean = false,
     showTranslation: Boolean = true,
     onToggleTranslation: () -> Unit = {},
@@ -1485,6 +1586,7 @@ private fun LyricInlineToolsBar(
 ) {
     val palette = LocalPalette.current
     val offsetLabel = when {
+        saveFailed -> "重试保存"
         offsetMs == 0L -> "还原"
         offsetMs > 0L -> "提前 ${String.format(Locale.US, "%.1f", offsetMs / 1000f)} 秒"
         else -> "延后 ${String.format(Locale.US, "%.1f", abs(offsetMs) / 1000f)} 秒"
@@ -1499,7 +1601,7 @@ private fun LyricInlineToolsBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Row(
+        if (timed) Row(
             modifier = Modifier
                 .clip(groupShape)
                 .background(groupBg)
@@ -1510,8 +1612,8 @@ private fun LyricInlineToolsBar(
             InlineToolChip(
                 label = offsetLabel,
                 active = false,
-                enabled = offsetMs != 0L,
-            ) { onResetOffset() }
+                enabled = saveFailed || offsetMs != 0L,
+            ) { if (saveFailed) onAdjustOffset(0L) else onResetOffset() }
             InlineToolChip(label = "+0.1 秒", active = false) { onAdjustOffset(100L) }
         }
 
@@ -1591,6 +1693,7 @@ private fun InlineToolChip(
 
 @Composable
 private fun LyricsStageArea(
+    retry: (() -> Unit)?,
     trackKey: String,
     lyrics: List<LyricLine>,
     activeIndex: Int,
@@ -1627,6 +1730,11 @@ private fun LyricsStageArea(
                 .padding(top = 36.dp),
             verticalArrangement = Arrangement.Top,
         ) {
+            if (retry != null) {
+                Text("歌词没取到，点一下再试", color = palette.bad, fontSize = DesignTokens.TypeSize.body,
+                    modifier = Modifier.clickable(role = Role.Button, onClick = retry).padding(DesignTokens.Layout.spaceMdDp))
+                return@Column
+            }
             BreathingInterludeDots()
             Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
             Text(
@@ -1823,6 +1931,7 @@ private fun KaraokeActiveLineText(
 
 @Composable
 private fun BreathingInterludeDots(alpha: Float = 1f) {
+    if (!LocalTabActive.current) return
     val palette = LocalPalette.current
     val transition = rememberInfiniteTransition(label = "Interlude")
     // 只拿 State，点的明暗在绘制阶段算，呼吸时不重组
@@ -1857,14 +1966,16 @@ private fun BreathingInterludeDots(alpha: Float = 1f) {
 private fun PlayPauseOrbButton(
     isPlaying: Boolean,
     isBuffering: Boolean,
+    label: String,
+    enabled: Boolean,
     onClick: () -> Unit,
 ) {
     val palette = LocalPalette.current
-    val isWaiting = isBuffering
-    val transition = rememberInfiniteTransition(label = "PlayRing")
+    val isWaiting = isBuffering && LocalTabActive.current
     // 1:1 对齐 ferry.css:116-183「液态水光环 + 柔光弥散 + 细水波纹 + 图标呼吸」
     // 三个动画只在取流等待时挂上：平时不挂，过渡就不再每帧要帧；值都在绘制阶段读，等待时也不重组
     val waitAnims = if (isWaiting) {
+        val transition = rememberInfiniteTransition(label = "PlayRing")
         PlayRingAnims(
             sweepAngle = transition.animateFloat(
                 initialValue = 0f,
@@ -1901,11 +2012,8 @@ private fun PlayPauseOrbButton(
     Box(
         modifier = Modifier
             .size(DesignTokens.Layout.controlMainIconDp + DesignTokens.Layout.gutterDp)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick,
-            ),
+            .alpha(if (enabled) 1f else DISABLED_ALPHA)
+            .iconButton(label, enabled, onClick),
         contentAlignment = Alignment.Center,
     ) {
         if (waitAnims != null) {
@@ -1972,7 +2080,7 @@ private fun PlayPauseOrbButton(
         TfVectorIcon(
             icon = if (isPlaying) TfIcon.Pause else TfIcon.Play,
             tint = palette.inkBright,
-            size = DesignTokens.Layout.controlMainIconDp * 0.88f,
+            size = DesignTokens.Layout.controlMainGlyphDp,
             modifier = Modifier.graphicsLayer {
                 val breathe = waitAnims?.iconBreathe?.value
                 val iconScale = if (breathe != null) 1f - 0.06f * breathe else 1f
@@ -1984,6 +2092,49 @@ private fun PlayPauseOrbButton(
     }
 }
 
+/**
+ * 没放歌时浮在水上的主题形象，同网页 `Fish` 的 water：身子往下沉一截，框的底边就是水线，下面是淡淡的倒影。
+ * 倒影画在框外，不占地方；跟着换格一起重画，自己不加动画。
+ */
+@Composable
+internal fun BrandOnWater(
+    animate: Boolean,
+    modifier: Modifier = Modifier,
+    description: String = "在本机上听",
+) {
+    val painter = com.trackferry.nativeapp.core.rememberBrandHeroPainter(animate = animate)
+    Spacer(
+        modifier
+            .semantics { contentDescription = description; role = Role.Image }
+            .drawBehind {
+                val sunk = size.height * 0.13f
+                clipRect(top = 0f, bottom = size.height * 1.5f) {
+                    withTransform({ scale(1f, -1f, Offset(0f, size.height)) }) {
+                        translate(top = sunk) { with(painter) { draw(size, alpha = 0.2f) } }
+                    }
+                    translate(top = sunk) { with(painter) { draw(size) } }
+                }
+            },
+    )
+}
+
+/** 报告封面底边在屏幕里的位置；[height] 是封面本身的高，倒影不算。离开这个布局时收回。 */
+@Composable
+private fun Modifier.raftBottom(report: (Float?) -> Unit, height: Dp? = null): Modifier {
+    val latest by rememberUpdatedState(report)
+    val px = with(LocalDensity.current) { height?.toPx() }
+    DisposableEffect(Unit) { onDispose { latest(null) } }
+    return onGloballyPositioned { latest(it.positionInRoot().y + (px ?: it.size.height.toFloat())) }
+}
+
+private const val DISABLED_ALPHA = 0.5f
+
+/** 播放键一排的按钮：读屏名称、按不动时变暗。 */
+private fun Modifier.deckButton(label: String, enabled: Boolean = true, onClick: () -> Unit): Modifier = this
+    .alpha(if (enabled) 1f else DISABLED_ALPHA)
+    .clip(CircleShape)
+    .iconButton(label, enabled, onClick)
+
 private class PlayRingAnims(
     val sweepAngle: State<Float>,
     val waterPulse: State<Float>,
@@ -1992,9 +2143,9 @@ private class PlayRingAnims(
 
 @Composable
 internal fun MiniWaveBars(isPlaying: Boolean, tint: Color) {
-    val transition = rememberInfiniteTransition(label = "MiniWave")
     // 暂停时不挂动画，过渡就停帧；播放时值只在下面的 Canvas 里读
-    val bars = if (isPlaying) {
+    val bars = if (isPlaying && LocalTabActive.current) {
+        val transition = rememberInfiniteTransition(label = "MiniWave")
         listOf(
             transition.animateFloat(
                 initialValue = 0.35f,
@@ -2039,6 +2190,7 @@ internal fun MiniWaveBars(isPlaying: Boolean, tint: Color) {
 @Composable
 private fun DeckFootIconButton(
     icon: TfIcon,
+    label: String,
     active: Boolean,
     onClick: () -> Unit,
 ) {
@@ -2047,13 +2199,14 @@ private fun DeckFootIconButton(
         modifier = Modifier
             .size(44.dp)
             .clip(CircleShape)
-            .clickable(onClick = onClick),
+            .semantics { contentDescription = label }
+            .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         TfVectorIcon(
             icon = icon,
             tint = if (active) palette.stone else palette.ink2,
-            size = 19.dp,
+            size = DesignTokens.Layout.chipRadiusDp,
             strokeWidthDp = 1.65.dp,
         )
     }
@@ -2062,34 +2215,54 @@ private fun DeckFootIconButton(
 /**
  * 底栏热评开关按钮（对齐 `comments.css:39 .foot-talk.on`）：
  * - 有热评且开启时图标激活高亮 + 轻柔圆形底；
- * - 单击切换热评气泡显示/隐藏，无气泡或长按直接打开全部热评抽屉。
+ * - 单击切换热评气泡显示/隐藏，长按总能打开抽屉，读取失败时点击重试。
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DeckFootCommentButton(
     active: Boolean,
-    hasComments: Boolean,
+    talk: TalkUiState,
+    onRetry: () -> Unit,
+    onEmpty: (String) -> Unit,
     onToggleBubbles: () -> Unit,
     onOpenComments: () -> Unit,
 ) {
     val palette = LocalPalette.current
+    val ready = talk.status == TalkLoadStatus.Ready && talk.items.isNotEmpty()
+    val loading = talk.status == TalkLoadStatus.Loading
+    val failed = talk.status == TalkLoadStatus.Failed
+    val label = when {
+        loading -> "热评加载中"
+        failed -> "热评没取到，点一下再试"
+        !ready -> if (talk.off) "热评已在设置中关闭" else "这首歌暂无热评"
+        active -> "收起热评气泡"
+        else -> "飘出热评气泡"
+    }
     Box(
         modifier = Modifier
             .size(44.dp)
             .clip(CircleShape)
             .background(if (active) palette.ink.copy(alpha = 0.12f) else Color.Transparent)
+            .alpha(if (ready || failed) 1f else 0.45f)
+            .semantics { contentDescription = label }
             .combinedClickable(
+                role = Role.Button,
                 onClick = {
-                    if (hasComments) onToggleBubbles() else onOpenComments()
+                    when {
+                        loading -> Unit
+                        ready -> onToggleBubbles()
+                        failed -> onRetry()
+                        else -> onEmpty(label)
+                    }
                 },
                 onLongClick = onOpenComments,
             ),
         contentAlignment = Alignment.Center,
     ) {
-        TfVectorIcon(
+        if (loading) PlaybackSpinner() else TfVectorIcon(
             icon = TfIcon.Comment,
             tint = if (active) palette.ink else palette.ink2,
-            size = 19.dp,
+            size = DesignTokens.Layout.chipRadiusDp,
             strokeWidthDp = 1.65.dp,
         )
     }
@@ -2100,6 +2273,7 @@ private fun DeckFootCommentButton(
  */
 @Composable
 private fun DeckFootHistoryButton(
+    label: String,
     onClick: () -> Unit,
 ) {
     val palette = LocalPalette.current
@@ -2107,34 +2281,14 @@ private fun DeckFootHistoryButton(
         modifier = Modifier
             .size(44.dp)
             .clip(CircleShape)
-            .clickable(onClick = onClick),
+            .semantics { contentDescription = label }
+            .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(modifier = Modifier.size(19.dp)) {
-            val s = size.minDimension / 24f
-            val sw = 1.65.dp.toPx()
-            val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
-            drawArc(
-                color = palette.ink2,
-                startAngle = -145f,
-                sweepAngle = 295f,
-                useCenter = false,
-                topLeft = Offset(3.5f * s, 3.5f * s),
-                size = Size(17f * s, 17f * s),
-                style = stroke,
-            )
-            val arrow = Path().apply {
-                moveTo(3.5f * s, 4.8f * s)
-                lineTo(3.5f * s, 9.2f * s)
-                lineTo(7.9f * s, 9.2f * s)
-            }
-            drawPath(arrow, color = palette.ink2, style = stroke)
-            val hands = Path().apply {
-                moveTo(12f * s, 7.6f * s)
-                lineTo(12f * s, 12.2f * s)
-                lineTo(15.4f * s, 14.2f * s)
-            }
-            drawPath(hands, color = palette.ink2, style = stroke)
-        }
+        SvgPathIcon(
+            "M12 7.5V12l3 2M4.6 9.5A8 8 0 1 1 4 12M4 5.5v4.2h4.2",
+            tint = palette.ink2,
+            size = DesignTokens.Layout.chipRadiusDp,
+        )
     }
 }

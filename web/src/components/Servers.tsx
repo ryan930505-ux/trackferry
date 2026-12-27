@@ -3,7 +3,7 @@ import { api, ApiError, type MediaView, type MusicServer, type MusicServers, typ
 import { size } from './Storage';
 import { clock, timeAgo } from '../copy';
 import { ms } from '../route';
-import { openSetting, Setting, type Light } from './Setting';
+import { goToSetting, Setting, type Light } from './Setting';
 import { Sheet } from './Sheet';
 import { ServerLogo } from './SourceIcon';
 import './servers.css';
@@ -136,7 +136,6 @@ export function ServersCard({ onLight }: { onLight: (l: Light) => void }) {
     try { take(await api.deleteServer(s.id)); setDropping(null); } catch (e) { setError((e as ApiError).message); } finally { setBusy(null); }
   };
   const full = !!data && servers.length >= data.max;
-  const goSetting = (id: string) => { openSetting(id); requestAnimationFrame(() => document.getElementById(`set-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })); };
 
   return (
     <Setting id="servers" icon={<ServerLogo brand="subsonic" />} title="Subsonic 服务器" light={light}
@@ -201,7 +200,7 @@ export function ServersCard({ onLight }: { onLight: (l: Light) => void }) {
                           <b>存在{keptAt}</b>
                           <small>和线上平台的歌共用缓存上限，超了先删最久没听的</small>
                         </span>
-                        {(cacheOff || store?.songs_place?.can_cache) && <button type="button" className="btn btn-small btn-quiet" onClick={() => goSetting('storage')}>{cacheOff ? '去打开' : '换位置'}</button>}
+                        {(cacheOff || store?.songs_place?.can_cache) && <button type="button" className="btn btn-small btn-quiet" onClick={() => goToSetting('storage')}>{cacheOff ? '去打开' : '换位置'}</button>}
                         <code>{store?.songs?.folder ?? '…'}</code>
                       </li>
                     )}

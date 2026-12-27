@@ -268,11 +268,11 @@ func newMVMatcher(x *index, vs []store.VideoRow) *mvMatcher {
 		return m
 	}
 	add := func(i int, t store.TrackRow) {
-		if t.GUID != "" {
+		if t.Remote() {
 			return
 		}
-		if f := m.beside[path.Dir(t.Path)]; f != nil {
-			f.files = append(f.files, songFile{i, audio.StripMediaExt(path.Base(t.Path))})
+		if f := m.beside[path.Dir(displayPath(t))]; f != nil {
+			f.files = append(f.files, songFile{i, audio.StripMediaExt(path.Base(displayPath(t)))})
 		}
 	}
 	for i, t := range x.rows {

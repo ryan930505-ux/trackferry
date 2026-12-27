@@ -15,6 +15,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
@@ -201,12 +202,17 @@ open class CommentsSheetTest {
     fun loadingMoreKeepsPlace() {
         open()
         waitText("共 321 条")
-        list().performScrollToNode(hasText("加载更多评论"))
+        val more = hold("hot", PAGE)
+        assertEquals(0, requestCounts["hot-$PAGE"]?.get() ?: 0)
+        list().performScrollToIndex(PAGE)
+        rule.waitUntil(10_000) { requestCounts["hot-$PAGE"]?.get() == 1 }
+        rule.waitForIdle()
         val before = top("hot", 20)
-        rule.onNodeWithText("加载更多评论", useUnmergedTree = true).performClick()
+        more.countDown()
         rule.waitUntil(10_000) { drawn("hot", 21) }
         rule.waitForIdle()
         assertEquals(before.value, top("hot", 20).value, 1f)
+        assertEquals(1, requestCounts["hot-$PAGE"]?.get())
     }
 
     @Test
@@ -296,7 +302,7 @@ open class CommentsSheetTest {
         waitText("共 321 条")
         list().performScrollToNode(hasText("没有更多了"))
         rule.waitForIdle()
-        assertTrue("下一页位置没前进时不应再显示加载更多", !rule.onAllNodesWithText("加载更多评论", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
+        assertEquals("游标不前进时不应请求第二页", 0, requestCounts["hot-$PAGE"]?.get() ?: 0)
         assertEquals(1, requestCounts["hot-0"]?.get() ?: 0)
     }
 
@@ -304,7 +310,3 @@ open class CommentsSheetTest {
         const val PAGE = 20
     }
 }
-
-/** 平板宽屏上同一套规矩。 */
-@Config(qualifiers = "w1280dp-h800dp-land-xhdpi", sdk = [34])
-class CommentsSheetTabletTest : CommentsSheetTest()

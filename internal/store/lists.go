@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 )
@@ -212,7 +213,13 @@ func gone(res sql.Result, err error) error {
 
 // ListItems are the songs of a list in order.
 func (s *Store) ListItems(ctx context.Context, id int64) ([]ListItem, error) {
-	rows, err := s.rd.QueryContext(ctx, `SELECT pos, ref, title, artist, album, duration_ms, song, added_ms FROM list_items WHERE list_id = ? ORDER BY pos`, id)
+	return listItems(ctx, s.rd, id)
+}
+
+func listItems(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, id int64) ([]ListItem, error) {
+	rows, err := db.QueryContext(ctx, `SELECT pos, ref, title, artist, album, duration_ms, song, added_ms FROM list_items WHERE list_id = ? ORDER BY pos`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -342,6 +349,10 @@ next:
 			full = true
 			break
 		}
+		// 用户重排后，原来穿插的位置不再适用，仍保留所选单曲。
+		if strings.HasPrefix(it.Song, cueSlotsPrefix) {
+			it.Song = cuePlaceholder
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO list_items(list_id, pos, ref, title, artist, album, duration_ms, song, added_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			id, len(have), it.Ref, it.Title, it.Artist, it.Album, it.DurationMS, it.Song, now); err != nil {
 			return 0, err
@@ -368,17 +379,20 @@ func (s *Store) RemoveListItem(ctx context.Context, id int64, it ListItem) (bool
 		return false, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT pos, ref, title, artist FROM list_items WHERE list_id = ? ORDER BY pos`, id)
+	rows, err := tx.QueryContext(ctx, `SELECT pos, ref, title, artist, substr(song,1,?)=? FROM list_items WHERE list_id = ? ORDER BY pos`, len(cueSlotsPrefix), cueSlotsPrefix, id)
 	if err != nil {
 		return false, err
 	}
 	at := -1
+	hasSlots := false
 	for rows.Next() {
 		var h ListItem
-		if err := rows.Scan(&h.Pos, &h.Ref, &h.Title, &h.Artist); err != nil {
+		var slots bool
+		if err := rows.Scan(&h.Pos, &h.Ref, &h.Title, &h.Artist, &slots); err != nil {
 			rows.Close()
 			return false, err
 		}
+		hasSlots = hasSlots || slots
 		if at < 0 && same(h, it) {
 			at = h.Pos
 		}
@@ -386,6 +400,17 @@ func (s *Store) RemoveListItem(ctx context.Context, id int64, it ListItem) (bool
 	rows.Close()
 	if err := rows.Err(); err != nil || at < 0 {
 		return false, err
+	}
+	if hasSlots {
+		items, err := listItems(ctx, tx, id)
+		if err != nil {
+			return false, err
+		}
+		remaining := slices.DeleteFunc(expandCueSlots(items), func(h ListItem) bool { return same(h, it) })
+		if err := writeCueList(ctx, tx, id, remaining); err != nil {
+			return false, err
+		}
+		return true, tx.Commit()
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM list_items WHERE list_id = ? AND pos = ?`, id, at); err != nil {
 		return false, err
@@ -417,6 +442,7 @@ func (s *Store) FavoriteTracks(ctx context.Context) ([]TrackRow, error) {
 		if err := rows.Scan(&t.Path, &t.Title, &t.Artist, &t.Album, &t.DurationMS, &t.GUID); err != nil {
 			return nil, err
 		}
+		t.splitStreamGUID()
 		out = append(out, t)
 	}
 	return out, rows.Err()

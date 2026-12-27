@@ -1,5 +1,6 @@
 package com.trackferry.nativeapp.stage
 
+import android.animation.ValueAnimator
 import android.graphics.Bitmap
 import android.graphics.RuntimeShader
 import android.os.Build
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.LongState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -355,16 +357,24 @@ private fun near(a: Float, b: Float, speed: Float, dt: Float) = a + (b - a) * mi
 
 /** 每帧推进一次光；[pace] 是两帧之间至少隔多久。返回的数变了就重画。 */
 @Composable
-private fun frames(active: Boolean, pace: Long, each: (Float) -> Unit): Long {
-    var frame by remember { mutableLongStateOf(0L) }
+private fun frames(active: Boolean, pace: Long, mood: AuroraMood, each: (Float, Boolean) -> Unit): LongState {
+    val frame = remember { mutableLongStateOf(0L) }
     val step by rememberUpdatedState(each)
-    LaunchedEffect(active, pace) {
+    val still = !ValueAnimator.areAnimatorsEnabled()
+    LaunchedEffect(active, pace, still, if (still) mood else null) {
+        if (!active) return@LaunchedEffect
+        // 关动画时直接到位，只在传声和取消时跟随音量，不再让光持续流动。
+        if (still) {
+            step(1f, true)
+            frame.longValue++
+            if (mood == AuroraMood.Off || mood == AuroraMood.Idle) return@LaunchedEffect
+        }
         var last = 0L
-        while (active) withInfiniteAnimationFrameNanos { now ->
+        while (true) withInfiniteAnimationFrameNanos { now ->
             if (last == 0L || now - last >= pace) {
-                step(if (last == 0L) 0.016f else ((now - last) / 1e9f).coerceAtMost(0.05f))
+                step(if (last == 0L) 0.016f else ((now - last) / 1e9f).coerceAtMost(0.05f), still)
                 last = now
-                frame = now
+                frame.longValue++
             }
         }
     }
@@ -382,8 +392,8 @@ fun Aurora(size: Dp, modifier: Modifier = Modifier, mood: AuroraMood = AuroraMoo
         shader ?: BitmapOrb()
     }
     val light = remember { Light(8f, level = 0.1f, dim = if (mood == AuroraMood.Off) 1f else 0f) }
-    light.day = if (LocalPalette.current.isDark) 0f else 1f
-    val frame = frames(active, if (painter is BitmapOrb) 40_000_000L else 0L) { dt ->
+    val day = if (LocalPalette.current.isDark) 0f else 1f
+    val frame = frames(active, if (painter is BitmapOrb) 40_000_000L else 0L, mood) { dt, still ->
         val want = when (mood) {
             AuroraMood.Live, AuroraMood.Cancel -> max(0.1f, level())
             AuroraMood.Idle -> 0.12f + 0.05f * sin(light.t * 0.9f)
@@ -392,10 +402,11 @@ fun Aurora(size: Dp, modifier: Modifier = Modifier, mood: AuroraMood = AuroraMoo
         light.level = near(light.level, want, if (want > light.level) 18f else 6f, dt)
         light.heat = near(light.heat, if (mood == AuroraMood.Cancel) 1f else 0f, 9f, dt)
         light.dim = near(light.dim, if (mood == AuroraMood.Off) 1f else 0f, 6f, dt)
-        light.t += dt * (1 + light.level * 1.6f)
+        if (!still) light.t += dt * (1 + light.level * 1.6f)
     }
     Canvas(modifier.size(size)) {
-        frame // 每帧重画
+        frame.longValue // 只在绘制阶段读，不让每一帧都触发重组
+        light.day = day
         with(painter) { paint(light) }
     }
 }
@@ -414,18 +425,18 @@ fun AuroraRim(modifier: Modifier = Modifier, mood: AuroraMood, level: () -> Floa
     // 关掉后淡没了就停帧，换了状态再接着走
     var faded by remember { mutableStateOf(false) }
     // 低版本逐像素算位图，和光球一样每秒 25 帧就够
-    val frame = frames(!(faded && mood == AuroraMood.Off), if (painter is BitmapRim) 40_000_000L else 0L) { dt ->
+    val frame = frames(!(faded && mood == AuroraMood.Off), if (painter is BitmapRim) 40_000_000L else 0L, mood) { dt, still ->
         val want = if (mood == AuroraMood.Live || mood == AuroraMood.Cancel) max(0.12f, level()) else 0f
         light.level = near(light.level, want, if (want > light.level) 16f else 5f, dt)
         light.heat = near(light.heat, if (mood == AuroraMood.Cancel) 1f else 0f, 9f, dt)
         light.glow = near(light.glow, when (mood) { AuroraMood.Off -> 0f; AuroraMood.Idle -> 0.6f; else -> 1f }, 5f, dt)
         run[0] = min(1f, run[0] + dt / 0.85f)
         light.show = 1 - (1 - run[0]).pow(2)
-        light.t += dt * (1 + light.level)
+        if (!still) light.t += dt * (1 + light.level)
         faded = mood == AuroraMood.Off && light.glow < 0.004f
     }
     Canvas(modifier.fillMaxSize()) {
-        frame
+        frame.longValue
         if (light.glow * light.show < 0.004f) return@Canvas // 淡没了：不画
         with(painter) { paint(light) }
     }

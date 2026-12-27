@@ -277,14 +277,21 @@ var (
 // seekFor is how long a speaker may take to move.
 const seekFor = 14 * time.Second
 
+// SeekTimeout keeps the HTTP write deadline long enough for a cold song.
+func (e *Engine) SeekTimeout(dev string) time.Duration {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if d := e.devs[dev]; d != nil && d.seeks != nil {
+		return seekFor + d.resumeWait
+	}
+	return seekFor
+}
+
 // Seek moves the song on a speaker to a point. A paused song stays paused.
 func (e *Engine) Seek(ctx context.Context, dev string, to time.Duration, runID ...int64) error {
-	ctx, cancel := context.WithTimeout(ctx, seekFor)
-	defer cancel()
 	if ctx.Err() != nil {
 		return ErrSeekLate
 	}
-	s := seek{ctx, max(0, to), make(chan error, 1)}
 	e.mu.Lock()
 	d := e.devs[dev]
 	if d == nil || d.seeks == nil {
@@ -295,6 +302,9 @@ func (e *Engine) Seek(ctx context.Context, dev string, to time.Duration, runID .
 		e.mu.Unlock()
 		return ErrSeekMoved
 	}
+	ctx, cancel := context.WithTimeout(ctx, seekFor+d.resumeWait)
+	defer cancel()
+	s := seek{ctx, max(0, to), make(chan error, 1)}
 	sent := false
 	select {
 	case d.seeks <- s:

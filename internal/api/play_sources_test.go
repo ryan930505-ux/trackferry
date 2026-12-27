@@ -206,8 +206,8 @@ func (r hereReply) keys() (out []string) {
 
 // 每种来源都和现有接口逐首比对，再从中间一首开始、插到下一首、加到队尾各走一遍。
 func TestPlaySourcesMatchHere(t *testing.T) {
-	x := sourceServer(t)
 	t.Parallel()
+	x := sourceServer(t)
 	local := x.localList(t)
 	for _, id := range []int64{2, 9, 5} {
 		if _, err := x.Lists.WriteFavorites(t.Context(), lists.Song{Track: id}, true, []string{lists.HomeLocal}); err != nil {
@@ -315,8 +315,8 @@ func firstLibrary(r hereReply, n int) int64 {
 }
 
 func TestPlaySourceSearch(t *testing.T) {
-	x := sourceServer(t)
 	t.Parallel()
+	x := sourceServer(t)
 	search := func(q string) (out []string) {
 		w, _ := doJSONReq(t, x.web.h, "GET", "/api/library/search?q="+url.QueryEscape(q), nil, x.web.ck, "")
 		var r struct{ Tracks []store.TrackRow }
@@ -362,8 +362,8 @@ func TestPlaySourceSearch(t *testing.T) {
 // 随手翻到的、随机：不重复，排除的不放；明确点的列表不受排除影响。
 // 曲库页随手翻到的一页一页取，和同一个 seed 的播放会话是同一轮；手选的歌说已经打乱好，就照给的顺序放。
 func TestShelfPagesAreOneRound(t *testing.T) {
-	x := sourceServer(t)
 	t.Parallel()
+	x := sourceServer(t)
 	shelf := func(query string, code int) (r struct {
 		Round int
 		Picks []store.TrackRow
@@ -408,8 +408,8 @@ func TestShelfPagesAreOneRound(t *testing.T) {
 }
 
 func TestPlaySourceRandom(t *testing.T) {
-	x := sourceServer(t)
 	t.Parallel()
+	x := sourceServer(t)
 	kids := library.FolderID("files", "儿歌")
 	if err := x.Lists.SetRandomExcluded(t.Context(), lists.FolderKey(kids), true); err != nil {
 		t.Fatal(err)
@@ -449,8 +449,8 @@ func TestPlaySourceRandom(t *testing.T) {
 
 // 单首和五首各走一遍：自动接歌、插播、队尾、放到底、恢复。
 func TestPlaySessionFollows(t *testing.T) {
-	x := sourceServer(t)
 	t.Parallel()
+	x := sourceServer(t)
 	pool := len(x.Library.RandomIDs(1000))
 	for _, n := range []int{1, 5} {
 		var picked []int64
@@ -518,8 +518,8 @@ func TestPlaySessionFollows(t *testing.T) {
 }
 
 func TestPlaySourceRefusals(t *testing.T) {
-	x := sourceServer(t)
 	t.Parallel()
+	x := sourceServer(t)
 	empty, err := x.Lists.CreateLocal(t.Context(), "空的")
 	if err != nil {
 		t.Fatal(err)
@@ -587,8 +587,8 @@ func TestPlaySourceRefusals(t *testing.T) {
 
 // 曲库正在扫描：写了一半的不会混进来；扫完以后，失效的找回，过半失效就按来源重新展开。
 func TestPlaySessionMends(t *testing.T) {
-	x := sourceServer(t)
 	t.Parallel()
+	x := sourceServer(t)
 	pop := library.FolderID("files", "流行")
 	source := obj{"type": "folder", "id": pop, "recursive": true}
 	before := x.make(source, "order", obj{"start": 3}, 201)
@@ -676,8 +676,8 @@ func (x *sources) ops(id string, more obj, ops ...obj) sessionReply {
 
 // 删掉正在放的那首，答复里直接说停下还是换歌；没收到答复重发一次，说的还一样。
 func TestPlaySessionSaysWhatToPlay(t *testing.T) {
-	x := sourceServer(t)
 	t.Parallel()
+	x := sourceServer(t)
 	id := x.make(ids(1, 2, 3), "order", obj{"start": 1}, 201).ID
 	for range 2 {
 		if r := x.ops(id, nil, obj{"op": "remove", "key": "a", "slot": 1}); r.Step != "play" || r.At != 2 || r.PositionMS != 0 {
@@ -696,8 +696,8 @@ func TestPlaySessionSaysWhatToPlay(t *testing.T) {
 
 // step 只属于删歌的那一次：放回、重启之后做别的，都不会让客户端自己响起来或停下。
 func TestPlaySessionStepIsNotSticky(t *testing.T) {
-	x := sourceServer(t)
 	t.Parallel()
+	x := sourceServer(t)
 	reopen := func() {
 		t.Helper()
 		if err := x.Sessions.Close(); err != nil {
@@ -738,8 +738,8 @@ func TestPlaySessionStepIsNotSticky(t *testing.T) {
 
 // 来源断开以后重发：建过的、插过的照样认得，不再去读来源；挤掉的不重新建。
 func TestPlaySessionRepeatsWithoutSource(t *testing.T) {
-	x := sourceServer(t)
 	t.Parallel()
+	x := sourceServer(t)
 	far := obj{"type": "playlist", "id": "jellyfin~p"}
 	create := obj{"key": "一", "mode": "order", "source": far}
 	made := x.web.do("POST", "", create, 201)
@@ -763,6 +763,7 @@ func TestPlaySessionRepeatsWithoutSource(t *testing.T) {
 
 // 一批里同一份来源只展开一次；整份来源合计有上限，单独一份不受限。改了包级变量，不能并行。
 func TestPlaySessionBatchSharesSources(t *testing.T) {
+	t.Parallel()
 	x := sourceServer(t)
 	made := x.make(ids(1), "order", nil, 201)
 	owner := store.WebOwner(1, x.web.ck.Value)
@@ -812,8 +813,8 @@ func TestPlaySessionBatchSharesSources(t *testing.T) {
 
 // 一批里两条同样的 key：第二条不做，也就不去读它的来源、不数它跳过的歌。
 func TestPlaySessionBatchRepeatsKey(t *testing.T) {
-	x := sourceServer(t)
 	t.Parallel()
+	x := sourceServer(t)
 	made := x.make(ids(1), "order", nil, 201)
 	add := func(key string, source obj) obj {
 		return obj{"op": "insert", "key": key, "where": "end", "source": source}
@@ -829,8 +830,8 @@ func TestPlaySessionBatchRepeatsKey(t *testing.T) {
 
 // 手里的窗口还没过期，里面的歌却变得不能放了：带着核对码报位置，就给新窗口。
 func TestPlaySessionNoticesUnplayable(t *testing.T) {
-	x := sourceServer(t)
 	t.Parallel()
+	x := sourceServer(t)
 	one := x.make(ids(21), "order", obj{"follow": true}, 201)
 	seq := 0
 	at := func(check string) sessionReply {
@@ -864,8 +865,8 @@ func TestPlaySessionNoticesUnplayable(t *testing.T) {
 
 // 随机进了下一轮，手里那段的 check 照样管用：没变就不给窗口，变了一定给。按第几首取的也带 check。
 func TestPlaySessionCheckAcrossRounds(t *testing.T) {
-	x := sourceServer(t)
 	t.Parallel()
+	x := sourceServer(t)
 	for range 20 {
 		one := x.make(ids(21), "shuffle", obj{"follow": true}, 201)
 		all := x.web.do("GET", "/"+one.ID+"/window?from=0&limit=500", nil, 200)
@@ -891,8 +892,8 @@ func TestPlaySessionCheckAcrossRounds(t *testing.T) {
 
 // check 只在歌真的可能变得能放或不能放时才换：平时每小时重读一遍规则、重读一遍曲库，都不该让各端重取窗口。
 func TestPlaySessionCheckChangesOnlyWithReason(t *testing.T) {
-	x := sourceServer(t)
 	t.Parallel()
+	x := sourceServer(t)
 	made := x.make(obj{"type": "songs", "songs": []obj{{"id": 1}, {"id": 21}, {"online": "kuwo:77", "title": "放不了的", "artist": "某人"}}}, "order", nil, 201)
 	check, seq := made.Check, 0
 	beat := func(want bool, what string) sessionReply {
@@ -943,8 +944,8 @@ func TestPlaySessionCheckChangesOnlyWithReason(t *testing.T) {
 
 // 起点：/api/here 给的 ref 能直接用；明说从 0 秒放，就不接上次。
 func TestPlaySessionStart(t *testing.T) {
-	x := sourceServer(t)
 	t.Parallel()
+	x := sourceServer(t)
 	pop := library.FolderID("files", "流行")
 	folder, _ := x.here("source=folder&id=" + pop)
 	if r := x.make(obj{"type": "folder", "id": pop}, "order", obj{"ref": folder.Songs[1].Ref}, 201); r.Index != 1 || r.Window[1].ID != folder.Songs[1].ID {
@@ -978,8 +979,8 @@ func TestPlaySessionStart(t *testing.T) {
 
 // 重扫换了编号：会话列表、整份顺序和搜索不用先取窗口，看到的就是找回来的。用户改过的列表不变样。
 func TestPlaySessionMendsEverywhere(t *testing.T) {
-	x := sourceServer(t)
 	t.Parallel()
+	x := sourceServer(t)
 	source := obj{"type": "folder", "id": library.FolderID("files", "流行"), "recursive": true}
 	rescan := func(songs ...int64) {
 		t.Helper()
@@ -1054,8 +1055,8 @@ func TestPlaySessionMendsEverywhere(t *testing.T) {
 
 // 能进列表的在线歌，标识再长也能去取音频。
 func TestLongOnlineKeyReachesAudio(t *testing.T) {
-	x := sourceServer(t)
 	t.Parallel()
+	x := sourceServer(t)
 	x.Dispatcher = &takeover.Dispatcher{Open: func(*routing.Route, online.Player) stream.Opener { return nil }}
 	for n, refused := range map[int]bool{maxOnlineKey: false, maxOnlineKey + 1: true} {
 		key := "kuwo:" + strings.Repeat("1", n-5)

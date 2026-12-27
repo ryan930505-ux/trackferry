@@ -63,6 +63,13 @@
   font-size: 14px;
 }
 
+/* 数字晚于标题到达。给首数留位，让随机播放一直在原处。 */
+.catalog-count:has(+ .play) {
+  flex: 1;
+  max-width: 6.5em;
+  white-space: nowrap;
+}
+
 .catalog-switch {
   display: flex;
   gap: 20px;
@@ -98,6 +105,12 @@
   margin-bottom: 22px;
   border-bottom: 1px solid var(--line);
   color: var(--ink2);
+}
+
+.catalog-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .catalog-sort {
@@ -291,6 +304,7 @@
 }
 
 @media (max-width: 420px) {
+  .catalog-head:has(.play) { column-gap: 8px; }
   .catalog-grid:not(.catalog-artists) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .catalog-grid.catalog-artists { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .catalog-pager .btn { padding-inline: 6px; }

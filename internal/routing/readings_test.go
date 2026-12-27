@@ -9,6 +9,7 @@ import (
 )
 
 func TestReadingsSplitAtFirstDe(t *testing.T) {
+	t.Parallel()
 	for q, want := range map[string]online.Reading{
 		"播放汪峰的怒放的生命":     {Title: "怒放的生命", Artist: "汪峰"},
 		"播放Beyond的真的爱你":  {Title: "真的爱你", Artist: "Beyond"},

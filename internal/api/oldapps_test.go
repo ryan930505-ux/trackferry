@@ -98,6 +98,7 @@ type oldSnapshot struct {
 }
 
 func TestReleasedAppsFollowACastList(t *testing.T) {
+	t.Parallel()
 	const n = listrules.MaxQueue + 40
 	s, admin, _ := setupClientTestServer(t)
 	h := s.Handler()

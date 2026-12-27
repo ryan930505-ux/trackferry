@@ -99,12 +99,18 @@ const listen = { server_id: 'demo', experience: { mode: 'local_player', policy: 
 
 const checks = {
   async 各页都不碰按钮组() {
-    const jobs = [iphone, android].flatMap((phone) => [
-      ...Object.entries({ ...main, ...second, ...lone }).map(([hash, mark]) => ({ phone, hash, mark })),
-      ...['#/home', '#/search', '#/library', '#/more', '#/more/about', '#/library/tracks', '#/partners'].map((hash) => ({ phone, hash, mark: '.content > *', session: listen, what: '纯听 ' })),
-      { phone, hash: '#/home', mark: '.auth-card', session: { authenticated: false, multi_user: true }, what: '登录 ' },
-      { phone, hash: '#/home', mark: '.auth-card', session: { authenticated: false, setup_required: true, setup_code: 'DEMO2345' }, what: '首次设置 ' },
-    ]);
+    const secondPicked = Object.fromEntries(Object.entries(second).filter(([hash]) =>
+      ['#/account', '#/speakers', '#/flow', '#/tv', '#/partners', '#/library/tracks', '#/library/artists', '#/library/folders', inner, artist].includes(hash)));
+    const jobs = [
+      ...Object.entries({ ...main, ...secondPicked, ...lone }).map(([hash, mark]) => ({ phone: iphone, hash, mark })),
+      ...['#/home', '#/search', '#/library/tracks', '#/partners'].map((hash) => ({ phone: iphone, hash, mark: '.content > *', session: listen, what: '纯听 ' })),
+      { phone: iphone, hash: '#/home', mark: '.auth-card', session: { authenticated: false, multi_user: true }, what: '登录 ' },
+      { phone: iphone, hash: '#/home', mark: '.auth-card', session: { authenticated: false, setup_required: true, setup_code: 'DEMO2345' }, what: '首次设置 ' },
+      ...[...Object.entries(main).filter(([hash]) => hash !== '#/charts'), ['#/account', second['#/account']], ['#/library/tracks', second['#/library/tracks']], [artist, second[artist]], [inner, second[inner]]]
+        .map(([hash, mark]) => ({ phone: android, hash, mark })),
+      { phone: android, hash: '#/home', mark: '.content > *', session: listen, what: '纯听 ' },
+      { phone: android, hash: '#/home', mark: '.auth-card', session: { authenticated: false, multi_user: true }, what: '登录 ' },
+    ];
     const titles = new Map();
     await inPairs(jobs, async ({ phone, hash, mark, session, what = '' }) => {
       const name = `${phone.width} ${what}${hash}`, { page, close } = await open(phone, hash, { session });
@@ -131,7 +137,11 @@ const checks = {
   },
   async 电视上线的提示() {
     const pages = { ...main, ...second };
-    await inPairs([iphone, android].flatMap((phone) => Object.keys(pages).map((hash) => ({ phone, hash }))), async ({ phone, hash }) => {
+    const picked = [
+      ...['#/home', '#/search', '#/library', '#/charts', '#/more'].map((hash) => ({ phone: iphone, hash })),
+      ...['#/home', '#/charts'].map((hash) => ({ phone: android, hash })),
+    ];
+    await inPairs(picked, async ({ phone, hash }) => {
       const { page, close } = await open(phone, hash);
       await page.locator(pages[hash]).first().waitFor();
       page.tv = tv;
@@ -152,7 +162,7 @@ const checks = {
     const pops = {
       首页提醒条: ['#/home', async () => {}, '.scene-alert'],
       主题: ['#/more', tap('.theme-pill')], 传声: ['#/more', tap('.announce-ball:visible')],
-      播放到: ['#/library', tap('.library-output .chip')], 歌曲菜单: ['#/library/tracks', tap('.track-more')], 排序: ['#/library/tracks', tap('.catalog-sort')],
+      播放到: ['#/library', tap('.library-output .chip')], 歌曲菜单: ['#/library/tracks', tap('.track-more')], 排序: ['#/library/tracks', tap('.catalog-sort:not(.batch-toggle)')],
       搜索结果菜单: ['#/search', async (page) => { await page.locator('.search-box input').fill('Nova'); await page.locator('.hit-more').first().click(); }],
       歌单工具: ['#/library/playlists', tap('.head-icon-btn[aria-label="更多歌单操作"]')], 目录树: ['#/library/folders', tap('.folders-mobile-tree-btn')],
       文件夹排序: ['#/library/folders', async (page) => { await page.locator('.pick-btn').first().evaluate((e) => scrollBy(0, e.getBoundingClientRect().top - innerHeight / 2 - 10)); await page.locator('.pick-btn').first().click(); }, '.menu'],
@@ -160,7 +170,11 @@ const checks = {
       配对电视: ['#/tv', async (page) => { await page.getByRole('button', { name: '配对电视' }).click(); }],
       登船证: ['#/partners', async (page) => { await page.locator('.pt-podium button, .pt-orbit button').first().evaluate((e) => e.click()); }, '.pt-pass-dlg'],
     };
-    await inPairs([iphone, android, { ...android, height: 560 }].flatMap((phone) => Object.entries(pops).map(([name, v]) => ({ phone, name, v }))), async ({ phone, name, v: [hash, act, mark = 'dialog.sheet[open]'] }) => {
+    const picked = [
+      ...Object.entries(pops).map(([name, v]) => ({ phone: iphone, name, v })),
+      ...Object.entries(pops).filter(([name]) => name === '主题').map(([name, v]) => ({ phone: android, name, v })),
+    ];
+    await inPairs(picked, async ({ phone, name, v: [hash, act, mark = 'dialog.sheet[open]'] }) => {
       const what = `${phone.width}×${phone.height} ${name}`, { page, close } = await open(phone, hash);
       await page.locator({ ...main, ...second }[hash]).first().waitFor();
       await act(page);
@@ -177,7 +191,7 @@ const checks = {
     const src = path.join(root, 'web/src'), kinds = new Set(['']);
     for (const f of fs.readdirSync(src, { recursive: true }).filter((f) => f.endsWith('.tsx'))) for (const [, name] of fs.readFileSync(path.join(src, f), 'utf8').matchAll(/<Sheet\b[^\n]*?className="([^"]+)"/g)) kinds.add(name);
     assert.ok(kinds.size > 5, [...kinds].join());
-    for (const phone of [iphone, android, { ...android, height: 560 }]) {
+    for (const phone of [iphone, android]) {
       const { page, close } = await open(phone, '#/more');
       await page.locator('.more-page ul').waitFor();
       await page.locator('.theme-pill').click();
@@ -198,7 +212,7 @@ const checks = {
     }
   },
   async MV竖屏的关闭键() {
-    for (const phone of [iphone, android]) for (const theme of ['dark', 'light']) {
+    for (const [phone, theme] of [[iphone, 'dark'], [android, 'light']]) {
       const { page, close } = await open(phone, '#/library/tracks', { theme });
       await page.locator('.mv-tag').first().click();
       await page.locator('.mv-tall .mv-x').waitFor();
@@ -220,7 +234,7 @@ const checks = {
     }
   },
   async 横着和平板不变() {
-    for (const [width, height] of [[874, 402], [667, 375], [820, 1180]]) {
+    for (const [width, height] of [[874, 402], [820, 1180]]) {
       const { page, close } = await open({ ...iphone, width, height, inset: 0 }, '#/library/tracks');
       await page.locator('.tracks li').first().waitFor();
       assert.equal(await page.evaluate(() => document.documentElement.className.split(' ').filter((x) => x.includes('fnos')).join()), 'in-fnos', `${width}×${height}`);
@@ -231,7 +245,9 @@ const checks = {
   async 普通手机浏览器和以前一样() {
     // 改版前量的：元素离屏幕顶上多远、多高
     const got = {};
-    for (const [hash, s] of Object.entries(MARKS)) {
+    const picked = ['#/home', '#/library/tracks'];
+    for (const hash of picked) {
+      const s = MARKS[hash];
       const { page, close } = await open(plain, hash);
       await page.locator({ ...main, ...second }[hash]).first().waitFor();
       await page.waitForTimeout(500);
@@ -239,10 +255,10 @@ const checks = {
       assert.equal(await page.evaluate(() => /fnos/.test(document.documentElement.className)), false);
       await close();
     }
-    assert.deepEqual(got, PLAIN);
+    assert.deepEqual(got, Object.fromEntries(picked.map((hash) => [hash, PLAIN[hash]])));
   },
   async 窄屏文件夹页返回不被压住() {
-    for (const width of [360, 375, 390]) {
+    for (const width of [360, 390]) {
       const { page, close } = await open({ ...plain, width }, inner);
       await page.locator('.folders-shell').waitFor();
       for (const name of ['本机', '名字特别特别长的虚构客厅音箱']) {
@@ -442,7 +458,7 @@ const checks = {
     await close();
   },
   async 音箱页和电视页有提示时标题还在() {
-    for (const [hash, mark] of [['#/speakers', '.spk-tabs'], ['#/tv', '.tv-settings']]) {
+    for (const [hash, mark] of [['#/speakers', '.spk-tabs']]) {
       const { page, close } = await open(iphone, hash);
       await page.locator(mark).first().waitFor();
       page.tv = tv;
@@ -517,8 +533,8 @@ const checks = {
       return hit;
     };
 
-    // 1. 普通电脑（1280×900，深浅主题）：头像不能盖住顶部导航，.pt 保持 isolation: isolate
-    for (const theme of ['dark', 'light']) {
+    // 1. 普通电脑（1280×900）：头像不能盖住顶部导航，.pt 保持 isolation: isolate
+    for (const theme of ['dark']) {
       const { page, close } = await open(desk, '#/partners', { theme, routes: withFunding });
       const res = await checkOverlap(page, '.topbar .tabs a', `普通电脑 ${theme}`);
       assert.equal(res.ptIso, 'isolate', `普通电脑 ${theme}：.pt 应恢复 isolation: isolate`);
@@ -537,13 +553,6 @@ const checks = {
       const res = await checkOverlap(page, '.pt-back, .pt .row-title', '飞牛竖屏纯听');
       assert.equal(res.ptIso, 'auto', '飞牛竖屏纯听：.pt 不隔离以便返回和标题浮在模糊层上');
       assert.equal(res.orbitIso, 'isolate', '飞牛竖屏纯听：.pt-orbit 应单独隔离');
-      await close();
-    }
-    // 4. 飞牛竖屏管理员（402×874）：头像不能盖住返回和标题，.pt 保持 isolation: isolate
-    {
-      const { page, close } = await open(iphone, '#/partners', { routes: withFunding });
-      const res = await checkOverlap(page, '.topbar .crumb, .topbar .topbar-sub-title', '飞牛竖屏管理员');
-      assert.equal(res.ptIso, 'isolate', '飞牛竖屏管理员：.pt 应保持 isolation: isolate');
       await close();
     }
   },

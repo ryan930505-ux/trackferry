@@ -29,6 +29,7 @@ const fixture2026 = `{"year":2026,"days":[
 {"name":"元旦","date":"2026-01-04","isOffDay":false}]}`
 
 func TestCalendarWorkdayHolidayAndPreview(t *testing.T) {
+	t.Parallel()
 	cal := NewCalendar("")
 	if err := cal.Load(2026, []byte(fixture2026)); err != nil {
 		t.Fatal(err)
@@ -64,6 +65,7 @@ func TestCalendarWorkdayHolidayAndPreview(t *testing.T) {
 }
 
 func TestAlarmDismissByVoiceAndConflictSkip(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
@@ -126,6 +128,7 @@ func TestAlarmDismissByVoiceAndConflictSkip(t *testing.T) {
 }
 
 func TestCalendarUnknownYearFallsBackToPlainWeek(t *testing.T) {
+	t.Parallel()
 	cal := NewCalendar("")
 	loc := time.FixedZone("CST", 8*3600)
 	mon := time.Date(2027, 3, 1, 7, 30, 0, 0, loc) // 周一
@@ -151,6 +154,7 @@ func TestCalendarUnknownYearFallsBackToPlainWeek(t *testing.T) {
 // 拉取只连本地假服务：第一个来源坏掉时换下一个，明年没公布（404）不算错，结果写进缓存目录，
 // 下次启动直接读得到。
 func TestCalendarRefreshFromSourcesAndCache(t *testing.T) {
+	t.Parallel()
 	var broken atomic.Int32
 	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		broken.Add(1)
@@ -203,6 +207,7 @@ func TestCalendarRefreshFromSourcesAndCache(t *testing.T) {
 }
 
 func TestCalendarRejectsBadData(t *testing.T) {
+	t.Parallel()
 	cal := NewCalendar(t.TempDir())
 	for name, raw := range map[string]string{
 		"年份不对":    `{"year":2025,"days":[{"name":"元旦","date":"2025-01-01","isOffDay":true}]}`,
@@ -225,6 +230,7 @@ func TestCalendarRejectsBadData(t *testing.T) {
 
 // 音箱重新绑定后编号变了：正在响的停掉，延后中的到点在新编号上响。
 func TestAlarmFollowsASpeakerLinkedAgain(t *testing.T) {
+	t.Parallel()
 	for _, snoozed := range []bool{false, true} {
 		ctx := t.Context()
 		st, err := store.Open(ctx, filepath.Join(t.TempDir(), "t.db"))
@@ -289,6 +295,7 @@ func TestAlarmFollowsASpeakerLinkedAgain(t *testing.T) {
 
 // 延后期间把闹钟关掉，到点不应再响。
 func TestSnoozedAlarmHonoursLatestSettings(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {

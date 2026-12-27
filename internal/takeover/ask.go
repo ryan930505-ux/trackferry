@@ -37,7 +37,7 @@ func (d *Dispatcher) Ask(ctx context.Context, dev store.Device, text string) (st
 		tr.Done(rt.Reason)
 		return store.TakeoverRun{}, errors.New("没有放：" + rt.Reason)
 	}
-	t, ok, err := d.TrackOf(dev.DeviceID, rt, tr)
+	t, ok, err := d.trackOf(ctx, dev.DeviceID, rt, tr)
 	if err == nil && !ok {
 		err = errors.New("没有可放的音频")
 	}

@@ -112,7 +112,7 @@ private const val STEP = 15
 private val pushSaves = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
 internal fun clockMinutes(t: String): Int = t.split(":").let { (it[0].toIntOrNull() ?: 0) * 60 + (it.getOrNull(1)?.toIntOrNull() ?: 0) }
-internal fun clockText(m: Int): String = ((m % DAY + DAY) % DAY).let { "%02d:%02d".format(it / 60, it % 60) }
+internal fun clockText(m: Int): String = ((m % DAY + DAY) % DAY).let { "%02d:%02d".format(java.util.Locale.ROOT, it / 60, it % 60) }
 
 /** 这台设备比 NAS 快多少分钟；免打扰按设备时间填写、按 NAS 时间保存。 */
 internal fun nasShift(nasOffset: Int?): Int =
@@ -126,7 +126,7 @@ internal fun clockAt(fraction: Float): Int = ((fraction.coerceIn(0f, 1f) * DAY /
 
 /** 推送音频：让别的程序把一个音频网址推到音箱上播（1:1 对齐 PushAudio.tsx）。改一处存一处，没有保存按钮。 */
 @Composable
-internal fun PushAudioCard(app: TrackFerryApp?, expanded: Boolean, onExpand: (Boolean) -> Unit) {
+internal fun PushAudioCard(app: TrackFerryApp?, expanded: Boolean, onExpand: (Boolean) -> Unit, onReport: (SettingReport) -> Unit = {}) {
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
     val live = AdminApiHelper.isLive(app)
@@ -218,6 +218,7 @@ internal fun PushAudioCard(app: TrackFerryApp?, expanded: Boolean, onExpand: (Bo
 
     val st = status
     val on = st?.enabled == true
+    LaunchedEffect(st?.enabled, st?.hasToken) { if (st != null) onReport(pushReport(st.enabled, st.hasToken)) }
     SettingSwitchedCard(
         title = "推送音频",
         says = "让别的程序把一个音频网址推到音箱上播，比如提醒、门铃、播客",
@@ -368,9 +369,9 @@ internal fun QuietHours(from: String, to: String, onChange: (String, String) -> 
             }
             .focusable()
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(from, color = palette.ink, fontSize = DesignTokens.TypeSize.updateHero, fontWeight = FontWeight.SemiBold, modifier = end(0, "免打扰开始"))
+            MinutePicker(from, end(0, "免打扰开始")) { if (it != to) tell(it, to) }
             Says(if (ends[0] > ends[1]) "到次日" else "到")
-            Text(to, color = palette.ink, fontSize = DesignTokens.TypeSize.updateHero, fontWeight = FontWeight.SemiBold, modifier = end(1, "免打扰结束"))
+            MinutePicker(to, end(1, "免打扰结束")) { if (it != from) tell(from, it) }
         }
         val track = palette.ink.copy(alpha = 0.10f)
         val lit = Brush.horizontalGradient(listOf(Color(0.36f, 0.33f, 0.84f), Color(0.23f, 0.48f, 0.84f)))
@@ -468,5 +469,21 @@ private fun Choice(names: List<String>, at: Int, onPick: (Int) -> Unit) {
                 contentAlignment = Alignment.Center,
             ) { Text(name, color = if (i == at) palette.ink else palette.ink2, fontSize = DesignTokens.TypeSize.caption, fontWeight = FontWeight.Medium) }
         }
+    }
+}
+
+@Composable
+internal fun MinutePicker(value: String, modifier: Modifier = Modifier, change: (String) -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val time = clockMinutes(value)
+    val current by androidx.compose.runtime.rememberUpdatedState(change)
+    var show by remember { mutableStateOf(false) }
+    Text(value, color = LocalPalette.current.ink, fontSize = DesignTokens.TypeSize.updateHero, fontWeight = FontWeight.SemiBold,
+        modifier = modifier.clickable { show = true }.padding(DesignTokens.Layout.spaceMdDp))
+    if (show) androidx.compose.runtime.DisposableEffect(context) {
+        val dialog = android.app.TimePickerDialog(context, { _, hour, minute -> current(clockText(hour * 60 + minute)) }, time / 60, time % 60, true)
+        dialog.setOnDismissListener { show = false }
+        dialog.show()
+        onDispose { dialog.dismiss() }
     }
 }

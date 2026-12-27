@@ -49,8 +49,29 @@ fun <T> LazyListScope.keyedItemsIndexed(
     contentType: (index: Int, item: T) -> Any? = { _, _ -> null },
     itemContent: @Composable LazyItemScope.(index: Int, item: T) -> Unit,
 ) {
-    val keys = distinctKeys(items, key)
+    keyedItemsIndexed(items, distinctKeys(items, key), contentType, itemContent)
+}
+
+/** 复用列表外按数据记住的 [distinctKeys] 结果。 */
+internal fun <T> LazyListScope.keyedItemsIndexed(
+    items: List<T>,
+    keys: List<Any>,
+    contentType: (index: Int, item: T) -> Any? = { _, _ -> null },
+    itemContent: @Composable LazyItemScope.(index: Int, item: T) -> Unit,
+) {
     items(count = items.size, key = { keys[it] }, contentType = { contentType(it, items[it]) }) {
+        itemContent(it, items[it])
+    }
+}
+
+/** 仅用于显示期间已有行不挪位的列表。按需取键，用位置区分重复歌曲，挪位会换键并丢失焦点。 */
+internal fun <T> LazyListScope.keyedItemsIndexed(
+    items: List<T>,
+    prefix: String,
+    id: (T) -> String,
+    itemContent: @Composable LazyItemScope.(index: Int, item: T) -> Unit,
+) {
+    items(count = items.size, key = { "$prefix:$it:${id(items[it])}" }, contentType = { prefix }) {
         itemContent(it, items[it])
     }
 }

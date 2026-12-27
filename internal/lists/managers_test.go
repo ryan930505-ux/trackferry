@@ -11,6 +11,7 @@ import (
 )
 
 func TestVoiceRemoveBlockedWhenListHasManager(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := service(t, nil)
 	if err := s.St.SetAdminCredential(ctx, store.AdminCredential{Hash: []byte("h"), Salt: []byte("s"), Iterations: 1}, false); err != nil {
@@ -72,6 +73,7 @@ func TestVoiceRemoveBlockedWhenListHasManager(t *testing.T) {
 }
 
 func TestCopyFromServerMigratesAndDropsListManagers(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := service(t, nil)
 	if err := s.St.SetAdminCredential(ctx, store.AdminCredential{Hash: []byte("h"), Salt: []byte("s"), Iterations: 1}, false); err != nil {

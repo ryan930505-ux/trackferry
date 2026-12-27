@@ -12,6 +12,7 @@ import (
 // the per-server one. Its managers are the same under either: the other member may manage it
 // in neither.
 func TestListManagersFollowBothIDs(t *testing.T) {
+	t.Parallel()
 	s, _ := newServer(t)
 	ctx := t.Context()
 	s.Library = library.New(t.TempDir(), s.Store, s.Log)

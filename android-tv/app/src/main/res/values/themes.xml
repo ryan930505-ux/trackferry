@@ -5,5 +5,10 @@
         <item name="android:windowBackground">@color/stage</item>
         <item name="android:colorBackground">@color/stage</item>
     </style>
+    <!-- Dialogs fade as whole windows, so the app draws no frames of its own for it. -->
+    <style name="GlassWindow">
+        <item name="android:windowEnterAnimation">@anim/glass_in</item>
+        <item name="android:windowExitAnimation">@anim/glass_out</item>
+    </style>
     <color name="stage">#FF10181D</color>
 </resources>

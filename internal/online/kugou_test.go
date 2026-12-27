@@ -10,6 +10,7 @@ import (
 )
 
 func TestKugou(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Query().Get("keyword") != "":

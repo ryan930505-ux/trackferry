@@ -8,6 +8,7 @@ import (
 )
 
 func TestRingSanitizeAndQuery(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "events.jsonl")
 	ring := NewRing(10, path)

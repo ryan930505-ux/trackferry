@@ -81,7 +81,12 @@ func (s *Server) index(ctx context.Context, key string, it *item) {
 		if x.head == nil {
 			return
 		}
-		if _, size, err := it.peek(ctx, 0, 4); err == nil && size != x.size {
+		if it.media != nil {
+			if it.media.Size != x.size {
+				s.indexes.drop(key, x)
+				continue
+			}
+		} else if _, size, err := it.peek(ctx, 0, 4); err == nil && size != x.size {
 			s.indexes.drop(key, x) // the file has changed
 			continue
 		}
@@ -93,11 +98,31 @@ func (s *Server) index(ctx context.Context, key string, it *item) {
 // flacIndex returns what stands before the frames of a FLAC file in an MP4, and where its
 // frames and the file end.
 func flacIndex(ctx context.Context, it *item) (head []byte, off, size int64, err error) {
+	if it.media != nil && it.media.FLACLayout != nil {
+		layout, err := it.media.FLACLayout(ctx)
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		if len(layout.StreamInfo) != 34 || len(layout.Sizes) == 0 || len(layout.Sizes) != len(layout.Samples) {
+			return nil, 0, 0, ErrNoSeek
+		}
+		starts := make([]int64, len(layout.Sizes))
+		times := make([]int64, len(layout.Sizes))
+		var pos, sample int64
+		for i := range layout.Sizes {
+			starts[i] = pos
+			times[i] = sample
+			pos += layout.Sizes[i]
+			sample += layout.Samples[i]
+		}
+		lastLen := layout.Samples[len(layout.Samples)-1]
+		return mp4Head(layout.StreamInfo, starts, times, lastLen, pos), layout.AudioStart, layout.AudioStart + pos, nil
+	}
 	first, size, err := it.peek(ctx, 0, 64<<10)
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	info, pos, err := flacStart(ctx, it, first, size)
+	info, pos, err := flacStart(ctx, it.peek, first, size)
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -225,6 +250,15 @@ func mp4Head(info []byte, starts, times []int64, lastLen, size int64) []byte {
 // SongHere answers a browser's request for a library song. Nothing is registered, so it works
 // without a public base URL. With index, FLAC comes as an MP4.
 func (s *Server) SongHere(w http.ResponseWriter, r *http.Request, rel, label string, index bool) error {
+	if m := s.representation(rel); m != nil {
+		it := mediaItem(m, label)
+		if index && m.Format == "flac" {
+			http.NewResponseController(w).SetWriteDeadline(time.Now().Add(3 * time.Hour))
+			s.index(r.Context(), m.Version, it)
+		}
+		s.heard(w, r, it, rel)
+		return nil
+	}
 	if !s.remote(rel) && NeedsTranscode(filepath.Ext(rel)) {
 		out, err := s.mp3At(r.Context(), rel, Rates[0], true, false)
 		if err != nil {

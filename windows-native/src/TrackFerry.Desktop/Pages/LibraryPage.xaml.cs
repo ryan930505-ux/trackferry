@@ -9,12 +9,14 @@ using TrackFerry.CoreBridge.Data;
 using TrackFerry.CoreBridge.Models;
 using TrackFerry.Desktop.Controls;
 using TrackFerry.Desktop.Services;
+using TrackFerry.Desktop.ViewModels;
 
 namespace TrackFerry.Desktop.Pages;
 
 public sealed partial class LibraryPage : Page
 {
     private readonly AppServices _services = AppServices.Instance;
+    private readonly LibraryPageRequests _requests = new();
     private string _mode = "wall";
     private IReadOnlyList<TrackItem> _wallFavTracks = Array.Empty<TrackItem>();
     private IReadOnlyList<TrackItem> _wallAllTracks = Array.Empty<TrackItem>();
@@ -47,6 +49,7 @@ public sealed partial class LibraryPage : Page
         };
         Unloaded += (_, _) =>
         {
+            _requests.Begin();
             CancelFolderRequests();
             _services.MvTracks.Changed -= MarkMvs;
             _services.ThemeManager.ThemeChanged -= OnThemeChanged;
@@ -132,6 +135,7 @@ public sealed partial class LibraryPage : Page
 
     private async Task LoadModeAsync(string mode)
     {
+        var request = _requests.Begin();
         if (!_services.CanUseHomeControl)
         {
             TabMissingBtn.Visibility = Visibility.Collapsed;
@@ -165,6 +169,7 @@ public sealed partial class LibraryPage : Page
 
         try
         {
+            FrameworkElement content;
             switch (mode)
             {
                 case "wall":
@@ -172,65 +177,69 @@ public sealed partial class LibraryPage : Page
                     PageSubHeading.Text = "";
                     _ = RefreshFoldersTabVisibilityAsync();
                     await RenderWallFrontAsync();
-                    WallFrontScroll.Visibility = Visibility.Visible;
+                    content = WallFrontScroll;
                     break;
 
                 case "folders":
                     PageHeading.Text = "文件夹";
                     PageSubHeading.Text = "按实际目录结构浏览与连播";
                     await LoadFoldersViewAsync(_activeFolderId);
-                    if (_mode == mode) FoldersView.Visibility = Visibility.Visible;
+                    content = FoldersView;
                     break;
 
                 case "favorites":
                     PageHeading.Text = "我的收藏";
                     PageSubHeading.Text = "所有曲库里收藏的歌，同一首只出现一次";
-                    var favs = await ReadFavoritesAsync();
-                    TrackTable.BindTracks(favs);
-                    TrackTable.Visibility = Visibility.Visible;
+                    await _requests.BindAsync(ReadFavoritesAsync(request), rows => TrackTable.BindTracks(rows));
+                    content = TrackTable;
                     break;
 
                 case "albums":
                     PageHeading.Text = "专辑";
                     PageSubHeading.Text = "";
                     await LoadAlbumsPageAsync(reset: true);
-                    AlbumsGridView.Visibility = Visibility.Visible;
+                    content = AlbumsGridView;
                     break;
 
                 case "artists":
                     PageHeading.Text = "歌手";
                     PageSubHeading.Text = "";
                     await LoadArtistsPageAsync(reset: true);
-                    ArtistsGridView.Visibility = Visibility.Visible;
+                    content = ArtistsGridView;
                     break;
 
                 case "playlists":
                     PageHeading.Text = "歌单";
                     PageSubHeading.Text = "";
-                    PlaylistsGridView.ItemsSource = await _services.ActiveRepository.GetPlaylistsAsync();
-                    PlaylistsGridView.Visibility = Visibility.Visible;
+                    var playlists = await _services.ActiveRepository.GetPlaylistsAsync();
+                    if (_requests.IsCurrent(request)) PlaylistsGridView.ItemsSource = playlists;
+                    content = PlaylistsGridView;
                     break;
 
                 case "missing":
                     PageHeading.Text = "缺歌清单";
                     PageSubHeading.Text = "小爱点歌或搜索时没找到的歌，可以转存进曲库";
                     await RenderMissingTracksAsync();
-                    MissingScrollView.Visibility = Visibility.Visible;
+                    content = MissingScrollView;
                     break;
 
                 default:
                     PageHeading.Text = "全部歌曲";
                     PageSubHeading.Text = "点列头排序，右键看更多操作";
                     await BindLibraryTracksAsync();
-                    TrackTable.Visibility = Visibility.Visible;
+                    content = TrackTable;
                     break;
             }
+            if (_requests.IsCurrent(request)) content.Visibility = Visibility.Visible;
         }
         finally
         {
-            LoadingRing.IsActive = false;
-            LoadingPanel.Visibility = Visibility.Collapsed;
-            PageSubHeading.Visibility = string.IsNullOrEmpty(PageSubHeading.Text) ? Visibility.Collapsed : Visibility.Visible;
+            if (_requests.IsCurrent(request))
+            {
+                LoadingRing.IsActive = false;
+                LoadingPanel.Visibility = Visibility.Collapsed;
+                PageSubHeading.Visibility = string.IsNullOrEmpty(PageSubHeading.Text) ? Visibility.Collapsed : Visibility.Visible;
+            }
         }
     }
 
@@ -239,15 +248,15 @@ public sealed partial class LibraryPage : Page
         if (_services.ActiveRepository is CoreMusicRepository core)
             await TrackTable.BindPagedTracksAsync(core);
         else
-            TrackTable.BindTracks(await _services.ActiveRepository.GetLibraryTracksAsync());
+            await _requests.BindAsync(_services.ActiveRepository.GetLibraryTracksAsync(), rows => TrackTable.BindTracks(rows));
     }
 
-    private async Task<IReadOnlyList<TrackItem>> ReadFavoritesAsync()
+    private async Task<IReadOnlyList<TrackItem>> ReadFavoritesAsync(int? request = null)
     {
         try { return await _services.ActiveRepository.GetFavoriteTracksAsync(); }
         catch (InvalidOperationException error)
         {
-            _services.MainWindow?.ShowToast(error.Message);
+            if (request is null || _requests.IsCurrent(request.Value)) _services.MainWindow?.ShowToast(error.Message);
             return Array.Empty<TrackItem>();
         }
     }

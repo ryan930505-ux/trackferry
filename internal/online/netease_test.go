@@ -17,6 +17,7 @@ import (
 )
 
 func TestNeteasePlaysWhatTheAccountMay(t *testing.T) {
+	t.Parallel()
 	stage := 801
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		in := strings.Contains(r.Header.Get("Cookie"), "MUSIC_U=secret")
@@ -131,6 +132,7 @@ func TestNeteasePlaysWhatTheAccountMay(t *testing.T) {
 }
 
 func TestNeteaseSignedInAsksAsTheDesktopClientAndThenAsAStranger(t *testing.T) {
+	t.Parallel()
 	frame := make([]byte, 417) // MPEG1 layer 3, 128 kbit/s, 44.1 kHz
 	copy(frame, []byte{0xff, 0xfb, 0x90, 0})
 	mp3 := bytes.Repeat(frame, 7000)
@@ -192,6 +194,7 @@ func TestNeteaseSignedInAsksAsTheDesktopClientAndThenAsAStranger(t *testing.T) {
 }
 
 func TestPlaylistLinkFollowsTheAppsShortLink(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/bmvH7S9M":
@@ -233,6 +236,7 @@ func TestPlaylistLinkFollowsTheAppsShortLink(t *testing.T) {
 }
 
 func TestNeteaseSearchTranslatesAliasesAndTraditional(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/cloudsearch/pc" {
 			http.NotFound(w, r)
@@ -290,6 +294,7 @@ func TestNeteaseSearchTranslatesAliasesAndTraditional(t *testing.T) {
 
 // 平台给的歌手译名和本名一样能对上；译名对不上的照旧不认。
 func TestNeteaseMatchesTranslatedSinger(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"code":200,"result":{"songs":[
 			{"id":1,"name":"Hotel California","tns":["加州旅馆"],"dt":391000,"ar":[{"name":"Eagles","tns":["老鹰乐队"]}],"privilege":{"pl":320000,"st":0}},
@@ -328,6 +333,7 @@ func TestNeteaseMatchesTranslatedSinger(t *testing.T) {
 }
 
 func TestNeteasePreferredState(t *testing.T) {
+	t.Parallel()
 	n := &Netease{}
 	if !n.PreferVIP() || n.Preferred() {
 		t.Fatalf("未登录时应默认开启开关但尚未处于优先状态: prefer=%v preferred=%v", n.PreferVIP(), n.Preferred())

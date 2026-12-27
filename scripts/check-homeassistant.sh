@@ -2,7 +2,12 @@
 # Test the Home Assistant integration against a real Home Assistant core and a pretend TrackFerry.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-env=${TRACKFERRY_HA_VENV:-${TMPDIR:-/tmp}/trackferry-homeassistant}
+# 每个工作树用自己的环境：几个会话同时跑时不会把共享环境里的包元数据装坏。
+stamp=$(printf '%s' "$root" | cksum | awk '{print $1}')
+env=${TRACKFERRY_HA_VENV:-${TMPDIR:-/tmp}/trackferry-homeassistant-$stamp}
+if [ -x "$env/bin/python" ] && ! "$env/bin/python" -c 'import homeassistant, pytest_homeassistant_custom_component, btsocket, habluetooth' >/dev/null 2>&1; then
+  rm -rf "$env"
+fi
 [ -x "$env/bin/python" ] || uv venv -q --python 3.14 "$env"
 # habluetooth 不在 Home Assistant 的核心依赖里，不写版本会装成最新的，和测试插件对不上。
 # 升级测试插件时，照 homeassistant/components/bluetooth/manifest.json 里的版本一起改。

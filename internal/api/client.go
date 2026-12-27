@@ -110,6 +110,15 @@ func (s *Server) mountClientV1(mux *http.ServeMux) {
 	dev("GET "+clientAPI+"/mv", s.mvList)
 	dev("GET "+clientAPI+"/mv/{track}", s.mvOf)
 	dev("GET "+clientAPI+"/mv/{track}/stream", s.mvStream)
+	// 管理 MV 文件夹和改配：复用网页的处理函数和管理员权限检查，普通成员 403。
+	clientAdmin := func(pattern string, h http.HandlerFunc) {
+		s.recordRoute(pattern, RouteClient)
+		mux.Handle(pattern, s.clientAuth(s.requireRole(RouteAdmin, h)))
+	}
+	clientAdmin("PUT "+clientAPI+"/mv/{track}", s.mvSave)
+	clientAdmin("GET "+clientAPI+"/mv/pool", s.mvPool)
+	clientAdmin("GET "+clientAPI+"/mv/folders", s.mvFolders)
+	clientAdmin("PUT "+clientAPI+"/mv/folders", s.mvFoldersSave)
 
 	// 复用现有业务层：搜索、歌词、收藏、歌单与进度记忆、榜单、热评、输出设备与播放接力
 	dev("GET "+clientAPI+"/search", s.clientSearch)

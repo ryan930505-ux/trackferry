@@ -77,7 +77,7 @@ func (l *Library) logicalPaths(ctx context.Context, rows []store.TrackRow, sourc
 	var aliases map[string]map[string]int
 	changed := false
 	for _, t := range rows {
-		if t.GUID == "" {
+		if !t.Remote() {
 			continue
 		}
 		src := l.sourceOf(t)
@@ -97,7 +97,7 @@ func (l *Library) logicalPaths(ctx context.Context, rows []store.TrackRow, sourc
 			rel = "原目录 · " + rel
 		}
 		if paths == nil {
-			paths = make(map[string]string)
+			paths = make(map[string]string, len(rows))
 		}
 		if root != "" {
 			if aliases == nil {

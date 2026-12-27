@@ -21,6 +21,8 @@ class FakeMvHost : MvHost {
     var itemsError: Exception? = null
     var lists = ArrayDeque<Result<MvList?>>()
     val etags = mutableListOf<String>()
+    val listRechecks = mutableListOf<Boolean>()
+    override var canAdmin = false
     var asks = 0
     var far: MvFar? = null
     var away = false
@@ -74,6 +76,15 @@ class FakeMvHost : MvHost {
     override suspend fun list(etag: String): MvList? {
         etags += etag
         return (lists.removeFirstOrNull() ?: Result.success(null)).getOrThrow()
+    }
+    override suspend fun list(
+        etag: String,
+        canAdmin: Boolean,
+        adminSupported: Boolean?,
+        recheckAdmin: Boolean,
+    ): MvList? {
+        listRechecks += recheckAdmin
+        return list(etag)
     }
     /** 服务端回得慢；关了页面也照样回来，看迟到的会不会添乱。 */
     var wait: CompletableDeferred<Unit>? = null

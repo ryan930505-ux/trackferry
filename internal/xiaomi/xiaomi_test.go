@@ -254,6 +254,7 @@ func waitState(t *testing.T, m *Manager, want string) QRStatus {
 }
 
 func TestQRLoginLinksAccountAndFindsSpeakersViaMasterVariant(t *testing.T) {
+	t.Parallel()
 	f := newFake(t)
 	f.plainEmpty = true
 	path := filepath.Join(t.TempDir(), "private", "xiaomi.json")
@@ -304,6 +305,7 @@ func TestQRLoginLinksAccountAndFindsSpeakersViaMasterVariant(t *testing.T) {
 }
 
 func TestQRUsesOfficialImageUnlessBackupIsRequested(t *testing.T) {
+	t.Parallel()
 	f := newFake(t)
 	official, err := qrcode.Encode("https://login", qrcode.Low, 240)
 	if err != nil {
@@ -339,6 +341,7 @@ func TestQRUsesOfficialImageUnlessBackupIsRequested(t *testing.T) {
 }
 
 func TestSyncRenewsRejectedServiceToken(t *testing.T) {
+	t.Parallel()
 	f := newFake(t)
 	path := filepath.Join(t.TempDir(), "xiaomi.json")
 	m, rec := newManager(t, f, path)
@@ -358,6 +361,7 @@ func TestSyncRenewsRejectedServiceToken(t *testing.T) {
 }
 
 func TestSyncReportsRelinkWhenPassTokenRevoked(t *testing.T) {
+	t.Parallel()
 	f := newFake(t)
 	m, _ := newManager(t, f, filepath.Join(t.TempDir(), "xiaomi.json"))
 	m.StartQR(context.Background())
@@ -385,6 +389,7 @@ func TestSyncReportsRelinkWhenPassTokenRevoked(t *testing.T) {
 }
 
 func TestEmptyAccountIsReportedAsEmpty(t *testing.T) {
+	t.Parallel()
 	f := newFake(t)
 	f.plainEmpty = true
 	m, _ := newManager(t, f, filepath.Join(t.TempDir(), "xiaomi.json"))
@@ -403,6 +408,7 @@ func TestEmptyAccountIsReportedAsEmpty(t *testing.T) {
 
 // 返回的全是认不出的条目，是没读到，不是账号里没有音箱，也不能把原来的都当成离开了。
 func TestEntriesWithoutDeviceIDAreNotAnEmptyAccount(t *testing.T) {
+	t.Parallel()
 	f := newFake(t)
 	m, rec := newManager(t, f, filepath.Join(t.TempDir(), "xiaomi.json"))
 	m.StartQR(context.Background())
@@ -430,6 +436,7 @@ func TestEntriesWithoutDeviceIDAreNotAnEmptyAccount(t *testing.T) {
 }
 
 func TestUnlinkRemovesCredentials(t *testing.T) {
+	t.Parallel()
 	f := newFake(t)
 	path := filepath.Join(t.TempDir(), "xiaomi.json")
 	m, _ := newManager(t, f, path)
@@ -448,6 +455,7 @@ func TestUnlinkRemovesCredentials(t *testing.T) {
 }
 
 func TestExpiredPollEndsLogin(t *testing.T) {
+	t.Parallel()
 	f := newFake(t)
 	f.srv.Config.Handler = func(orig http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -470,6 +478,7 @@ func TestExpiredPollEndsLogin(t *testing.T) {
 }
 
 func TestConversationsParsesRecordsAndRenewsToken(t *testing.T) {
+	t.Parallel()
 	f := newFake(t)
 	m, _ := newManager(t, f, filepath.Join(t.TempDir(), "xiaomi.json"))
 	if _, err := m.Conversations(context.Background(), "d1", "LX06", 5); err != ErrNotLinked {

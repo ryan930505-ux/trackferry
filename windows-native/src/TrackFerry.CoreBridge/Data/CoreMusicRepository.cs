@@ -1560,9 +1560,13 @@ public sealed partial class CoreMusicRepository : IMusicRepository, IDisposable
             }
         }
 
-        using var doc = await GetClientV1Async(qs.ToString(), ct).ConfigureAwait(false);
-        if (doc is null) return new CommentPage(trackId, offset / 20 + 1, 20, 0, false, Array.Empty<TrackComment>(), Failed: true);
-
+        JsonDocument response;
+        try { response = await GetRequiredObjectAsync(qs.ToString(), ct).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is InvalidOperationException or OperationCanceledException)
+        {
+            return new CommentPage(trackId, offset / 20 + 1, 20, 0, false, [], Failed: true) { FailureReason = ex.Message };
+        }
+        using var doc = response;
         var r = doc.RootElement;
         if (r.TryGetProperty("on", out var onEl) && onEl.ValueKind == JsonValueKind.False)
         {

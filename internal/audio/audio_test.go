@@ -3,6 +3,7 @@ package audio
 import "testing"
 
 func TestMP3Duration(t *testing.T) {
+	t.Parallel()
 	frame := make([]byte, 417)
 	copy(frame, []byte{0xff, 0xfb, 0x90, 0x00})
 	b := append(append([]byte{}, frame...), frame...)

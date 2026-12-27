@@ -10,6 +10,7 @@ public sealed partial class AppServices
 
     private MvPlayer? _mvPlayer;
     private MvAbility _mvAbility = (_, _) => null;
+    private bool _mvAbilityAsked;
     private DateTimeOffset _mvFarAsked;
     private bool _windowShown = true;
     private bool _sessionLocked;
@@ -25,10 +26,18 @@ public sealed partial class AppServices
     private (MvIndex, MvController) BuildMv()
     {
         var tracks = new MvIndex(async tag =>
-            !IsSandboxMode && LiveApiClient is { } client && IsCurrent(client) ? await client.GetMvListAsync(tag) : new MvListAnswer("", []));
+            !IsSandboxMode && LiveApiClient is { } client && IsCurrent(client)
+                ? await client.GetMvListAsync(tag, canAdmin: CanSettings)
+                : new MvListAnswer("", [], false, false));
         var mv = new MvController(new MvHost(this));
         mv.Changed += () =>
         {
+            // 控制器确认这一次打开仍有效后，才把新播放器交给画面。
+            if (mv.Player is MvPlayer player && player != _mvPlayer)
+            {
+                _mvPlayer = player;
+                MvPlayerChanged?.Invoke(player);
+            }
             ReturnMvOutput();
             if (Mv.Show is not { Phase: MvPhase.Failed } failed) return;
             MvTracks.Forget(failed.Track.Id); // 重试时重新读一遍，文件可能换过
@@ -99,6 +108,16 @@ public sealed partial class AppServices
     /// <summary>这个视频在这台电脑上能不能放。</summary>
     internal MvVerdict MvVerdictOf(MvItem item) => MvRules.Verdict(item, _mvAbility);
 
+    /// <summary>没播过 MV 时先查一次系统解码能力，避免更换窗口标不出「这台电脑放不了」。</summary>
+    internal async Task<MvAbility> EnsureMvAbilityAsync()
+    {
+        if (_mvAbilityAsked) return _mvAbility;
+        var ability = await MvCodecs.AskAsync();
+        _mvAbility = ability;
+        _mvAbilityAsked = true;
+        return ability;
+    }
+
     // 播放键、媒体键、全局快捷键、托盘和小窗口都走下面几个：看 MV 时管 MV，其余时候和原来一样管歌。
 
     /// <summary>按键现在归 MV 时，到界面线程上去做。</summary>
@@ -131,12 +150,19 @@ public sealed partial class AppServices
 
     private Task SetSongAsync(bool play) => PlaybackStore.IsPlaying == play ? Task.CompletedTask : PlaybackStore.TogglePlayPauseAsync();
 
-    public Task NextTrackAsync() => MvTakes(Mv.Skip) ? Task.CompletedTask : PlaybackStore.NextAsync();
-    public Task PreviousTrackAsync() => MvTakes(() => Mv.SeekTo(0)) ? Task.CompletedTask : PlaybackStore.PreviousAsync();
+    public Task NextTrackAsync() => MvTakes(Mv.Skip) ? Task.CompletedTask : ChangeSongAsync(true);
+    public Task PreviousTrackAsync() => MvTakes(() => Mv.SeekTo(0)) ? Task.CompletedTask : ChangeSongAsync(false);
+
+    private Task ChangeSongAsync(bool next)
+    {
+        if (Mv.Show?.Phase == MvPhase.Opening) OnUi(Mv.Abandon);
+        return next ? PlaybackStore.NextAsync() : PlaybackStore.PreviousAsync();
+    }
+
     public Task StopPlaybackAsync()
     {
-        if (MvTakes(Mv.Close)) return Task.CompletedTask;
-        if (Mv.Show is not null) OnUi(() => Mv.SongKey(play: false));
+        if (MvTakes(Mv.Stop)) return Task.CompletedTask;
+        if (Mv.Show is not null) OnUi(Mv.Stop);
         return PlaybackStore.StopAsync();
     }
     public Task SeekPlaybackAsync(TimeSpan to) => MvTakes(() => Mv.SeekTo(to.TotalSeconds)) ? Task.CompletedTask : PlaybackStore.CommitSeekAsync(to);
@@ -168,7 +194,13 @@ public sealed partial class AppServices
                 ? app.MvTracks.ItemsAsync(track, id => client.GetMvItemsAsync(id))
                 : throw new MvException(MvTrouble.Offline);
 
-        public async Task<MvAbility> AbilityAsync() => app._mvAbility = await MvCodecs.AskAsync();
+        public async Task<MvAbility> AbilityAsync()
+        {
+            var ability = await MvCodecs.AskAsync();
+            app._mvAbility = ability;
+            app._mvAbilityAsked = true;
+            return ability;
+        }
 
         /// <summary>纯听模式和本机都没有远处的设备可停。</summary>
         public Task<IMvFar?> FarOfAsync(string track)
@@ -193,8 +225,6 @@ public sealed partial class AppServices
                 app._mvPlayer = null;
                 app.MvPlayerChanged?.Invoke(null);
             };
-            app._mvPlayer = player;
-            app.MvPlayerChanged?.Invoke(player);
             return player;
         }
 

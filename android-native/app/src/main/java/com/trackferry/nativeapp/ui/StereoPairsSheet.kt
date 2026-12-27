@@ -218,50 +218,84 @@ internal fun StereoPairsSectionCard(
     val freeCount = present.count { it.id !in occupied }
     if (present.size < 2 && pairs.isEmpty()) return
 
-    val cardShape = RoundedCornerShape(DesignTokens.Layout.space3xlDp)
+    val cardShape = RoundedCornerShape(DesignTokens.Layout.folderPanelRadiusDp)
     val innerShape = RoundedCornerShape(DesignTokens.Layout.spaceXlDp)
 
+    // 对齐网页 .stereo-sec（rgb(var(--card-rgb) / .56) 半透明卡片，透出水面）；窄屏时按钮折行放在说明文字下方
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(cardShape)
-            .background(palette.ink.copy(alpha = if (palette.isDark) 0.045f else 0.035f))
+            .background(palette.panel.copy(alpha = 0.56f))
             .border(DesignTokens.Layout.hairlineDp, palette.line, cardShape)
-            .padding(DesignTokens.Layout.space3xlDp),
-        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceXlDp),
+            .padding(DesignTokens.Layout.folderTreeToggleDp),
+        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space3xlDp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceMdDp),
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(
-                    text = "立体声组合",
-                    color = palette.inkBright,
-                    fontSize = DesignTokens.TypeSize.bodyLarge,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-            if (freeCount >= 2) {
-                StereoActionPill(
-                    text = "新建组合",
-                    primary = true,
-                    onClick = onCreate,
-                )
+        androidx.compose.foundation.layout.BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val wide = maxWidth >= DesignTokens.Layout.updateGateMaxWidthDp
+            if (wide) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space2xlDp),
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceSmDp),
+                    ) {
+                        Text(
+                            text = "立体声组合",
+                            color = palette.inkBright,
+                            fontSize = DesignTokens.TypeSize.bodyLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "仅用于已在米家 / 小爱音箱 App 组成原生立体声的两台音箱（不做双推）。组合后逐条试听，只有亲耳确认满意的方案才会启用。",
+                            color = palette.ink2,
+                            fontSize = DesignTokens.TypeSize.caption,
+                            lineHeight = DesignTokens.TypeSize.folderNoteLineHeight,
+                        )
+                    }
+                    if (freeCount >= 2) {
+                        StereoActionPill(
+                            text = "新建组合",
+                            primary = true,
+                            onClick = onCreate,
+                        )
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space2xlDp),
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceSmDp),
+                    ) {
+                        Text(
+                            text = "立体声组合",
+                            color = palette.inkBright,
+                            fontSize = DesignTokens.TypeSize.bodyLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "仅用于已在米家 / 小爱音箱 App 组成原生立体声的两台音箱（不做双推）。组合后逐条试听，只有亲耳确认满意的方案才会启用。",
+                            color = palette.ink2,
+                            fontSize = DesignTokens.TypeSize.caption,
+                            lineHeight = DesignTokens.TypeSize.folderNoteLineHeight,
+                        )
+                    }
+                    if (freeCount >= 2) {
+                        StereoActionPill(
+                            text = "新建组合",
+                            primary = true,
+                            onClick = onCreate,
+                        )
+                    }
+                }
             }
         }
-
-        Text(
-            text = "仅用于已在米家 / 小爱音箱 App 组成原生立体声的两台音箱（不做双推）。组合后逐条试听，只有亲耳确认满意的方案才会启用。",
-            color = palette.ink2,
-            fontSize = DesignTokens.TypeSize.caption,
-            lineHeight = DesignTokens.TypeSize.captionLineHeight,
-        )
 
         if (pairs.isEmpty()) {
             Box(
@@ -270,13 +304,13 @@ internal fun StereoPairsSectionCard(
                     .clip(innerShape)
                     .background(palette.ink.copy(alpha = if (palette.isDark) 0.03f else 0.025f))
                     .border(DesignTokens.Layout.hairlineDp, palette.lineSoft, innerShape)
-                    .padding(DesignTokens.Layout.spaceXlDp),
+                    .padding(horizontal = DesignTokens.Layout.space3xlDp, vertical = DesignTokens.Layout.space2xlDp),
             ) {
                 Text(
-                    text = "还没有立体声组合。若两台音箱已在小米端组成原生立体声，但点歌时只有应答那一只出声，可点右上角「新建组合」逐条实测。",
+                    text = "还没有立体声组合。若两台音箱已在小米端组成原生立体声，但点歌时只有应答那一只出声，可在这里配对并逐条实测。",
                     color = palette.ink2,
-                    fontSize = DesignTokens.TypeSize.caption,
-                    lineHeight = DesignTokens.TypeSize.captionLineHeight,
+                    fontSize = DesignTokens.TypeSize.folderBody,
+                    lineHeight = DesignTokens.TypeSize.folderNoteLineHeight,
                 )
             }
         } else {
@@ -453,7 +487,7 @@ private fun StereoActionPill(
     onClick: () -> Unit,
 ) {
     val palette = LocalPalette.current
-    val shape = RoundedCornerShape(DesignTokens.Layout.spaceLgDp)
+    val shape = RoundedCornerShape(DesignTokens.Layout.spaceSmDp)
     val bg = when {
         primary -> palette.stone
         quiet -> palette.ink.copy(alpha = 0.0f)
@@ -466,19 +500,19 @@ private fun StereoActionPill(
     }
     Box(
         modifier = Modifier
-            .heightIn(min = DesignTokens.Layout.sheetHandleWidthDp)
+            .heightIn(min = DesignTokens.Layout.sheetCloseDp)
             .alpha(if (enabled) 1f else 0.42f)
             .clip(shape)
             .background(bg)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = DesignTokens.Layout.spaceXlDp, vertical = DesignTokens.Layout.spaceSmDp),
+            .padding(horizontal = DesignTokens.Layout.space3xlDp, vertical = DesignTokens.Layout.spaceSmDp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = text,
             color = fg,
-            fontSize = DesignTokens.TypeSize.caption,
-            fontWeight = FontWeight.Medium,
+            fontSize = DesignTokens.TypeSize.folderNote,
+            fontWeight = FontWeight(520),
             maxLines = 1,
         )
     }
@@ -1109,24 +1143,8 @@ internal fun StereoLabDialog(
                                     fontSize = DesignTokens.TypeSize.caption,
                                     fontWeight = FontWeight.Medium,
                                 )
-                                if (run.detail.isNotBlank()) {
-                                    Text(
-                                        text = run.detail,
-                                        color = palette.ink2,
-                                        fontSize = DesignTokens.TypeSize.micro,
-                                        lineHeight = DesignTokens.TypeSize.microLineHeight,
-                                    )
-                                }
-                                if (run.steps.isNotEmpty()) {
-                                    run.steps.takeLast(5).forEach { st ->
-                                        Text(
-                                            text = st,
-                                            color = palette.ink3,
-                                            fontSize = DesignTokens.TypeSize.dockLabel,
-                                        )
-                                    }
-                                }
-                                if (canConfirm) {
+                                TestRunDetails(run)
+                            if (canConfirm) {
                                     Spacer(Modifier.height(DesignTokens.Layout.space2xsDp))
                                     StereoActionPill(
                                         text = if (savingApi == route.value) "保存中…" else if (isActiveSaved) "更新名称" else "满意，启用这个方案",

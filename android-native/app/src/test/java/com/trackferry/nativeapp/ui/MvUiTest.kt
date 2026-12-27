@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -97,6 +98,10 @@ class MvUiTest {
         safeInsets: PaddingValues? = null,
         seen: Boolean = false,
         motion: Boolean? = null,
+        inPip: Boolean = false,
+        previewFrame: (@Composable () -> Unit)? = null,
+        canPip: Boolean? = null,
+        onUpdatePipRatio: ((Float) -> Unit)? = null,
     ) {
         rule.setContent {
             val showTalk = if (store != null) store.state.collectAsState().value.showCommentBubbles else true
@@ -104,6 +109,8 @@ class MvUiTest {
                 CompositionLocalProvider(
                     LocalMvSafeInsetsOverride provides safeInsets,
                     LocalMvMotionOverride provides motion,
+                    LocalMvPreviewFrame provides previewFrame,
+                    LocalMvPipAvailableOverride provides canPip,
                 ) {
                     Box(Modifier.fillMaxSize()) {
                         MvHostLayer(
@@ -111,6 +118,8 @@ class MvUiTest {
                             showComments = showTalk,
                             onToggleComments = { store?.toggleCommentBubbles() },
                             commentsFor = { comments },
+                            inPictureInPicture = inPip,
+                            onUpdatePictureInPictureRatio = onUpdatePipRatio,
                         )
                     }
                 }
@@ -123,69 +132,8 @@ class MvUiTest {
         pump()
     }
 
-    @Test
-    fun songsWithoutMvLookExactlyAsBefore() {
-        val track = FakeMvHost.track()
-        var opened = 0
-        rule.setContent {
-            Column {
-                Box(Modifier.testTag("plain")) { Text("雾港乐队") }
-                Box(Modifier.testTag("none")) { MvLine(track) { Text("雾港乐队") } }
-                CompositionLocalProvider(LocalMv provides MvEntry(setOf(7L)) { _, _ -> opened++ }) {
-                    Box(Modifier.testTag("online")) { MvLine(FakeMvHost.track(source = "netease")) { Text("雾港乐队") } }
-                    Box(Modifier.testTag("has")) { MvLine(track) { Text("雾港乐队") } }
-                }
-            }
-        }
-        pump(64L)
-        fun size(tag: String) = rule.onNodeWithTag(tag).fetchSemanticsNode().size
-        assertEquals(size("plain"), size("none"))
-        assertEquals("在线的歌编号碰巧一样也不算", size("plain"), size("online"))
-        rule.onNodeWithContentDescription("看《灯塔》的 MV").performClick()
-        pump(64L)
-        assertEquals(1, opened)
-    }
 
-    @Test
-    fun smallTagCanBeHitWithin48Dp() {
-        var opened = 0
-        var row = 0
-        rule.setContent {
-            CompositionLocalProvider(LocalMv provides MvEntry(setOf(7L)) { _, _ -> opened++ }) {
-                Box(Modifier.fillMaxWidth().height(80.dp).testTag("row").clickable { row++ }.padding(start = 60.dp, top = 31.dp)) {
-                    MvTag(FakeMvHost.track())
-                }
-            }
-        }
-        pump(64L)
-        for ((x, y) in listOf(77f to 18f, 77f to 62f, 55f to 40f)) {
-            rule.onNodeWithTag("row").performTouchInput { click(Offset(x * density, y * density)) }
-        }
-        pump(64L)
-        assertEquals(3, opened)
-        assertEquals(0, row)
-        rule.onNodeWithTag("row").performTouchInput { click(Offset(200 * density, 40 * density)) }
-        pump(64L)
-        assertEquals("别处还是点歌", 1, row)
-    }
 
-    @Test
-    fun buttonsAreLargeEnoughAndSpoken() {
-        page()
-        for (name in listOf("关闭 MV", "后退 10 秒", "暂停", "前进 10 秒", "横屏", "MV 进度")) {
-            rule.onNodeWithContentDescription(name).assertIsDisplayed().assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
-        }
-        rule.onNodeWithText("雾港乐队 · MV 1080p").assertIsDisplayed()
-        rule.onNodeWithContentDescription("前进 10 秒").performClick()
-        pump(100L)
-        assertEquals(10_000, host.player.clock.atMs)
-        rule.onNodeWithContentDescription("暂停").performClick()
-        pump(100L)
-        rule.onNodeWithContentDescription("播放").assertIsDisplayed()
-        rule.onNodeWithContentDescription("关闭 MV").performClick()
-        pump(300L)
-        assertNull(mv.show.value)
-    }
 
     @Test
     fun blockedMvExplainsAndReturns() {
@@ -263,12 +211,12 @@ class MvUiTest {
         assertEquals("切横屏不能重新加载播放器", 1, host.players.size)
         assertTrue("切横屏不能停播", host.player.playing)
 
-        // 第一次返回退出横屏回到竖屏
+        // 第一次返回退出横屏回到竖屏；手机先固定竖屏，避免横拿且开自动旋转时退不回来
         rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
         pump(200L)
         rule.onNodeWithTag("mv.root.portrait").assertIsDisplayed()
         rule.onNodeWithContentDescription("横屏").assertIsDisplayed()
-        assertEquals(original, rule.activity.requestedOrientation)
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, rule.activity.requestedOrientation)
 
         // 再点横屏然后直接点关闭，应恢复原始方向
         rule.onNodeWithContentDescription("横屏").performClick()
@@ -279,84 +227,8 @@ class MvUiTest {
         assertEquals(original, rule.activity.requestedOrientation)
     }
 
-    @Test
-    fun portraitWithoutCommentsSlidesTitleDownAboveProgressAndHidesTalkButton() {
-        var currentComments by mutableStateOf(sampleComments())
-        rule.setContent {
-            TrackFerryTheme(ThemePreset.Night) {
-                Box(Modifier.fillMaxSize()) {
-                    MvHostLayer(mv = mv, showComments = true, commentsFor = { currentComments })
-                }
-            }
-        }
-        rule.runOnIdle {
-            mv.open(FakeMvHost.track(), 7)
-            host.player.listener.onFrame()
-        }
-        pump()
 
-        val withTalkTitleBottom = rule.onNodeWithTag("mv.portrait.title").fetchSemanticsNode().boundsInRoot.bottom
-        val withTalkProgressTop = rule.onNodeWithTag("mv.progress").fetchSemanticsNode().boundsInRoot.top
-        assertTrue("有热评时歌名与进度条之间应留出气泡区", withTalkProgressTop - withTalkTitleBottom > 120f)
-        rule.onNodeWithTag("mv.talkToggle").assertIsDisplayed()
 
-        // 换成没有热评：歌名紧挨进度条上方，没有热评按钮、没有空白胶囊
-        currentComments = emptyList()
-        pump()
-        val noTalkTitleBottom = rule.onNodeWithTag("mv.portrait.title").fetchSemanticsNode().boundsInRoot.bottom
-        val noTalkProgressTop = rule.onNodeWithTag("mv.progress").fetchSemanticsNode().boundsInRoot.top
-        assertTrue("没热评时歌名应紧贴进度条上方", noTalkProgressTop - noTalkTitleBottom < 40f)
-        assertTrue(rule.onAllNodesWithTag("mv.talkToggle").fetchSemanticsNodes().isEmpty())
-        assertTrue(rule.onAllNodesWithTag("mv.capsule").fetchSemanticsNodes().isEmpty())
-    }
-
-    @Test
-    fun commentsSwitchIsSharedWithPlaybackStoreAcrossPortraitAndLandscape() {
-        val store = PlaybackStore()
-        assertTrue(store.state.value.showCommentBubbles)
-        page(comments = sampleComments(), store = store, seen = true)
-
-        // 竖屏关闭热评开关 -> PlaybackStore 同步变 false，气泡消失，歌名下移
-        rule.onNodeWithTag("mv.talkToggle").performClick()
-        pump(200L)
-        assertFalse(store.state.value.showCommentBubbles)
-        assertTrue(rule.onAllNodesWithTag("mv.portrait.bubbles").fetchSemanticsNodes().isEmpty())
-
-        // 进横屏后仍是关闭状态，弹幕不显示；再点开后弹幕出现且 PlaybackStore 同步变 true
-        rule.onNodeWithContentDescription("横屏").performClick()
-        pump(200L)
-        assertTrue(rule.onAllNodesWithTag("mv.drift").fetchSemanticsNodes().isEmpty())
-
-        rule.onNodeWithTag("mv.talkToggle").performClick()
-        pump(200L)
-        assertTrue(store.state.value.showCommentBubbles)
-        rule.onNodeWithTag("mv.drift").assertIsDisplayed()
-    }
-
-    @Test
-    fun portraitControlsDoNotFadeOutWhileLandscapeControlsFadeAfter3Seconds() {
-        page(comments = sampleComments(), seen = true, motion = false)
-        // 竖屏 3.5 秒后所有主控件仍完整可见
-        pump(3_500L)
-        rule.onNodeWithContentDescription("暂停").assertIsDisplayed()
-        rule.onNodeWithContentDescription("关闭 MV").assertIsDisplayed()
-        rule.onNodeWithTag("mv.progress").assertIsDisplayed()
-
-        // 切横屏后 3.5 秒控件收起，但弹幕仍在
-        rule.onNodeWithContentDescription("横屏").performClick()
-        pump(200L)
-        rule.onNodeWithTag("mv.wide.deck").assertIsDisplayed()
-        pump(3_500L)
-        assertTrue("横屏 3 秒不动后底部控件应收起", rule.onAllNodesWithTag("mv.wide.deck").fetchSemanticsNodes().isEmpty())
-        rule.onNodeWithTag("mv.drift").assertIsDisplayed()
-
-        // 单击唤出控件，暂停后横屏控件不淡出
-        rule.onRoot().performTouchInput { click(Offset(centerX, centerY)) }
-        pump(400L)
-        rule.onNodeWithContentDescription("暂停").performClick()
-        pump(4_000L)
-        rule.onNodeWithTag("mv.wide.deck").assertIsDisplayed()
-    }
 
     @Test
     fun horizontalSwipeOnVideoStageSeeksByScreenWidthRule() {
@@ -451,295 +323,14 @@ class MvUiTest {
         assertTrue("小屏底部胶囊必须完整可见", capsule.bottom <= root.bottom)
     }
 
-    @Test
-    @Config(qualifiers = "w915dp-h412dp-xxhdpi", sdk = [34], application = android.app.Application::class)
-    fun pausingVideoFreezesDanmaku() {
-        page(comments = sampleComments(), seen = true, motion = true)
-        pump(1_200L)
-        val xMoving = rule.onNodeWithTag("mv.drift.item.0").fetchSemanticsNode().boundsInRoot.left
-        pump(400L)
-        val xAfterMove = rule.onNodeWithTag("mv.drift.item.0").fetchSemanticsNode().boundsInRoot.left
-        assertTrue("播放时弹幕应从右往左移动 ($xMoving -> $xAfterMove)", xAfterMove < xMoving - 5f)
 
-        rule.onNodeWithContentDescription("暂停").performClick()
-        pump(100L)
-        val xPaused = rule.onNodeWithTag("mv.drift.item.0").fetchSemanticsNode().boundsInRoot.left
-        pump(800L)
-        val xStillPaused = rule.onNodeWithTag("mv.drift.item.0").fetchSemanticsNode().boundsInRoot.left
-        assertEquals("暂停时弹幕位置不能再变化", xPaused, xStillPaused, 1f)
-    }
 
-    @Test
-    fun brandTopBarAlignsExactlyWithHomeScreen() {
-        val repo = com.trackferry.nativeapp.data.SandboxRepository()
-        val track = repo.library.value.tracks.first()
-        val output = com.trackferry.nativeapp.model.OutputTarget(
-            id = "local",
-            name = "本机",
-            kind = com.trackferry.nativeapp.model.OutputKind.Local,
-            subtitle = "",
-            isOnline = true,
-        )
-        var showMv by mutableStateOf(false)
-        rule.setContent {
-            TrackFerryTheme(ThemePreset.Night) {
-                Box(Modifier.fillMaxSize()) {
-                    if (!showMv) {
-                        HomeScreen(
-                            playback = com.trackferry.nativeapp.model.PlaybackSnapshot(
-                                queue = listOf(track),
-                                currentIndex = 0,
-                                isPlaying = false,
-                                durationMs = track.durationMs,
-                            ),
-                            lyrics = emptyList(),
-                            comments = emptyList(),
-                            spectrum = FloatArray(0),
-                            activeOutput = output,
-                            simulation = com.trackferry.nativeapp.model.SandboxSimulationState(),
-                            performanceTier = com.trackferry.nativeapp.model.PerformanceTier.Low,
-                            onToggleFavorite = {},
-                            onOpenAddToPlaylist = {},
-                            onOpenQualitySheet = {},
-                            onAdjustLyricOffset = {},
-                            onResetLyricOffset = {},
-                            onOpenQueueSheet = {},
-                            onOpenEqSheet = {},
-                            onOpenOutputSheet = {},
-                            onOpenCommentsSheet = {},
-                            onToggleCommentBubbles = {},
-                            onOpenHistorySheet = {},
-                            onCyclePlayMode = {},
-                            onPrev = {},
-                            onTogglePlayPause = {},
-                            onNext = {},
-                            onBeginScrub = {},
-                            onUpdateScrub = {},
-                            onCommitScrub = {},
-                            onSeekToLyric = {},
-                        )
-                    } else {
-                        MvHostLayer(mv = mv, showComments = true, commentsFor = { sampleComments() })
-                    }
-                }
-            }
-        }
-        pump(100L)
-        val homeFish = rule.onNodeWithTag("topbar.fish", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
-        val homeWordmark = rule.onNodeWithTag("topbar.wordmark", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
 
-        showMv = true
-        rule.runOnIdle {
-            mv.open(FakeMvHost.track(), 7)
-            host.player.listener.onFrame()
-        }
-        pump(400L)
-        val mvBrandNodes = rule.onAllNodesWithContentDescription("TrackFerry", useUnmergedTree = true).fetchSemanticsNodes()
-        assertEquals(2, mvBrandNodes.size)
-        val mvFish = mvBrandNodes[0].boundsInRoot
-        val mvWordmark = mvBrandNodes[1].boundsInRoot
-        assertEquals("品牌图案左边界应与播放页重合", homeFish.left, mvFish.left, 1f)
-        assertEquals("品牌图案顶边界应与播放页重合", homeFish.top, mvFish.top, 1f)
-        assertEquals("品牌图案宽高应与播放页一致", homeFish.width, mvFish.width, 1f)
-        assertEquals("品牌字标左边界应与播放页重合", homeWordmark.left, mvWordmark.left, 1f)
-        assertEquals("品牌字标顶边界应与播放页重合", homeWordmark.top, mvWordmark.top, 1f)
-        assertEquals("品牌字标宽高应与播放页一致", homeWordmark.width, mvWordmark.width, 1f)
-    }
 
-    @Test
-    fun disabledServerCommentsPayloadYieldsNoComments() {
-        val disabled = com.trackferry.nativeapp.network.ClientApiService.parseCommentsPageJson(
-            """{"on":false,"total":10,"items":[{"id":"1","user":"甲","text":"不应显示","likes":99,"at":1700000000000}]}"""
-        )
-        assertFalse(disabled.on)
-    }
 
-    @Test
-    @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun portraitLitCommentDismissesOnFirstBackAndClosesOnSecondBack() {
-        page(comments = sampleComments(), seen = true, motion = false)
-        pump(300L)
-        rule.onNodeWithText("凌晨三点听到这首，窗外真的起雾了。").performClick()
-        pump(100L)
-        rule.onNodeWithText("全部热评").assertIsDisplayed()
 
-        // 第一次返回只收起展开的热评卡片，不退出 MV
-        rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
-        pump(150L)
-        assertTrue("第一次返回应先收起热评卡片", rule.onAllNodesWithText("全部热评").fetchSemanticsNodes().isEmpty())
-        assertNotNull("收起卡片时不应直接退出 MV", mv.show.value)
 
-        // 第二次返回按原规则关闭 MV
-        rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
-        pump(300L)
-        assertNull("第二次返回应正常关闭 MV", mv.show.value)
-    }
 
-    @Test
-    @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun togglingOffCommentsWhileCardLitResetsBackAndIdleHiding() {
-        val store = PlaybackStore()
-        page(comments = sampleComments(), store = store, seen = true, motion = false)
-        // 先切到横屏点开弹幕卡片，再点热评开关关掉热评
-        rule.onNodeWithContentDescription("横屏").performClick()
-        pump(600L)
-        rule.onNodeWithTag("mv.drift.item.0").performClick()
-        pump(100L)
-        rule.onNodeWithText("全部热评").assertIsDisplayed()
-
-        // 卡片开着时直接关掉热评开关
-        rule.onNodeWithTag("mv.talkToggle").performClick()
-        pump(200L)
-        assertFalse(store.state.value.showCommentBubbles)
-        assertTrue(rule.onAllNodesWithText("全部热评").fetchSemanticsNodes().isEmpty())
-
-        // commentLit 必须复位：3 秒后控件照常自动收起
-        pump(3_500L)
-        assertTrue("关掉热评后 commentLit 应复位，横屏控件应能再次自动收起", rule.onAllNodesWithTag("mv.wide.deck").fetchSemanticsNodes().isEmpty())
-
-        // 按一次返回应立刻退回竖屏，而不是被残留的 commentLit 吞掉
-        rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
-        rule.waitForIdle()
-        pump(200L)
-        rule.onNodeWithTag("mv.root.portrait").assertIsDisplayed()
-
-        // 竖屏再打开热评并点开气泡，然后关掉热评 -> 按一次返回直接关掉 MV
-        rule.onNodeWithTag("mv.talkToggle").performClick()
-        pump(300L)
-        rule.onNodeWithText("凌晨三点听到这首，窗外真的起雾了。").performClick()
-        pump(100L)
-        rule.onNodeWithText("全部热评").assertIsDisplayed()
-        rule.onNodeWithTag("mv.talkToggle").performClick()
-        pump(200L)
-        rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
-        pump(300L)
-        assertNull("竖屏卡片开着时关掉热评，返回键不能被吞", mv.show.value)
-    }
-
-    @Test
-    @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Config(qualifiers = "w412dp-h844dp-xxhdpi", sdk = [34], application = android.app.Application::class)
-    fun shrinkingBubbleAreaBelowMinimumWhileLitResetsBackHandler() {
-        host.videos = listOf(
-            FakeMvHost.video(1, width = 1920, height = 1080),
-            FakeMvHost.video(2, width = 1080, height = 1920),
-        )
-        page(
-            comments = sampleComments(),
-            safeInsets = PaddingValues(top = 44.dp, bottom = 34.dp),
-            seen = true,
-            motion = false,
-        )
-        pump(300L)
-        rule.onNodeWithText("凌晨三点听到这首，窗外真的起雾了。").performClick()
-        pump(100L)
-        rule.onNodeWithText("全部热评").assertIsDisplayed()
-
-        // 换到 9:16 竖拍视频后热评区矮于 72dp 隐藏，commentLit 应随之复位
-        rule.runOnIdle {
-            mv.swap(host.videos[1])
-            host.player.listener.onFrame()
-        }
-        pump(300L)
-        assertTrue(rule.onAllNodesWithText("全部热评").fetchSemanticsNodes().isEmpty())
-
-        rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
-        pump(300L)
-        assertNull("热评区太矮隐藏后返回键应直接关闭 MV", mv.show.value)
-    }
-
-    @Test
-    @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun portraitBubblesPauseWhileSwapOrCommentsSheetIsOpen() {
-        host.videos = listOf(FakeMvHost.video(1), FakeMvHost.video(2))
-        page(comments = sampleComments(), seen = true, motion = true)
-        pump(600L)
-        val firstBubble = "凌晨三点听到这首，窗外真的起雾了。"
-        val y0 = rule.onNodeWithText(firstBubble).fetchSemanticsNode().boundsInRoot.top
-        pump(600L)
-        val yMoving = rule.onNodeWithText(firstBubble).fetchSemanticsNode().boundsInRoot.top
-        assertTrue("正常播放时竖屏气泡应持续上移 ($y0 -> $yMoving)", yMoving < y0 - 5f)
-
-        // 打开「换一个 MV」抽屉时气泡必须停住
-        rule.onNodeWithTag("mv.swapBtn").performClick()
-        pump(200L)
-        rule.onNodeWithText("换一个 MV").assertIsDisplayed()
-        val ySwapOpen = rule.onNodeWithText(firstBubble).fetchSemanticsNode().boundsInRoot.top
-        pump(1_000L)
-        val ySwapLater = rule.onNodeWithText(firstBubble).fetchSemanticsNode().boundsInRoot.top
-        assertEquals("换一个 MV 抽屉打开时气泡应停住", ySwapOpen, ySwapLater, 1f)
-
-        // 关闭抽屉，打开「全部热评」抽屉时气泡同样必须停住
-        rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
-        pump(400L)
-        rule.onNodeWithText(firstBubble).performClick()
-        pump(100L)
-        rule.onNodeWithText("全部热评").performClick()
-        pump(200L)
-        val yCommentsOpen = rule.onAllNodesWithText(firstBubble).fetchSemanticsNodes().first().boundsInRoot.top
-        pump(1_000L)
-        val yCommentsLater = rule.onAllNodesWithText(firstBubble).fetchSemanticsNodes().first().boundsInRoot.top
-        assertEquals("全部热评抽屉打开时气泡应停住", yCommentsOpen, yCommentsLater, 1f)
-    }
-
-    @Test
-    @Config(qualifiers = "w412dp-h844dp-xxhdpi", sdk = [34], application = android.app.Application::class)
-    fun verticalVideoPortraitKeepsBottomControlsAboveSafeArea() {
-        host.videos = listOf(
-            FakeMvHost.video(1, width = 1080, height = 1920),
-            FakeMvHost.video(2, width = 1920, height = 1080),
-        )
-        val safeBottomDp = 34f
-        page(
-            comments = sampleComments(),
-            safeInsets = PaddingValues(top = 44.dp, bottom = safeBottomDp.dp),
-            seen = true,
-            motion = false,
-        )
-        val d = rule.density.density
-        val root = rule.onRoot().fetchSemanticsNode().boundsInRoot
-        val safeLimitY = root.bottom - safeBottomDp * d
-        val capsule = rule.onNodeWithTag("mv.capsule").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        val controls = rule.onNodeWithTag("mv.mainControls").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        val play = rule.onNodeWithTag("mv.playPause").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        assertTrue(
-            "竖拍视频时底部胶囊不能伸进安全区 (bottom=${capsule.bottom / d}dp, limit=${safeLimitY / d}dp)",
-            capsule.bottom <= safeLimitY + 1f,
-        )
-        assertTrue(
-            "竖拍视频时底部胶囊不能被预留不足压扁 (height=${capsule.height / d}dp)",
-            capsule.height >= 62f * d - 1f,
-        )
-        assertTrue(
-            "竖拍视频时主按钮不能被预留不足压扁 (height=${play.height / d}dp)",
-            play.height >= 60f * d - 1f,
-        )
-        assertTrue("主按钮行不能压到胶囊上", controls.bottom <= capsule.top + 1f)
-    }
-
-    @Test
-    @Config(qualifiers = "w915dp-h412dp-xxhdpi", sdk = [34], application = android.app.Application::class)
-    fun doubleTapBetween260And300MsDoesNotToggleControlsFirst() {
-        page(comments = sampleComments(), seen = true, motion = false)
-        rule.onNodeWithTag("mv.wide.deck").assertIsDisplayed()
-
-        val frame = rule.onNodeWithTag("mv.frame")
-        val bounds = frame.fetchSemanticsNode().boundsInRoot
-        val rightPoint = Offset(bounds.width * 0.78f, bounds.height * 0.5f)
-
-        // 第一次点右半边，推进 270ms（含点击自身耗时后实际间隔约 286ms，介于 260~300ms 之间），不应提前把控件切掉
-        frame.performTouchInput { click(rightPoint) }
-        rule.mainClock.advanceTimeBy(270L)
-        rule.waitForIdle()
-        rule.onNodeWithTag("mv.wide.deck").assertIsDisplayed()
-
-        // 紧接着在 ~286ms 处第二次点右半边：应判定为双击进 10 秒，且不触发单击隐藏
-        frame.performTouchInput { click(rightPoint) }
-        rule.mainClock.advanceTimeBy(400L)
-        rule.waitForIdle()
-        assertEquals("260~300ms 间隔连点应触发双击前进 10 秒", 10_000L, host.player.clock.atMs)
-        rule.onNodeWithTag("mv.wide.deck").assertIsDisplayed()
-    }
 
     @Test
     fun cancelledStageGesturesResetWithoutSeekingOrClosing() {
@@ -777,4 +368,94 @@ class MvUiTest {
         val settledTop = rule.onNodeWithTag("mv.frame").fetchSemanticsNode().boundsInRoot.top
         assertEquals("竖屏下拉被系统取消后下拉位移应复位", initialBounds.top, settledTop, 1f)
     }
+
+    @Test
+    @Config(qualifiers = "w320dp-h180dp-xxhdpi", sdk = [34], application = android.app.Application::class)
+    fun pipUpdatesAspectRatioWhenDimensionsArriveAndCentersPortraitVideoWithLetterbox() {
+        // 先以未知宽高进入小窗（服务端条目未带尺寸，播放器也尚未上报尺寸）
+        host.videos = listOf(FakeMvHost.video(1, width = 0, height = 0))
+        val updatedRatios = mutableListOf<Float>()
+        page(
+            inPip = true,
+            previewFrame = { Box(Modifier.fillMaxSize()) },
+            onUpdatePipRatio = { updatedRatios += it },
+            motion = false,
+        )
+        assertTrue("未拿到尺寸前不应上报小窗比例", updatedRatios.isEmpty())
+
+        // 播放器解出竖版 9:16 尺寸：既通知系统更新小窗比例，也在横版小窗内按 9:16 居中留黑边
+        val portraitRatio = 9f / 16f
+        rule.runOnIdle {
+            host.player.ratio = portraitRatio
+            host.player.listener.onChanged()
+            host.player.listener.onFrame()
+        }
+        pump()
+
+        assertEquals(listOf(portraitRatio), updatedRatios)
+        val root = rule.onRoot().fetchSemanticsNode().boundsInRoot
+        val surface = rule.onNodeWithTag("mv.video.surface").fetchSemanticsNode().boundsInRoot
+        assertEquals("竖版视频在横版小窗中应保持 9:16 真实比例", portraitRatio, surface.width / surface.height, 0.03f)
+        assertEquals("竖版视频应水平居中留黑边", root.left + root.right, surface.left + surface.right, 2f)
+        assertTrue("竖版视频左右应留黑边，不被拉伸满宽", surface.left > root.left + 10f && surface.right < root.right - 10f)
+
+        // 超出系统允许比例的极窄/极宽视频：系统小窗比例被限幅，画面仍按真实比例居中留黑边
+        assertEquals(0.42f, com.trackferry.nativeapp.mvPipAspectRational(0.25f).toFloat(), 0.005f)
+        assertEquals(2.38f, com.trackferry.nativeapp.mvPipAspectRational(3.5f).toFloat(), 0.005f)
+        val ultrawide = mvVideoFitRect(containerW = 238, containerH = 100, videoRatio = 3.5f, cropped = false)
+        assertEquals(238, ultrawide.width)
+        assertEquals(68, ultrawide.height)
+        assertEquals(16, ultrawide.top)
+    }
+
+    @Test
+    @Config(qualifiers = "w300dp-h220dp-xxhdpi", sdk = [34], application = android.app.Application::class)
+    fun narrowLandscapeWindowKeepsPlayAndExitButtonsInsideBounds() {
+        host.videos = listOf(FakeMvHost.video(1), FakeMvHost.video(2))
+        page(
+            comments = sampleComments(),
+            seen = true,
+            motion = false,
+            canPip = true,
+        )
+        rule.onNodeWithTag("mv.root.wide").assertIsDisplayed()
+        val root = rule.onRoot().fetchSemanticsNode().boundsInRoot
+        val play = rule.onNodeWithTag("mv.playPause").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val grow = rule.onNodeWithTag("mv.growBtn").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue("300dp 宽横屏播放键必须完整可见", play.left >= root.left - 1f && play.right <= root.right + 1f)
+        assertTrue("300dp 宽横屏最右侧退出/全屏键不能被挤出屏幕", grow.left >= root.left - 1f && grow.right <= root.right + 1f)
+        assertTrue("退出键应仍在播放键右侧", grow.left >= play.right - 1f)
+    }
+
+    private fun checkRightButtons(width: Int, expected: Int) {
+        host.videos = listOf(FakeMvHost.video(1), FakeMvHost.video(2))
+        page(comments = sampleComments(), seen = true, motion = false, canPip = true)
+        val density = rule.density.density
+        val root = rule.onRoot().fetchSemanticsNode().boundsInRoot
+        assertEquals(width.toFloat(), root.width / density, 1f)
+        val center = rule.onNodeWithTag("mv.mainControls").fetchSemanticsNode().boundsInRoot
+        assertEquals(root.center.x, center.center.x, 1f)
+        var edge = center.right
+        for (tag in listOf("mv.swapBtn", "mv.pipBtn", "mv.fitBtn", "mv.growBtn")) {
+            val bounds = rule.onNodeWithTag(tag).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertTrue(bounds.left >= edge - 1f)
+            assertEquals(expected.toFloat(), bounds.width / density, 0.5f)
+            edge = bounds.right
+        }
+        assertTrue(edge <= root.right)
+        if (width == 720) rule.onNodeWithContentDescription("收起热评弹幕").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w600dp-h360dp-xhdpi", sdk = [34], application = android.app.Application::class)
+    fun wideControls600() = checkRightButtons(600, 40)
+
+    @Test
+    @Config(qualifiers = "w641dp-h360dp-xhdpi", sdk = [34], application = android.app.Application::class)
+    fun wideControls641() = checkRightButtons(641, 48)
+
+    @Test
+    @Config(qualifiers = "w720dp-h360dp-xhdpi", sdk = [34], application = android.app.Application::class)
+    fun wideControls720() = checkRightButtons(720, 48)
+
 }

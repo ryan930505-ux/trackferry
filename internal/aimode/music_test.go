@@ -24,6 +24,7 @@ import (
 )
 
 func TestMusicToolRequestsAcrossProviderProtocols(t *testing.T) {
+	t.Parallel()
 	args := `{"intent":"find","candidates":[{"title":"遇见","artist":"孙燕姿"}]}`
 	str, _ := json.Marshal(args)
 	for _, tc := range []struct {
@@ -63,6 +64,7 @@ func TestMusicToolRequestsAcrossProviderProtocols(t *testing.T) {
 }
 
 func TestMusicTextCompatibilityAndArgumentValidation(t *testing.T) {
+	t.Parallel()
 	var attempts atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -113,6 +115,7 @@ func musicCatalog(t *testing.T) (*MusicTools, int64) {
 }
 
 func TestMusicCatalogValidatesArtistVersionAndFormatDuplicates(t *testing.T) {
+	t.Parallel()
 	m, _ := musicCatalog(t)
 	for _, tc := range []struct {
 		guess    songGuess
@@ -132,6 +135,7 @@ func TestMusicCatalogValidatesArtistVersionAndFormatDuplicates(t *testing.T) {
 }
 
 func TestTargetedTVUsesRealRemoteQueue(t *testing.T) {
+	t.Parallel()
 	m, id := musicCatalog(t)
 	tv1 := "living-tv"
 	if _, err := m.Store.AddTV(t.Context(), tv1, "客厅电视", time.Now().Format(time.RFC3339), []byte("hash")); err != nil {
@@ -188,6 +192,7 @@ func musicFixtureProvider(t *testing.T, destination string) Provider {
 }
 
 func TestMusicSessionUsesLookupThenConfirmationAcrossSpokenTurns(t *testing.T) {
+	t.Parallel()
 	sp := &fakeSpeaker{speak: make(chan string, 4), wake: make(chan struct{}, 4)}
 	fixture := &musicFixture{applied: make(chan musicAction, 4), targets: []musicOutput{{id: "study", name: "书房音箱", kind: "speaker", ready: true}, {id: "living", name: "客厅电视", kind: "tv", ready: true}}}
 	s, err := New(filepath.Join(t.TempDir(), "ai.json"), sp, nil, func(context.Context, string) (store.Device, error) {
@@ -254,6 +259,7 @@ func TestMusicSessionUsesLookupThenConfirmationAcrossSpokenTurns(t *testing.T) {
 }
 
 func TestMusicDefaultNamedAndOfflineTargets(t *testing.T) {
+	t.Parallel()
 	fixture := &musicFixture{targets: []musicOutput{{id: "study", name: "书房音箱", kind: "speaker", ready: true}, {id: "living", name: "客厅电视", kind: "tv", ready: false}, {id: "bed", name: "卧室电视", kind: "tv", ready: true}}}
 	s := &Service{music: fixture}
 	step := func(string, string) {}
@@ -289,6 +295,7 @@ func TestMusicDefaultNamedAndOfflineTargets(t *testing.T) {
 }
 
 func TestOnlineConfirmationConsumesShortAnswer(t *testing.T) {
+	t.Parallel()
 	for _, reply := range []string{"要", "查吧", "搜一下"} {
 		t.Run(reply, func(t *testing.T) {
 			m, _ := musicCatalog(t)
@@ -315,6 +322,7 @@ func (onlineQuerySpy) Resolve(context.Context, online.Candidate) (string, error)
 }
 
 func TestOnlineConfirmationSearchesEnabledSourcesOnce(t *testing.T) {
+	t.Parallel()
 	m, _ := musicCatalog(t)
 	spy := onlineQuerySpy{asked: make(chan string, 2)}
 	m.Router.Online = online.New(nil, http.DefaultClient, spy)
@@ -327,6 +335,7 @@ func TestOnlineConfirmationSearchesEnabledSourcesOnce(t *testing.T) {
 }
 
 func TestPendingSongAcceptsCommonConfirmations(t *testing.T) {
+	t.Parallel()
 	for _, reply := range []string{"要播放", "播放", "放", "播吧", "放一下", "好的放吧", "可以放了", "嗯", "行", "没错", "开始放吧", "要播放。"} {
 		if !confirmMusic(reply) {
 			t.Errorf("%q not taken as confirmation", reply)

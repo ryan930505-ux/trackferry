@@ -17,6 +17,7 @@ import (
 )
 
 func TestFolderAddRemove(t *testing.T) {
+	t.Parallel()
 	s, tok := newServer(t)
 	main, other := t.TempDir(), filepath.Join(t.TempDir(), "现场")
 	os.Mkdir(other, 0o755)
@@ -76,6 +77,7 @@ func TestFolderAddRemove(t *testing.T) {
 }
 
 func TestFolderBrowse(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	got := authorizedFolders(dir + "::/etc:" + dir + ":" + dir + "/none")
 	if len(got) != 1 || got[0].Path != dir {

@@ -1,6 +1,5 @@
 package com.trackferry.nativeapp.ui
 
-import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -25,6 +24,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import com.trackferry.nativeapp.design.spec
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -51,7 +52,11 @@ import com.trackferry.nativeapp.design.TfIcon
 import com.trackferry.nativeapp.design.TfVectorIcon
 import com.trackferry.nativeapp.model.Track
 import com.trackferry.nativeapp.network.AdminApiHelper
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -77,7 +82,7 @@ internal fun customNonMusicWords(root: JSONObject): List<String>? {
 internal fun canMutateNonMusicWords(loaded: Boolean, saving: Boolean): Boolean = loaded && !saving
 
 @Composable
-private fun TokenTextField(
+internal fun TokenTextField(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
@@ -85,7 +90,44 @@ private fun TokenTextField(
     singleLine: Boolean = true,
     minLines: Int = 1,
     enabled: Boolean = true,
-) {
+) = TokenFieldBox(value.isEmpty(), placeholder, singleLine, modifier) {
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        enabled = enabled,
+        singleLine = singleLine,
+        minLines = minLines,
+        textStyle = TextStyle(color = LocalPalette.current.ink, fontSize = DesignTokens.TypeSize.caption),
+        cursorBrush = SolidColor(LocalPalette.current.stone),
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+/** 要在光标处插入文字时用这个。 */
+@Composable
+internal fun TokenTextField(
+    value: androidx.compose.ui.text.input.TextFieldValue,
+    onValueChange: (androidx.compose.ui.text.input.TextFieldValue) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    singleLine: Boolean = true,
+    minLines: Int = 1,
+    enabled: Boolean = true,
+) = TokenFieldBox(value.text.isEmpty(), placeholder, singleLine, modifier) {
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        enabled = enabled,
+        singleLine = singleLine,
+        minLines = minLines,
+        textStyle = TextStyle(color = LocalPalette.current.ink, fontSize = DesignTokens.TypeSize.caption),
+        cursorBrush = SolidColor(LocalPalette.current.stone),
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+@Composable
+private fun TokenFieldBox(empty: Boolean, placeholder: String, singleLine: Boolean, modifier: Modifier, field: @Composable () -> Unit) {
     val palette = LocalPalette.current
     val shape = RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp)
     Box(
@@ -98,7 +140,7 @@ private fun TokenTextField(
                 vertical = DesignTokens.Layout.trackCoverRadiusDp,
             ),
     ) {
-        if (value.isEmpty()) {
+        if (empty) {
             Text(
                 text = placeholder,
                 color = palette.ink3,
@@ -107,16 +149,7 @@ private fun TokenTextField(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            enabled = enabled,
-            singleLine = singleLine,
-            minLines = minLines,
-            textStyle = TextStyle(color = palette.ink, fontSize = DesignTokens.TypeSize.caption),
-            cursorBrush = SolidColor(palette.stone),
-            modifier = Modifier.fillMaxWidth(),
-        )
+        field()
     }
 }
 
@@ -126,7 +159,7 @@ private fun TokenTextField(
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun NonMusicWordsSettingsTab(app: TrackFerryApp?) {
+internal fun NonMusicWordsSettingsTab(app: TrackFerryApp?, onCount: (Int) -> Unit = {}) {
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
     val isLive = AdminApiHelper.rememberIsLive(app)
@@ -175,6 +208,8 @@ internal fun NonMusicWordsSettingsTab(app: TrackFerryApp?) {
             }
         loading = false
     }
+
+    LaunchedEffect(loaded, customWords) { if (loaded) onCount(customWords.size) }
 
     val canEdit = canMutateNonMusicWords(loaded = loaded, saving = saving)
 
@@ -442,7 +477,7 @@ private data class NativeLyricCandidate(
 internal fun LyricsPickerDialog(
     app: TrackFerryApp?,
     track: Track,
-    onApplied: (String) -> Unit,
+    onApplied: (com.trackferry.nativeapp.network.LyricsPayload) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalPalette.current
@@ -458,10 +493,12 @@ internal fun LyricsPickerDialog(
     var selectedId by remember { mutableStateOf("auto") }
     var filter by remember { mutableStateOf("all") }
     var candidates by remember { mutableStateOf<List<NativeLyricCandidate>>(emptyList()) }
+    var search by remember { mutableStateOf<Job?>(null) }
     val shortTitle = track.title.trim()
 
     fun fetchCandidates(customQuery: String? = null) {
-        scope.launch {
+        search?.cancel()
+        search = scope.launch {
             loading = true
             errorMsg = ""
             val qParam = customQuery?.trim().orEmpty()
@@ -507,12 +544,32 @@ internal fun LyricsPickerDialog(
                         }
                     }
                 }
-                .onFailure { err -> errorMsg = err.message ?: "候选歌词加载失败" }
+                .onFailure { err ->
+                    candidates = emptyList()
+                    errorMsg = err.message ?: "候选歌词加载失败"
+                }
             loading = false
         }
     }
 
     LaunchedEffect(track.id) { fetchCandidates(null) }
+
+    // 点了就存到底，弹窗关掉也不取消；结果落到打开弹窗时的这首歌。
+    fun save(id: String, failed: String, request: suspend () -> Result<com.trackferry.nativeapp.network.LyricsPayload>) {
+        savingId = id
+        errorMsg = ""
+        scope.launch(NonCancellable, CoroutineStart.UNDISPATCHED) {
+            request().onSuccess {
+                onApplied(it)
+                if (scope.isActive) onDismiss()
+            }.onFailure { err ->
+                val message = err.message ?: failed
+                if (scope.isActive) errorMsg = message
+                else app?.playbackStore?.setErrorMessage("《${track.title}》$failed：$message")
+            }
+            savingId = ""
+        }
+    }
 
     val builtinCount = candidates.count { it.origin == "builtin" }
     val onlineCount = candidates.count { it.origin != "builtin" }
@@ -528,7 +585,7 @@ internal fun LyricsPickerDialog(
     ) {
         GlassBottomSheet(
             visible = true,
-            title = "选择歌词来源",
+            title = "歌词来源",
             subtitle = "${track.title} · ${track.artist}",
             onDismiss = onDismiss,
         ) {
@@ -543,8 +600,9 @@ internal fun LyricsPickerDialog(
                         placeholder = "输入歌名或歌手重新匹配…",
                         modifier = Modifier.weight(1f),
                     )
+                    if (query.isNotEmpty()) PwaButton("清空", kind = PwaBtnKind.Quiet, small = true, onClick = { query = "" })
                     PwaButton(
-                        text = if (loading) "搜索中" else "重搜",
+                        text = if (loading) "搜索中" else "搜索",
                         kind = PwaBtnKind.Quiet,
                         small = true,
                         enabled = !loading && query.isNotBlank(),
@@ -572,7 +630,7 @@ internal fun LyricsPickerDialog(
                     }
                     if (shortTitle.isNotBlank() && query.trim() != shortTitle && !loading) {
                         PwaButton(
-                            text = "仅搜歌名",
+                            text = "仅搜「$shortTitle」",
                             kind = PwaBtnKind.Quiet,
                             small = true,
                             onClick = {
@@ -590,7 +648,7 @@ internal fun LyricsPickerDialog(
                 if (loading) {
                     Text("正在检索内置与在线歌词候选…", color = palette.ink3, fontSize = DesignTokens.TypeSize.caption)
                 } else if (shown.isEmpty()) {
-                    Text(
+                    if (errorMsg.isBlank()) Text(
                         text = if (filter == "builtin") "这首歌暂无内置歌词，可切到「网络」选用在线匹配。" else "没有找到匹配歌词，试试换个关键词重搜。",
                         color = palette.ink3,
                         fontSize = DesignTokens.TypeSize.caption,
@@ -608,9 +666,7 @@ internal fun LyricsPickerDialog(
                             val isExp = expandedId == c.id
                             val cardShape = RoundedCornerShape(DesignTokens.Layout.dockBottomMarginDp)
                             val applyCandidate: () -> Unit = {
-                                scope.launch {
-                                    savingId = c.id
-                                    errorMsg = ""
+                                save(c.id, "切换歌词失败") {
                                     val result = if (numericId != null) {
                                         val body = JSONObject()
                                             .put("mode", if (c.origin == "builtin") "builtin" else "online")
@@ -626,13 +682,12 @@ internal fun LyricsPickerDialog(
                                             .put("lyrics", c.lyrics)
                                         AdminApiHelper.requestJson(app, "PUT", "/api/client/v1/online/lyrics/choice", body)
                                     }
-                                    result.onSuccess { res ->
-                                        onApplied(res.optString("lyrics", c.lyrics))
-                                        onDismiss()
-                                    }.onFailure { err ->
-                                        errorMsg = err.message ?: "切换歌词失败"
+                                    result.map { res ->
+                                        com.trackferry.nativeapp.network.LyricsPayload(
+                                            lrc = res.optString("lyrics", c.lyrics), from = res.optString("from", c.source),
+                                            choice = res.optString("choice", c.id), origin = res.optString("origin", c.origin),
+                                        )
                                     }
-                                    savingId = ""
                                 }
                             }
                             Column(
@@ -752,28 +807,23 @@ internal fun LyricsPickerDialog(
                     }
                 }
 
-                if (numericId != null && selectedId.isNotBlank() && selectedId != "auto") {
+                val manual = numericId != null && selectedId.isNotBlank() && selectedId != "auto"
+                Text(if (manual) "当前为手动指定歌词" else "当前为自动匹配模式", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
+                if (manual && numericId != null) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         PwaButton(
-                            text = if (savingId == "auto") "正在恢复…" else "恢复自动选择",
+                            text = if (savingId == "auto") "恢复中…" else "恢复自动匹配",
                             kind = PwaBtnKind.Quiet,
                             small = true,
                             enabled = savingId.isBlank(),
                             onClick = {
-                                scope.launch {
-                                    savingId = "auto"
+                                save("auto", "恢复自动匹配失败") {
                                     AdminApiHelper.requestJson(
                                         app,
                                         "PUT",
                                         "/api/client/v1/tracks/$numericId/lyrics/choice",
                                         JSONObject().put("mode", "auto"),
-                                    ).onSuccess { res ->
-                                        onApplied(res.optString("lyrics"))
-                                        onDismiss()
-                                    }.onFailure { err ->
-                                        errorMsg = err.message ?: "恢复自动匹配失败"
-                                    }
-                                    savingId = ""
+                                    ).mapCatching { com.trackferry.nativeapp.network.ClientApiService.parseLyricsJson(it.toString()) }
                                 }
                             },
                         )
@@ -781,6 +831,97 @@ internal fun LyricsPickerDialog(
                 }
             }
         }
+    }
+}
+
+/** 写到系统刚建好的文件里。没写完就删掉它，不给用户留下打不开的备份。 */
+internal fun savePlaylistArchive(resolver: android.content.ContentResolver, uri: android.net.Uri, source: () -> java.io.InputStream) {
+    var opened = false
+    try {
+        source().use { input ->
+            (resolver.openOutputStream(uri, "wt") ?: error("打不开这个位置")).use { output ->
+                opened = true
+                input.copyTo(output)
+            }
+        }
+    } catch (failure: Exception) {
+        // 还没动笔时，用户可能选的是一份原有的文件，只有空文件才删
+        val ours = opened || runCatching { resolver.openFileDescriptor(uri, "r")?.use { it.statSize == 0L } }.getOrNull() == true
+        val gone = !ours || runCatching { android.provider.DocumentsContract.deleteDocument(resolver, uri) }.getOrDefault(false)
+        val reason = failure.message?.let { "：$it" }.orEmpty()
+        throw IllegalStateException("歌单备份没有保存成功$reason" + if (gone) "" else "。留下的文件不完整，请手动删除", failure)
+    }
+}
+
+@Composable
+internal fun PlaylistToolsDialog(app: TrackFerryApp?, canExport: Boolean, onImport: () -> Unit, onDismiss: () -> Unit) {
+    val session = LocalListSession.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var archive by remember { mutableStateOf<java.io.File?>(null) }
+    DisposableEffect(session) { onDispose { archive?.delete(); archive = null } }
+    fun finish() {
+        archive?.delete()
+        archive = null
+        busy = false
+    }
+    val shown = remember { booleanArrayOf(true) }
+    DisposableEffect(Unit) { onDispose { shown[0] = false } }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        val file = archive
+        if (uri == null || app == null) finish() else app.writeScope.launch {
+            val result = playbackResult {
+                withContext(Dispatchers.IO) {
+                    savePlaylistArchive(context.contentResolver, uri) {
+                        session?.checkCurrent()
+                        file?.inputStream() ?: error("备份已经失效，请重新导出")
+                    }
+                }
+            }
+            finish()
+            result.onSuccess { if (shown[0]) onDismiss() }.onFailure {
+                val message = it.message ?: "保存歌单失败"
+                if (shown[0]) error = message else if (session?.current() == true) app.playbackStore.setErrorMessage(message)
+            }
+        }
+    }
+    UpdateDialog("歌单工具", onDismiss = { if (!busy) onDismiss() }) {
+        PlaylistToolRow(TfIcon.AddToPlaylist, "导入歌单", "支持 M3U8、TrackFerry JSON、CSV 或粘贴文本", !busy, onImport)
+        if (canExport && session != null && app != null) {
+            PlaylistToolRow(TfIcon.Download, if (busy) "正在导出…" else "导出全部歌单（ZIP）", "打包所有自建歌单与收藏，自动脱敏备份", !busy) {
+                if (busy || !session.current()) return@PlaylistToolRow
+                busy = true
+                error = null
+                scope.launch {
+                    playbackResult {
+                        // 服务端先成功返回 ZIP，再打开系统保存框，失败时不在用户目录留下空文件。
+                        val file = java.io.File.createTempFile("playlist-", ".zip", app.cacheDir)
+                        archive = file
+                        session.downloadPlaylistZip(file)
+                        session.checkCurrent()
+                        val stamp = java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE)
+                        save.launch("trackferry-playlists-$stamp.zip")
+                    }.onFailure { finish(); error = it.message ?: "导出歌单失败" }
+                }
+            }
+        }
+        error?.let { Text(it, color = LocalPalette.current.bad, fontSize = DesignTokens.TypeSize.caption) }
+    }
+}
+
+@Composable
+private fun PlaylistToolRow(icon: TfIcon, title: String, detail: String, enabled: Boolean, click: () -> Unit) {
+    val palette = LocalPalette.current
+    SheetOptionRow(onClick = click.takeIf { enabled }, modifier = Modifier.spec("lists.tool")) {
+        TfVectorIcon(icon, palette.ink2, size = DesignTokens.Layout.chipRadiusDp)
+        Column(Modifier.weight(1f).padding(horizontal = DesignTokens.Layout.spaceXlDp),
+            verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceXsDp)) {
+            Text(title, color = palette.ink, fontWeight = FontWeight.SemiBold, fontSize = DesignTokens.TypeSize.body)
+            Text(detail, color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
+        }
+        TfVectorIcon(TfIcon.ChevronRight, palette.ink3, size = DesignTokens.Layout.gutterDp)
     }
 }
 
@@ -795,30 +936,18 @@ internal fun PlaylistExportDialog(
     onDismiss: () -> Unit,
 ) {
     val palette = LocalPalette.current
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     var busyFmt by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf("") }
-
+    val save = rememberDocumentSave("application/octet-stream") { result ->
+        busyFmt = ""
+        result?.onSuccess { onDismiss() }?.onFailure { errorMsg = it.message ?: "导出失败" }
+    }
     fun doExport(format: String) {
-        scope.launch {
-            busyFmt = format
-            errorMsg = ""
+        busyFmt = format
+        errorMsg = ""
+        save("$name.$format") {
             val path = "/api/client/v1/playlists/${urlEncodeUtf8(guid)}/export?format=$format"
-            AdminApiHelper.requestBytes(app, "GET", path)
-                .onSuccess { bytes ->
-                    val text = bytes.toString(Charsets.UTF_8)
-                    val share = Intent(Intent.ACTION_SEND).apply {
-                        type = if (format == "json") "application/json" else "text/plain"
-                        putExtra(Intent.EXTRA_SUBJECT, "$name.$format")
-                        putExtra(Intent.EXTRA_TEXT, text)
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    runCatching { context.startActivity(Intent.createChooser(share, "导出歌单「$name」")) }
-                    onDismiss()
-                }
-                .onFailure { err -> errorMsg = err.message ?: "导出失败" }
-            busyFmt = ""
+            AdminApiHelper.requestBytes(app, "GET", path).getOrThrow()
         }
     }
 
@@ -829,22 +958,14 @@ internal fun PlaylistExportDialog(
         GlassBottomSheet(
             visible = true,
             title = "导出「$name」",
-            subtitle = "严格脱敏，不含内网地址、凭据与网盘签名直链",
             onDismiss = onDismiss,
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp)) {
-                PwaButton(
-                    text = if (busyFmt == "m3u8") "正在生成 M3U8…" else "导出 M3U8 通用歌单 (.m3u8)",
-                    kind = PwaBtnKind.Default,
-                    enabled = busyFmt.isBlank(),
-                    onClick = { doExport("m3u8") },
-                )
-                PwaButton(
-                    text = if (busyFmt == "json") "正在生成 JSON…" else "导出 TrackFerry 无损备份 (.json)",
-                    kind = PwaBtnKind.Default,
-                    enabled = busyFmt.isBlank(),
-                    onClick = { doExport("json") },
-                )
+                PlaylistToolRow(TfIcon.Queue, if (busyFmt == "m3u8") "正在生成 M3U8…" else "M3U8 通用歌单",
+                    "标准 #EXTINF 歌手与歌名 + 相对路径，通用兼容 Navidrome、Emby、Jellyfin、foobar2000", busyFmt.isBlank()) { doExport("m3u8") }
+                PlaylistToolRow(TfIcon.Download, if (busyFmt == "json") "正在生成 JSON…" else "TrackFerry 无损备份",
+                    "含完整曲单元数据与公开在线标识，适合跨机迁库、版本管理与无损恢复", busyFmt.isBlank()) { doExport("json") }
+                Text("严格脱敏：不包含服务器内网地址、登录凭据或网盘签名直链", color = palette.ink3, fontSize = DesignTokens.TypeSize.caption)
                 if (errorMsg.isNotBlank()) {
                     Text(errorMsg, color = palette.bad, fontSize = DesignTokens.TypeSize.caption)
                 }
@@ -852,6 +973,45 @@ internal fun PlaylistExportDialog(
         }
     }
 }
+
+@Composable
+internal fun rememberDocumentSave(
+    mime: String,
+    finish: (Result<Unit>?) -> Unit,
+): (String, suspend () -> ByteArray) -> Unit {
+    val context = LocalContext.current
+    val session = LocalListSession.current
+    val app = context.applicationContext as? TrackFerryApp
+    val scope = app?.writeScope ?: rememberCoroutineScope()
+    val open = remember(session) { booleanArrayOf(true) }
+    DisposableEffect(session) { onDispose { open[0] = false } }
+    var read by remember(session) { mutableStateOf<(suspend () -> ByteArray)?>(null) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(mime)) { uri ->
+        val pending = read ?: return@rememberLauncherForActivityResult
+        read = null
+        if (uri == null) finish(null) else scope.launch {
+            val result = playbackResult {
+                withContext(Dispatchers.IO) {
+                    session?.checkCurrent()
+                    val bytes = pending()
+                    session?.checkCurrent()
+                    savePlaylistArchive(context.contentResolver, uri) { bytes.inputStream() }
+                }
+            }
+            if (session?.current() == false) return@launch
+            if (open[0]) finish(result) else result.onSuccess { app?.playbackStore?.showSuccess("文件已保存") }
+                .onFailure { app?.playbackStore?.setErrorMessage(it.message ?: "文件保存失败") }
+        }
+    }
+    return { name, block ->
+        if (read == null) {
+            read = block
+            playbackResult { launcher.launch(name.replace('/', '_')) }.onFailure { read = null; finish(Result.failure(it)) }
+        }
+    }
+}
+
+internal fun importMatch(name: String, original: String) = name.trim().ifBlank { original }.equals(original.trim(), true)
 
 private data class NativeImportPreviewItem(
     val index: Int,
@@ -864,6 +1024,8 @@ private data class NativeImportPreviewItem(
     val trackId: Long,
     val onlineKey: String,
     val format: String,
+    val alternatives: List<Pair<Long, String>>,
+    val path: String,
 )
 
 private data class NativeImportPreviewPlaylist(
@@ -871,6 +1033,7 @@ private data class NativeImportPreviewPlaylist(
     val isFavorites: Boolean,
     val existingId: String,
     val existingHash: String = "",
+    val existingCount: Int?,
     val matchedLibrary: Int,
     val matchedOnline: Int,
     val fallbackName: Int,
@@ -892,7 +1055,16 @@ internal fun PlaylistImportDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    val open = LocalLibraryOpen.current
+    val session = LocalListSession.current
+    var paste by remember { mutableStateOf(false) }
+    var pasted by remember { mutableStateOf("") }
     var filename by remember { mutableStateOf("") }
+    var fileBytes by remember { mutableStateOf(0) }
+    val names = remember { mutableStateMapOf<Int, String>() }
+    val versions = remember { mutableStateMapOf<String, Long>() }
+    var filter by remember { mutableStateOf(0) }
+    var target by remember { mutableStateOf<String?>(null) }
     var content by remember { mutableStateOf("") }
     var playlistName by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf("") }
@@ -916,10 +1088,13 @@ internal fun PlaylistImportDialog(
         val seq = ++readSeq
         readingFile = true
         errorMsg = ""
-        val pickedName = uri.lastPathSegment?.substringAfterLast('/') ?: "playlist.txt"
+        filename = ""
+        content = ""
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
+                    val pickedName = context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                        ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "playlist.txt"
                     val stream = context.contentResolver.openInputStream(uri)
                         ?: error("无法打开所选文件")
                     stream.use { input ->
@@ -935,13 +1110,14 @@ internal fun PlaylistImportDialog(
                             }
                             out.write(buf, 0, n)
                         }
-                        out.toString(Charsets.UTF_8.name())
+                        Triple(pickedName, total, out.toString(Charsets.UTF_8.name()))
                     }
                 }
             }
             if (seq != readSeq) return@launch
             readingFile = false
-            result.onSuccess { text ->
+            result.onSuccess { (pickedName, total, text) ->
+                fileBytes = total
                 filename = pickedName
                 content = text
                 errorMsg = ""
@@ -953,28 +1129,37 @@ internal fun PlaylistImportDialog(
 
     fun isItemSkipped(pi: Int, it: NativeImportPreviewItem): Boolean =
         skippedKeys["$pi:${it.index}"] ?: (it.status == "unmatched")
-
+    fun finalName(pi: Int, pl: NativeImportPreviewPlaylist) = names[pi]?.trim().orEmpty().ifBlank { pl.name }
+    fun unchanged(pi: Int, pl: NativeImportPreviewPlaylist) = importMatch(finalName(pi, pl), pl.name)
+    fun hasConflict(pls: List<NativeImportPreviewPlaylist>) = pls.withIndex().any { (i, p) ->
+        !p.isFavorites && p.existingId.isNotBlank() && unchanged(i, p)
+    }
     fun effectiveCount(pi: Int, pl: NativeImportPreviewPlaylist): Int =
         pl.items.count { it ->
             !isItemSkipped(pi, it) &&
                 it.status != "unmatched" &&
-                (includeFallback || it.status != "fallback")
+                (includeFallback || (versions["$pi:${it.index}"] ?: it.trackId) > 0 || it.status != "fallback" && it.onlineKey.isNotBlank())
         }
 
     fun runPreview() {
-        if (readingFile) return
+        if (readingFile || busy.isNotBlank()) return
+        val input = if (paste) pasted else content
+        if (input.toByteArray().size > maxImportBytes) {
+            errorMsg = "歌单文件超过 8 MB 上限，请拆分后再导入"
+            return
+        }
         scope.launch {
             busy = "preview"
             errorMsg = ""
             val body = JSONObject()
-                .put("filename", filename)
-                .put("content", content)
+                .put("filename", filename.takeUnless { paste })
+                .put("content", input)
                 .put("playlist_name", playlistName.trim())
-            AdminApiHelper.requestJson(app, "POST", "/api/client/v1/playlists/import/preview", body)
+            playbackResult { checkNotNull(session) { "未连接服务器" }.request("POST", "/api/client/v1/playlists/import/preview", body) }
                 .onSuccess { root ->
                     detectedFormat = root.optString("detected_format")
                     val arr = root.optJSONArray("playlists")
-                    val parsed = buildList {
+                    val parsed = withContext(Dispatchers.Default) { buildList {
                         if (arr != null) {
                             for (i in 0 until arr.length()) {
                                 val po = arr.optJSONObject(i) ?: continue
@@ -996,6 +1181,15 @@ internal fun PlaylistImportDialog(
                                                     trackId = io.optLong("track_id"),
                                                     onlineKey = io.optString("online_key"),
                                                     format = io.optString("matched_format"),
+                                                    path = io.optString("raw_path"),
+                                                    alternatives = buildList {
+                                                        val list = io.optJSONArray("alternatives") ?: return@buildList
+                                                        for (k in 0 until list.length()) {
+                                                            val alt = list.optJSONObject(k) ?: continue
+                                                            val info = listOf(alt.optString("format").uppercase(), alt.optString("album")).filter(String::isNotBlank)
+                                                            add(alt.optLong("track_id") to "备选：${alt.optString("title")} - ${alt.optString("artist")} (${info.joinToString(" · ")})")
+                                                        }
+                                                    },
                                                 ),
                                             )
                                         }
@@ -1007,6 +1201,7 @@ internal fun PlaylistImportDialog(
                                         isFavorites = po.optBoolean("is_favorites"),
                                         existingId = po.optString("existing_id"),
                                         existingHash = po.optString("existing_hash"),
+                                        existingCount = po.optInt("existing_count").takeIf { po.has("existing_count") },
                                         matchedLibrary = st.optInt("matched_library"),
                                         matchedOnline = st.optInt("matched_online"),
                                         fallbackName = st.optInt("fallback_name"),
@@ -1016,12 +1211,15 @@ internal fun PlaylistImportDialog(
                                 )
                             }
                         }
-                    }
+                    } }
+                    names.clear()
+                    versions.clear()
+                    filter = 0
                     skippedKeys.clear()
                     conflict = "merge"
                     activeListIdx = 0
                     visibleLimit = 80
-                    previewLists = parsed
+                    if (parsed.isEmpty()) errorMsg = "没有识别出歌单" else previewLists = parsed
                 }
                 .onFailure { err -> errorMsg = err.message ?: "解析失败" }
             busy = ""
@@ -1030,50 +1228,69 @@ internal fun PlaylistImportDialog(
 
     fun runCommit() {
         val pls = previewLists ?: return
+        if (busy.isNotEmpty()) return
         scope.launch {
             busy = "commit"
             errorMsg = ""
-            val plArr = JSONArray()
-            pls.forEachIndexed { pi, pl ->
-                val itArr = JSONArray()
-                pl.items.forEach { it ->
-                    val skip = isItemSkipped(pi, it)
-                    itArr.put(
+            val body = withContext(Dispatchers.Default) {
+                val plArr = JSONArray()
+                pls.forEachIndexed { pi, pl ->
+                    val itArr = JSONArray()
+                    pl.items.forEach { it ->
+                        val skip = isItemSkipped(pi, it)
+                        val id = versions["$pi:${it.index}"] ?: it.trackId
+                        itArr.put(
+                            JSONObject()
+                                .put("track_id", id.takeIf { it > 0 })
+                                .put("online_key", it.onlineKey.takeIf { key -> id <= 0 && key.isNotBlank() })
+                                .put("title", it.title)
+                                .put("artist", it.artist)
+                                .put("album", it.album)
+                                .put("duration_ms", it.durationMs)
+                                .put("skip", skip),
+                        )
+                    }
+                    plArr.put(
                         JSONObject()
-                            .put("track_id", it.trackId)
-                            .put("online_key", it.onlineKey)
-                            .put("title", it.title)
-                            .put("artist", it.artist)
-                            .put("album", it.album)
-                            .put("duration_ms", it.durationMs)
-                            .put("skip", skip),
+                            .put("name", finalName(pi, pl))
+                            .put("is_favorites", pl.isFavorites)
+                            .put("expected_id", pl.existingId.takeIf { unchanged(pi, pl) && it.isNotBlank() })
+                            .put("expected_hash", pl.existingHash.takeIf { unchanged(pi, pl) && it.isNotBlank() })
+                            .put("items", itArr),
                     )
                 }
-                plArr.put(
-                    JSONObject()
-                        .put("name", pl.name)
-                        .put("is_favorites", pl.isFavorites)
-                        .put("expected_id", pl.existingId)
-                        .put("expected_hash", pl.existingHash)
-                        .put("items", itArr),
-                )
+                JSONObject()
+                    .put("conflict", if (conflict == "replace" && !hasConflict(pls)) "merge" else conflict)
+                    .put("include_fallback", includeFallback)
+                    .put("playlists", plArr)
             }
-            val body = JSONObject()
-                .put("conflict", conflict)
-                .put("include_fallback", includeFallback)
-                .put("playlists", plArr)
-            AdminApiHelper.requestJson(app, "POST", "/api/client/v1/playlists/import/commit", body)
+            playbackResult { checkNotNull(session) { "未连接服务器" }.request("POST", "/api/client/v1/playlists/import/commit", body) }
                 .onSuccess { res ->
                     val imp = res.optJSONArray("imported")
+                    val changed = mutableSetOf<String>()
                     val lines = buildList {
                         if (imp != null) {
                             for (i in 0 until imp.length()) {
                                 val o = imp.optJSONObject(i) ?: continue
-                                add("「${o.optString("name")}」写入 ${o.optInt("added")} 首")
+                                val action = when (o.optString("action")) {
+                                    "created" -> "已新建"
+                                    "merged" -> "已合并去重"
+                                    "replaced" -> "已覆盖替换"
+                                    "copied" -> "已建副本"
+                                    else -> if (o.optString("id") == "favorites") "已合入收藏" else o.optString("action")
+                                }
+                                o.optString("id").takeIf { it.isNotBlank() && it != "favorites" }?.let {
+                                    changed += it
+                                    if (target == null) target = it
+                                }
+                                val skipped = o.optInt("skipped")
+                                add("${o.optString("name")}\n$action · 写入 ${o.optInt("added")} 首" +
+                                    (if (skipped > 0) "，跳过 $skipped 首" else "") + o.optString("warning").let { if (it.isBlank()) "" else "\n$it" })
                             }
                         }
                     }
-                    doneSummary = lines.joinToString("；").ifBlank { "导入完成" }
+                    doneSummary = lines.joinToString("\n\n").ifBlank { "导入完成" }
+                    app?.networkRepository?.invalidatePlaylistTracks(changed)
                     onImported()
                 }
                 .onFailure { err -> errorMsg = err.message ?: "落库失败" }
@@ -1081,51 +1298,45 @@ internal fun PlaylistImportDialog(
         }
     }
 
+    val dismiss = { if (busy.isEmpty()) onDismiss() }
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = dismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         GlassBottomSheet(
             visible = true,
-            title = if (doneSummary.isNotBlank()) "导入完成" else if (previewLists != null) "预检匹配结果" else "导入歌单",
-            subtitle = "支持 M3U8 / TrackFerry JSON / CSV / 纯文本清单",
-            onDismiss = onDismiss,
+            title = if (doneSummary.isNotBlank()) "导入完成" else "导入歌单",
+            onDismiss = dismiss,
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp)) {
+            val scroll = rememberScrollState()
+            LaunchedEffect(previewLists != null, doneSummary.isNotBlank()) { scroll.scrollTo(0) }
+            Column(modifier = Modifier.fillMaxWidth().verticalScroll(scroll),
+                verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.playerCoverRadiusDp)) {
+                if (doneSummary.isBlank()) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("① 选择内容", color = if (previewLists == null) palette.stone else palette.ink2)
+                    Text("② 预检与确认", color = if (previewLists != null) palette.stone else palette.ink2)
+                }
                 if (doneSummary.isNotBlank()) {
                     Text(doneSummary, color = palette.ok, fontSize = DesignTokens.TypeSize.body)
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        PwaButton(text = "完成", kind = PwaBtnKind.Primary, small = true, onClick = onDismiss)
+                        PwaButton("关闭", kind = PwaBtnKind.Quiet, onClick = onDismiss)
+                        PwaButton("打开歌单", kind = PwaBtnKind.Primary, onClick = {
+                            onDismiss()
+                            open?.invoke(target?.let { LibraryRoute.PlaylistDetail(it) } ?: LibraryRoute.Favorites)
+                        })
                     }
                 } else if (previewLists == null) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        PwaButton(
-                            text = when {
-                                readingFile -> "正在读取文件…"
-                                filename.isBlank() -> "选择歌单文件"
-                                else -> "已选：$filename"
-                            },
-                            kind = PwaBtnKind.Quiet,
-                            small = true,
-                            enabled = busy.isBlank(),
-                            onClick = { filePicker.launch(arrayOf("*/*")) },
-                        )
+                    SegmentedRow(listOf("上传文件", "粘贴清单"), if (paste) "粘贴清单" else "上传文件", busy.isBlank() && !readingFile) {
+                        paste = it == "粘贴清单"
+                        errorMsg = ""
                     }
-                    TokenTextField(
-                        value = content,
-                        onValueChange = { content = it },
-                        placeholder = "或直接粘贴文本清单（每行一首「歌手 - 歌名」、M3U8、CSV 或 JSON）",
-                        singleLine = false,
-                        minLines = 5,
-                    )
-                    TokenTextField(
-                        value = playlistName,
-                        onValueChange = { playlistName = it },
-                        placeholder = "目标歌单名称（可选，留空自动识别）",
-                    )
+                    if (paste) TokenTextField(pasted, { pasted = it }, "每行一首，自动识别多种格式：\n周杰伦 - 晴天\n1. 《后来》 刘若英\nAdele - Hello\n也可直接粘贴 M3U8 / CSV / JSON 原文",
+                        Modifier.fillMaxWidth(), singleLine = false, minLines = 7, enabled = busy.isBlank())
+                    else PlaylistToolRow(TfIcon.AddToPlaylist, if (readingFile) "正在读取文件…" else filename.ifBlank { "选择歌单文件" },
+                        if (filename.isBlank()) "支持 .m3u8 / .m3u / TrackFerry .json / Spotify·Apple Music .csv / .txt，最大 8 MB"
+                        else "${maxOf(1, (fileBytes + 512) / 1024)} KB · 点击可更换文件", !readingFile && busy.isBlank()) { filePicker.launch(arrayOf("*/*")) }
+                    Text("歌单名称　选填，留空自动识别", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
+                    TokenTextField(playlistName, { playlistName = it.take(40) }, "例如：通勤精选", Modifier.fillMaxWidth(), enabled = busy.isBlank())
                     if (errorMsg.isNotBlank()) {
                         Text(errorMsg, color = palette.bad, fontSize = DesignTokens.TypeSize.caption)
                     }
@@ -1133,12 +1344,12 @@ internal fun PlaylistImportDialog(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp, Alignment.End),
                     ) {
-                        PwaButton(text = "取消", kind = PwaBtnKind.Quiet, small = true, onClick = onDismiss)
+                        PwaButton(text = "取消", kind = PwaBtnKind.Quiet, small = true, enabled = busy.isBlank(), onClick = dismiss)
                         PwaButton(
-                            text = if (busy == "preview") "正在匹配…" else "解析并预检",
+                            text = if (busy == "preview") "正在四级匹配…" else "解析并预检",
                             kind = PwaBtnKind.Primary,
                             small = true,
-                            enabled = busy.isBlank() && !readingFile && content.isNotBlank(),
+                            enabled = busy.isBlank() && !readingFile && (if (paste) pasted else content).isNotBlank(),
                             onClick = { runPreview() },
                         )
                     }
@@ -1152,7 +1363,7 @@ internal fun PlaylistImportDialog(
                         var reason = ""
                         for (i in pls.indices) {
                             val pl = pls[i]
-                            if (pl.isFavorites) continue
+                            if (pl.isFavorites || !unchanged(i, pl)) continue
                             val cnt = effectiveCount(i, pl)
                             val keyName = pl.name.trim().lowercase(Locale.ROOT)
                             if (pl.existingId.isNotBlank() && cnt == 0) {
@@ -1173,19 +1384,21 @@ internal fun PlaylistImportDialog(
                         ""
                     }
 
+                    val format = mapOf("json" to "TrackFerry JSON", "m3u8" to "M3U8 歌单", "csv" to "CSV 表格", "text" to "文本清单")
+                    Text("已识别为 ${format[detectedFormat] ?: detectedFormat}" + (if (pls.size > 1) " · 共 ${pls.size} 张歌单" else ""), color = palette.ink2)
                     if (pls.size > 1) {
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.sheetHandleHeightDp),
                             verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.sheetHandleHeightDp),
                         ) {
                             pls.forEachIndexed { idx, pl ->
-                                val cnt = effectiveCount(idx, pl)
-                                PwaButton(
-                                    text = "${pl.name.ifBlank { "未命名" }} ($cnt)",
+                                        PwaButton(
+                                    text = "${finalName(idx, pl)} (${pl.items.size})",
                                     kind = if (idx == safePlIdx) PwaBtnKind.Primary else PwaBtnKind.Quiet,
                                     small = true,
                                     onClick = {
                                         activeListIdx = idx
+                                        filter = 0
                                         visibleLimit = 80
                                     },
                                 )
@@ -1194,12 +1407,38 @@ internal fun PlaylistImportDialog(
                     }
 
                     if (curPl != null) {
-                        val curEffective = effectiveCount(safePlIdx, curPl)
-                        Text(
-                            text = "格式：${detectedFormat.uppercase(Locale.ROOT)} · 本单将写入 $curEffective 首（总计 $totalEffective 首）· 曲库 ${curPl.matchedLibrary} · 在线 ${curPl.matchedOnline} · 兜底 ${curPl.fallbackName} · 未识别 ${curPl.unmatched}",
-                            color = palette.ink2,
-                            fontSize = DesignTokens.TypeSize.caption,
-                        )
+                        if (!curPl.isFavorites) {
+                            Text("目标歌单名", color = palette.ink)
+                            if (!unchanged(safePlIdx, curPl)) Text("已改名，将按安全合并方式写入；如需覆盖请返回重新预检", color = palette.ink2)
+                            else if (curPl.existingId.isNotEmpty()) Text("已存在同名歌单" + (curPl.existingCount?.let { "（$it 首）" } ?: ""), color = palette.ink2)
+                            TokenTextField(names[safePlIdx] ?: curPl.name, { names[safePlIdx] = it.take(40); if (conflict == "replace") conflict = "merge" }, "", Modifier.fillMaxWidth(), enabled = busy.isEmpty())
+                        }
+                        Row(Modifier.fillMaxWidth()) {
+                            listOf("曲库命中" to curPl.matchedLibrary, "在线标识" to curPl.matchedOnline,
+                                "在线兜底" to curPl.fallbackName, "未识别" to curPl.unmatched).forEach { (label, count) ->
+                                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(count.toString(), color = palette.ink, fontWeight = FontWeight.Bold)
+                                    Text(label, color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
+                                }
+                            }
+                        }
+                        val labels = listOf("全部 ${curPl.items.size}", "命中 ${curPl.matchedLibrary + curPl.matchedOnline}", "兜底 ${curPl.fallbackName}", "未识别 ${curPl.unmatched}")
+                        SegmentedRow(labels, labels[filter], busy.isEmpty()) { filter = labels.indexOf(it); visibleLimit = 80 }
+                        Row {
+                            listOf("全选", "仅命中").forEach { mode ->
+                                PwaButton(mode, small = true, enabled = busy.isBlank(), onClick = {
+                                    curPl.items.forEach { item -> skippedKeys["$safePlIdx:${item.index}"] = item.status == "unmatched" || mode == "仅命中" && item.status == "fallback" }
+                                })
+                            }
+                        }
+                        val filtered = remember(curPl, filter) {
+                            curPl.items.filter { when (filter) {
+                                1 -> it.status == "library" || it.status == "online"
+                                2 -> it.status == "fallback"
+                                3 -> it.status == "unmatched"
+                                else -> true
+                            } }
+                        }
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1207,7 +1446,7 @@ internal fun PlaylistImportDialog(
                                 .verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.sheetHandleHeightDp),
                         ) {
-                            curPl.items.take(visibleLimit).forEach { it ->
+                            filtered.take(visibleLimit).forEach { it ->
                                 val k = "$safePlIdx:${it.index}"
                                 val skipped = isItemSkipped(safePlIdx, it)
                                 val rowShape = RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp)
@@ -1216,7 +1455,7 @@ internal fun PlaylistImportDialog(
                                         .fillMaxWidth()
                                         .clip(rowShape)
                                         .background(palette.ink.copy(alpha = if (skipped) 0.02f else 0.05f))
-                                        .clickable(enabled = it.status != "unmatched") {
+                                        .clickable(enabled = busy.isEmpty() && it.status != "unmatched") {
                                             skippedKeys[k] = !skipped
                                         }
                                         .padding(
@@ -1233,24 +1472,30 @@ internal fun PlaylistImportDialog(
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = it.title.ifBlank { "未知条目" },
+                                            text = it.title.ifBlank { it.path.ifBlank { "未知条目" } },
                                             color = if (skipped) palette.ink3 else palette.ink,
                                             fontSize = DesignTokens.TypeSize.caption,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
-                                        if (it.artist.isNotBlank()) {
+                                        if (it.artist.isNotBlank() || it.album.isNotBlank()) {
                                             Text(
-                                                text = it.artist,
+                                                text = listOf(it.artist.ifBlank { "未知歌手" }, it.album).filter(String::isNotBlank).joinToString(" · "),
                                                 color = palette.ink3,
                                                 fontSize = DesignTokens.TypeSize.micro,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                         }
+                                        if (it.alternatives.isNotEmpty()) {
+                                            val choices = listOf(it.trackId to "首选：${it.title} - ${it.artist} (${it.format.uppercase()})") + it.alternatives
+                                            SettingPickIndexButton(choices.map { entry -> entry.second }, choices.indexOfFirst { entry -> entry.first == (versions[k] ?: it.trackId) },
+                                                { index -> versions[k] = choices[index].first }, enabled = busy.isBlank())
+                                        }
                                     }
                                     Text(
-                                        text = it.level.ifBlank { "未识别" },
+                                        text = (mapOf("L1" to "精确", "L2" to "路径", "L3" to "元数据", "L4" to "在线兜底")[it.level] ?: "未识别") +
+                                            if (it.format.isBlank()) "" else " · ${it.format.uppercase()}",
                                         color = when (it.level) {
                                             "L1", "L2" -> palette.ok
                                             "L3" -> palette.stone
@@ -1260,8 +1505,8 @@ internal fun PlaylistImportDialog(
                                     )
                                 }
                             }
-                            if (curPl.items.size > visibleLimit) {
-                                val remaining = curPl.items.size - visibleLimit
+                            if (filtered.size > visibleLimit) {
+                                val remaining = filtered.size - visibleLimit
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.Center,
@@ -1277,7 +1522,8 @@ internal fun PlaylistImportDialog(
                         }
                     }
 
-                    if (pls.any { !it.isFavorites && it.existingId.isNotBlank() }) {
+                    if (hasConflict(pls)) {
+                        Text("同名歌单处理", color = palette.ink2)
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.sheetHandleHeightDp),
                             verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.sheetHandleHeightDp),
@@ -1287,7 +1533,7 @@ internal fun PlaylistImportDialog(
                                     text = label,
                                     kind = if (conflict == m) PwaBtnKind.Primary else PwaBtnKind.Quiet,
                                     small = true,
-                                    onClick = { conflict = m },
+                                    enabled = busy.isBlank(), onClick = { conflict = m },
                                 )
                             }
                         }
@@ -1296,7 +1542,7 @@ internal fun PlaylistImportDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { includeFallback = !includeFallback },
+                            .clickable(enabled = busy.isBlank()) { includeFallback = !includeFallback },
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.sheetHandleHeightDp),
                     ) {
@@ -1324,7 +1570,7 @@ internal fun PlaylistImportDialog(
                         horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp, Alignment.End),
                     ) {
                         PwaButton(
-                            text = "返回修改",
+                            text = "返回上一步",
                             kind = PwaBtnKind.Quiet,
                             small = true,
                             enabled = busy.isBlank(),

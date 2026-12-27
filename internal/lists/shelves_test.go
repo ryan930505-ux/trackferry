@@ -3,6 +3,7 @@ package lists
 import "testing"
 
 func TestShelfID(t *testing.T) {
+	t.Parallel()
 	for id, want := range map[string][3]string{
 		"album:kuwo:1287":           {"album", "kuwo", "1287"},
 		"artist:netease:6452":       {"artist", "netease", "6452"},

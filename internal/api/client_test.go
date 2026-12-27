@@ -140,6 +140,7 @@ func clientCall(h http.Handler, method, path, token, body string, headers map[st
 }
 
 func TestClientPingAndServerID(t *testing.T) {
+	t.Parallel()
 	s, _, _ := setupClientTestServer(t)
 	h := s.Handler()
 
@@ -177,6 +178,7 @@ func TestClientPingAndServerID(t *testing.T) {
 }
 
 func TestClientAuthAllThreeFlowsAndDeviceManagement(t *testing.T) {
+	t.Parallel()
 	s, admin, _ := setupClientTestServer(t)
 	h := s.Handler()
 
@@ -337,6 +339,7 @@ func issueTestClientToken(t *testing.T, h http.Handler) string {
 }
 
 func TestClientLibrarySyncFullIncrementalAndStale(t *testing.T) {
+	t.Parallel()
 	s, _, _ := setupClientTestServer(t)
 	h := s.Handler()
 	tok := issueTestClientToken(t, h)
@@ -419,7 +422,73 @@ func TestClientLibrarySyncFullIncrementalAndStale(t *testing.T) {
 	}
 }
 
+func TestClientLibrarySyncRestoredCueAcrossPages(t *testing.T) {
+	ctx := t.Context()
+	s, _, _ := setupClientTestServer(t)
+	h := s.Handler()
+	tok := issueTestClientToken(t, h)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 两首分轨都恢复了原编号，但第二首的对外编号属于优先级更高的副本。
+	s.Library.Servers = []library.Server{library.Feiniu{FeiniuAPI: &tvTestLists{}}}
+	must(s.Store.SetSetting(ctx, library.SettingOrder, "feiniu,files"))
+	rows := []store.TrackRow{
+		{Path: "@cue/a/0.wav", Title: "日出", DurationMS: 12000, Format: "wav"},
+		{Path: "@cue/a/96000.wav", Title: "月落", DurationMS: 24000, Format: "wav"},
+	}
+	remote := rows[1]
+	remote.Path, remote.GUID = "fn:moon", "moon"
+	must(s.Store.SaveTracks(ctx, 2, []store.TrackRow{remote}, nil))
+	change := store.CueChange{Asset: &store.CueAsset{ID: "a", Path: "disc.wav"}, Rows: rows}
+	must(s.Store.PublishCue(ctx, 2, change))
+	must(s.Library.Load(ctx))
+	since := s.Library.Snapshot().Version()
+	live, merged := change.Asset.TrackIDs[rows[0].Path], change.Asset.TrackIDs[rows[1].Path]
+	must(s.Store.DropTracks(ctx, []int64{live, merged}))
+	must(s.Store.PublishCue(ctx, 3, change))
+	must(s.Library.Load(ctx))
+	if got, ok := s.Library.Track(merged); !ok || got.ID == merged {
+		t.Fatalf("expected a merged copy for %d, got %+v", merged, got)
+	}
+
+	// 旧客户端会攒齐所有页再统一删除。连最先读到的删除也必须按当前快照判定。
+	var deleted []int64
+	for page := 1; ; page++ {
+		rec := clientCall(h, http.MethodGet, clientAPI+"/library/sync?limit=1&since="+strconv.FormatInt(since, 10), tok, "", nil, "")
+		var delta struct {
+			Version int64         `json:"version"`
+			Full    bool          `json:"full_sync"`
+			More    bool          `json:"has_more"`
+			Tracks  []clientTrack `json:"tracks"`
+			Deleted []int64       `json:"deleted_track_ids"`
+		}
+		must(json.Unmarshal(rec.Body.Bytes(), &delta))
+		if rec.Code != http.StatusOK || delta.Full || delta.Version <= since {
+			t.Fatalf("page %d: %+v", page, delta)
+		}
+		if page == 1 && (!delta.More || len(delta.Tracks) != 1 || delta.Tracks[0].ID != live) {
+			t.Errorf("first page did not update %d: %+v", live, delta)
+		}
+		deleted = append(deleted, delta.Deleted...)
+		if !delta.More {
+			if delta.Version != s.Library.Snapshot().Version() {
+				t.Fatalf("sync ended early at version %d", delta.Version)
+			}
+			break
+		}
+		since = delta.Version
+	}
+	if len(deleted) != 1 || deleted[0] != merged {
+		t.Fatalf("deleted across pages = %v, want only %d", deleted, merged)
+	}
+}
+
 func TestClientStreamDownloadRangeETagAndLocalCoverWithoutFeiniu(t *testing.T) {
+	t.Parallel()
 	s, _, _ := setupClientTestServer(t)
 	h := s.Handler()
 	tok := issueTestClientToken(t, h)
@@ -469,6 +538,7 @@ func TestClientStreamDownloadRangeETagAndLocalCoverWithoutFeiniu(t *testing.T) {
 }
 
 func TestClientLiveSSEAuth(t *testing.T) {
+	t.Parallel()
 	s, _, _ := setupClientTestServer(t)
 	h := s.Handler()
 	tok := issueTestClientToken(t, h)
@@ -510,6 +580,7 @@ func TestClientLiveSSEAuth(t *testing.T) {
 }
 
 func TestClientMusicEndpointsAndOutputsHandoff(t *testing.T) {
+	t.Parallel()
 	s, _, _ := setupClientTestServer(t)
 	h := s.Handler()
 	tok := issueTestClientToken(t, h)
@@ -639,6 +710,7 @@ func TestClientMusicEndpointsAndOutputsHandoff(t *testing.T) {
 }
 
 func TestClientLibrarySyncCatalogTagChorusAndFallbackAlbum(t *testing.T) {
+	t.Parallel()
 	s, _, root := setupClientTestServer(t)
 	h := s.Handler()
 	tok := issueTestClientToken(t, h)
@@ -818,5 +890,16 @@ func TestClientLibrarySyncCatalogTagChorusAndFallbackAlbum(t *testing.T) {
 	}
 	if len(changed.Albums) != len(full.Albums)+1 || len(changed.Artists) != len(full.Artists) {
 		t.Fatalf("changed catalog should resend updated albums/artists, got albums=%d artists=%d", len(changed.Albums), len(changed.Artists))
+	}
+}
+
+func TestDownloadNameOfALAC(t *testing.T) {
+	for want, row := range map[string]store.TrackRow{
+		"山雀 - 潮声.m4a":  {Path: "fn:g1", Artist: "山雀", Title: "潮声", Format: "alac"},
+		"山雀 - 潮声.flac": {Path: "fn:g1", Artist: "山雀", Title: "潮声", Format: "flac"},
+	} {
+		if got := safeDownloadFilename(row, 0, false); got != want {
+			t.Error(got, want)
+		}
 	}
 }

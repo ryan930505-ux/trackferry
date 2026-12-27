@@ -58,13 +58,14 @@ fun SvgPathIcon(
 }
 
 enum class TfIcon {
-    Play, Pause, Prev, Next, Queue,
+    Play, Pause, Prev, Next, Queue, Order,
     HeartOutline, HeartFilled, AddToPlaylist,
     Volume, Equalizer, Cast, Comment, LyricOffset,
     Back, ChevronDown, ChevronRight, Close, Check,
     Spectrum, Sliders, Download, Trash, DragHandle, Plus,
     Wifi, Refresh, Search, MoreDots, Shuffle, Repeat, RepeatOne,
     Wake, FlowRoute, Mute, Film,
+    Locate, ExpandAll, CollapseAll,
 }
 
 @Composable
@@ -129,13 +130,8 @@ fun TfVectorIcon(
                 }
                 drawPath(p, tint, style = stroke)
             }
-            TfIcon.Queue -> {
-                drawLine(tint, Offset(4f * s, 6.5f * s), Offset(15f * s, 6.5f * s), sw, StrokeCap.Round)
-                drawLine(tint, Offset(4f * s, 12f * s), Offset(13f * s, 12f * s), sw, StrokeCap.Round)
-                drawLine(tint, Offset(4f * s, 17.5f * s), Offset(10f * s, 17.5f * s), sw, StrokeCap.Round)
-                drawLine(tint, Offset(17.5f * s, 10f * s), Offset(17.5f * s, 17.5f * s), sw, StrokeCap.Round)
-                drawCircle(tint, 2.1f * s, Offset(15.6f * s, 17.5f * s))
-            }
+            TfIcon.Queue, TfIcon.Order, TfIcon.Shuffle, TfIcon.Repeat, TfIcon.RepeatOne,
+            TfIcon.Locate, TfIcon.ExpandAll, TfIcon.CollapseAll -> drawWebIcon(icon, tint, s, sw)
             TfIcon.HeartOutline, TfIcon.HeartFilled -> {
                 val p = Path().apply {
                     moveTo(12f * s, 19.8f * s)
@@ -312,27 +308,6 @@ fun TfVectorIcon(
                 drawCircle(tint, 1.5f * s, Offset(12f * s, 12f * s))
                 drawCircle(tint, 1.5f * s, Offset(18f * s, 12f * s))
             }
-            TfIcon.Repeat, TfIcon.RepeatOne -> {
-                drawRepeatIcon(s, tint, stroke, single = icon == TfIcon.RepeatOne)
-            }
-            TfIcon.Shuffle -> {
-                val p1 = Path().apply {
-                    moveTo(4f * s, 7.5f * s)
-                    lineTo(8.5f * s, 7.5f * s)
-                    lineTo(15.5f * s, 16.5f * s)
-                    lineTo(19.5f * s, 16.5f * s)
-                }
-                val p2 = Path().apply {
-                    moveTo(4f * s, 16.5f * s)
-                    lineTo(8.5f * s, 16.5f * s)
-                    lineTo(15.5f * s, 7.5f * s)
-                    lineTo(19.5f * s, 7.5f * s)
-                }
-                drawPath(p1, tint, style = stroke)
-                drawPath(p2, tint, style = stroke)
-                drawLine(tint, Offset(17.5f * s, 5.5f * s), Offset(19.5f * s, 7.5f * s), sw, StrokeCap.Round)
-                drawLine(tint, Offset(17.5f * s, 18.5f * s), Offset(19.5f * s, 16.5f * s), sw, StrokeCap.Round)
-            }
             TfIcon.Wake -> {
                 // 严格对齐 Deck.tsx:8 icons.wake 麦克风路径
                 drawRoundRect(
@@ -400,40 +375,31 @@ fun TfVectorIcon(
     }
 }
 
-private fun DrawScope.drawRepeatIcon(s: Float, tint: Color, stroke: Stroke, single: Boolean) {
-    val p1 = Path().apply {
-        moveTo(17f * s, 4.8f * s)
-        lineTo(19.8f * s, 7.5f * s)
-        lineTo(17f * s, 10.2f * s)
-    }
-    val top = Path().apply {
-        moveTo(5f * s, 11f * s)
-        lineTo(5f * s, 9.2f * s)
-        quadraticTo(5f * s, 7.5f * s, 7.2f * s, 7.5f * s)
-        lineTo(19.2f * s, 7.5f * s)
-    }
-    val p2 = Path().apply {
-        moveTo(7f * s, 13.8f * s)
-        lineTo(4.2f * s, 16.5f * s)
-        lineTo(7f * s, 19.2f * s)
-    }
-    val bot = Path().apply {
-        moveTo(19f * s, 13f * s)
-        lineTo(19f * s, 14.8f * s)
-        quadraticTo(19f * s, 16.5f * s, 16.8f * s, 16.5f * s)
-        lineTo(4.8f * s, 16.5f * s)
-    }
-    drawPath(top, tint, style = stroke)
-    drawPath(p1, tint, style = stroke)
-    drawPath(bot, tint, style = stroke)
-    drawPath(p2, tint, style = stroke)
-    if (single) {
-        drawLine(tint, Offset(12f * s, 10f * s), Offset(12f * s, 14.2f * s), stroke.width, StrokeCap.Round)
+/** 播放方式和播放列表的图标，路径与网页 `Deck.tsx` 相同；目录树三个照 `Folders.tsx`，由 16 格放大到 24 格。 */
+private val webIcons by lazy {
+    val loop = "M4.5 11.5V10A3.5 3.5 0 0 1 8 6.5h11.5M17 4l2.5 2.5L17 9M19.5 12.5V14a3.5 3.5 0 0 1-3.5 3.5H4.5M7 15l-2.5 2.5L7 20"
+    mapOf(
+        TfIcon.Order to "M4 7h16M4 12h16M4 17h10",
+        TfIcon.Repeat to loop,
+        TfIcon.RepeatOne to loop + "M11 10.6l1.4-.9v4.8",
+        TfIcon.Shuffle to "M4 7h2.6c1.5 0 2.6.8 3.5 2.2l3.8 5.6c.9 1.4 2 2.2 3.5 2.2H20M4 17h2.6c1.5 0 2.6-.8 3.5-2.2M13.9 9.2C14.8 7.8 15.9 7 17.4 7H20M17.5 4.5 20 7l-2.5 2.5M17.5 14.5 20 17l-2.5 2.5",
+        TfIcon.Queue to "M4 6.5h16M4 12h10M4 17.5h10M17.5 11.5v6.2M17.5 11.5l3 1.4M17.5 17.8a1.7 1.7 0 1 1-3.4 0 1.7 1.7 0 0 1 3.4 0",
+        TfIcon.Locate to "M12 5.25a6.75 6.75 0 1 1 0 13.5 6.75 6.75 0 0 1 0-13.5M12 2.25v3M12 18.75v3M2.25 12h3M18.75 12h3" +
+            "M12 11.4a.6.6 0 1 1 0 1.2.6.6 0 0 1 0-1.2",
+        TfIcon.ExpandAll to "M6.75 9.3 12 4.5l5.25 4.8M6.75 14.7 12 19.5l5.25-4.8",
+        TfIcon.CollapseAll to "M6.75 5.7 12 10.5l5.25-4.8M6.75 18.3 12 13.5l5.25 4.8",
+    ).mapValues { PathParser().parsePathString(it.value).toPath() }
+}
+
+private fun DrawScope.drawWebIcon(icon: TfIcon, tint: Color, s: Float, strokeWidth: Float) {
+    val path = webIcons[icon] ?: return
+    scale(scale = s, pivot = Offset.Zero) {
+        drawPath(path, tint, style = Stroke(width = strokeWidth / s, cap = StrokeCap.Round, join = StrokeJoin.Round))
     }
 }
 
 fun PlayMode.toIcon(): TfIcon = when (this) {
-    PlayMode.Sequential -> TfIcon.Queue
+    PlayMode.Sequential -> TfIcon.Order
     PlayMode.Loop -> TfIcon.Repeat
     PlayMode.Shuffle -> TfIcon.Shuffle
     PlayMode.RepeatOne -> TfIcon.RepeatOne

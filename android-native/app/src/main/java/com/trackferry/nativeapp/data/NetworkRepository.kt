@@ -2,6 +2,7 @@ package com.trackferry.nativeapp.data
 
 import android.content.Context
 import androidx.compose.ui.graphics.Color
+import com.trackferry.nativeapp.core.DiagLog
 import com.trackferry.nativeapp.core.LyricsParser
 import com.trackferry.nativeapp.core.PinyinSearch
 import com.trackferry.nativeapp.core.SourceCatalog
@@ -25,8 +26,19 @@ import com.trackferry.nativeapp.model.RouteStatus
 import com.trackferry.nativeapp.model.SandboxSimulationState
 import com.trackferry.nativeapp.model.ServerConfig
 import com.trackferry.nativeapp.model.SyncedPlaylistSummary
+import com.trackferry.nativeapp.model.TalkLoadStatus
+import com.trackferry.nativeapp.model.TalkUiState
 import com.trackferry.nativeapp.model.Track
 import com.trackferry.nativeapp.network.ClientApiService
+import com.trackferry.nativeapp.network.FolderDetailPayload
+import com.trackferry.nativeapp.network.FolderTreePayload
+import com.trackferry.nativeapp.network.libraryJson
+import com.trackferry.nativeapp.network.rows
+import com.trackferry.nativeapp.network.FavoriteState
+import com.trackferry.nativeapp.network.WriteResults
+import com.trackferry.nativeapp.network.WriteTarget
+import com.trackferry.nativeapp.network.CommentsPagePayload
+import com.trackferry.nativeapp.network.LyricsPayload
 import com.trackferry.nativeapp.network.LibrarySyncPayload
 import com.trackferry.nativeapp.network.HandoffPayload
 import com.trackferry.nativeapp.network.HandoffRefItem
@@ -78,6 +90,8 @@ class NetworkRepository(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val isOnWifiProvider: () -> Boolean = { true },
     private val audioCacheManagerProvider: () -> AudioCacheManager? = { null },
+    private val canSettingsProvider: () -> Boolean = { true },
+    private val listeningProvider: () -> Boolean = { false },
 ) : TrackFerryRepository {
 
     constructor(
@@ -90,6 +104,8 @@ class NetworkRepository(
         scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
         isOnWifiProvider: () -> Boolean = { true },
         audioCacheManagerProvider: () -> AudioCacheManager? = { null },
+        canSettingsProvider: () -> Boolean = { true },
+        listeningProvider: () -> Boolean = { false },
     ) : this(
         filesDir = context.filesDir,
         apiService = apiService,
@@ -100,6 +116,8 @@ class NetworkRepository(
         scope = scope,
         isOnWifiProvider = isOnWifiProvider,
         audioCacheManagerProvider = audioCacheManagerProvider,
+        canSettingsProvider = canSettingsProvider,
+        listeningProvider = listeningProvider,
     )
 
     private val mirrorFile: File get() = File(filesDir, "library_mirror.json")
@@ -185,57 +203,79 @@ class NetworkRepository(
         (mirrorQuery(JSONObject().put("op", "album").put("id", id)) as? JSONObject)
             ?.let { ClientApiService.parseMirrorAlbum(it, mirrorBaseUrl()) }
 
+    // JNI 返回的字符串已经独立于句柄；释放读锁后逐行转换，避免再同时保留整棵 JSON 树。
+    private fun <T> readMirror(command: JSONObject, read: (com.google.gson.stream.JsonReader) -> T): T? {
+        val raw = mirrorAccess.read {
+            val handle = sqliteMirror
+            if (handle == 0L) null else TfCoreBridge.mirrorJson(handle, command.toString())
+        } ?: return null
+        return runCatching { raw.reader().libraryJson(mirror = true, read) }
+            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrNull()
+    }
+
+    private fun mirrorTracks(command: JSONObject): List<Track>? = readMirror(command) { input ->
+        val base = mirrorBaseUrl()
+        val quality = activeQualityKey()
+        val downloaded = _library.value.downloadedTrackIds
+        buildList {
+            input.rows {
+                val track = ClientApiService.parseTrackObject(it, base, "", quality)
+                add(track.copy(isOfflineCached = track.id in downloaded))
+            }
+        }
+    }
+
     internal fun tracksForAlbum(id: String): List<Track>? =
-        (mirrorQuery(JSONObject().put("op", "album_tracks").put("id", id)) as? JSONArray)
-            ?.let { mirrorRows(it, ::mirrorTrack) }
+        mirrorTracks(JSONObject().put("op", "album_tracks").put("id", id))
 
     internal fun favoriteTracks(limit: Int = 0): List<Track>? =
-        (mirrorQuery(JSONObject().put("op", "favorites").put("limit", limit)) as? JSONArray)
-            ?.let { mirrorRows(it, ::mirrorTrack) }
+        mirrorTracks(JSONObject().put("op", "favorites").put("limit", limit))
 
-    internal suspend fun loadFoldersTree(summary: Boolean = false): Result<com.trackferry.nativeapp.network.FolderTreePayload> =
-        withContext(Dispatchers.IO) {
-            val conn = resolveConnection()
-            if (conn != null) {
-                val online = apiService.getFoldersTree(conn.first, conn.second, summary)
-                if (online.isSuccess || online.exceptionOrNull() !is java.io.IOException) return@withContext online
-            }
-            val raw = mirrorQuery(JSONObject().put("op", "folder_tree")) as? JSONObject
-                ?: return@withContext Result.failure(IllegalStateException("离线状态下暂无本地目录树"))
-            val baseUrl = conn?.first.orEmpty()
-            Result.success(apiService.parseFolderTreeJson(raw, baseUrl))
-        }
+    internal suspend fun loadFoldersTree(summary: Boolean = false): Result<FolderTreePayload> = withContext(Dispatchers.IO) {
+        val conn = resolveConnection()
+        val online = conn?.let { apiService.getFoldersTree(it.first, it.second, summary) }
+        ensureActive()
+        if (online != null && online.exceptionOrNull() !is java.io.IOException) return@withContext online
+        val tree = readMirror(JSONObject().put("op", "folder_tree")) { apiService.readFolderTree(it, conn?.first.orEmpty()) }
+            ?: return@withContext online ?: Result.failure(IllegalStateException("离线状态下暂无本地目录树"))
+        Result.success(tree)
+    }
 
     internal suspend fun loadFolderDetail(
         folderId: String,
         childSort: String = "name",
         sort: String = "",
         recursive: Boolean? = null,
-    ): Result<com.trackferry.nativeapp.network.FolderDetailPayload> = withContext(Dispatchers.IO) {
-        val conn = resolveConnection()
-        if (conn != null) {
-            val online = apiService.getFolderDetail(conn.first, conn.second, folderId, childSort, sort, activeQualityKey(), recursive)
-            if (online.isSuccess || online.exceptionOrNull() !is java.io.IOException) return@withContext online
+        onPreview: ((FolderDetailPayload) -> Unit)? = null,
+    ): Result<FolderDetailPayload> = withContext(Dispatchers.IO) {
+        val started = System.nanoTime()
+        fun logRead(result: Result<FolderDetailPayload>, source: String): Result<FolderDetailPayload> {
+            if (recursive == null) {
+                val count = result.getOrNull()?.tracks?.size?.toString() ?: "未知"
+                val elapsed = (System.nanoTime() - started) / 1_000_000
+                DiagLog.i("文件夹", "$source · $count 首 · ${elapsed}ms" + if (result.isFailure) " · 读取失败" else "")
+            }
+            return result
         }
-        val raw = mirrorQuery(
-            JSONObject()
-                .put("op", "folder_detail")
-                .put("id", folderId)
-                .put("child_sort", childSort)
-                .put("sort", sort),
-        ) as? JSONObject ?: return@withContext Result.failure(IllegalStateException("找不到这个文件夹"))
-        val count = raw.optJSONObject("folder")?.optInt(if (recursive == true) "total_tracks" else "direct_tracks") ?: 0
+        val conn = resolveConnection()
+        val quality = activeQualityKey()
+        val online = conn?.let { apiService.getFolderDetail(it.first, it.second, folderId, childSort, sort, quality, recursive, onPreview) }
+        ensureActive()
+        if (online != null && online.exceptionOrNull() !is java.io.IOException) return@withContext logRead(online, "在线")
+        val request = JSONObject().put("op", "folder_detail").put("id", folderId).put("child_sort", childSort).put("sort", sort)
+        val detail = readMirror(request) {
+            apiService.readFolder(it, mirrorBaseUrl(), conn?.second.orEmpty(), quality, null, if (recursive == null) onPreview else null)
+        } ?: return@withContext logRead(online ?: Result.failure(IllegalStateException("找不到这个文件夹")),
+            if (online == null) "离线" else "在线")
+        val count = if (recursive == true) detail.folder.totalTracks else detail.folder.directTracks
         if (recursive != null && count > com.trackferry.nativeapp.core.ListRules.MAX_QUEUE) {
             return@withContext Result.failure(IllegalArgumentException("一次最多播放 20,000 首，请选择子目录或较小的歌单"))
         }
-        if (recursive == true) {
-            val tracks = mirrorQuery(JSONObject().put("op", "folder_tracks").put("id", folderId)
-                .put("recursive", true).put("sort", sort)) as? JSONArray
+        val tracks = if (recursive == true) {
+            mirrorTracks(JSONObject().put("op", "folder_tracks").put("id", folderId).put("recursive", true).put("sort", sort))
                 ?: return@withContext Result.failure(IllegalStateException("离线目录暂不可用"))
-            raw.put("tracks", tracks)
-        }
-        val detail = apiService.parseFolderDetailJson(raw, mirrorBaseUrl(), conn?.second.orEmpty(), activeQualityKey())
-        Result.success(detail.copy(playbackId = detail.listId + if (recursive == true) ":recursive" else ""))
+        } else detail.tracks
+        logRead(Result.success(detail.copy(tracks = tracks, playbackId = detail.listId + if (recursive == true) ":recursive" else "")), "离线")
     }
 
     internal suspend fun setFolderListening(
@@ -263,25 +303,30 @@ class NetworkRepository(
     internal var onFavoriteConfirmed: (String, Boolean) -> Unit = { _, _ -> }
     internal var onWriteError: (String) -> Unit = {}
 
-    internal suspend fun readFavorites(limit: Int = 0): Result<ClientApiService.FavoritePage> = withContext(Dispatchers.IO) {
+    /** [source] 只看某一处的收藏，空的是全部。 */
+    internal suspend fun readFavorites(limit: Int = 0, source: String = "", from: Int = 0): Result<ClientApiService.FavoritePage> = withContext(Dispatchers.IO) {
         val generation = syncGeneration.get()
         val (baseUrl, token) = resolveConnection()
             ?: return@withContext Result.failure(IllegalStateException("离线，仅显示本地收藏"))
         val tracks = mutableListOf<Track>()
+        val rows = mutableListOf<ClientApiService.FavoriteRow>()
+        var first: ClientApiService.FavoritePage? = null
         var total: Int
         do {
-            val page = apiService.getFavorites(baseUrl, token, tracks.size,
-                if (limit == 0) 200 else minOf(200, limit - tracks.size), qualityKey = activeQualityKey())
+            val page = apiService.getFavorites(baseUrl, token, from + tracks.size,
+                if (limit == 0) 200 else minOf(200, limit - tracks.size), source = source, qualityKey = activeQualityKey())
                 .getOrElse { return@withContext Result.failure(it) }
             if (generation != syncGeneration.get()) return@withContext Result.failure(IllegalStateException("服务端已切换"))
             total = page.total
-            if (page.tracks.isEmpty() && tracks.size < total)
+            if (page.tracks.isEmpty() && from + tracks.size < total)
                 return@withContext Result.failure(IllegalStateException("收藏清单不完整"))
             tracks.addAll(page.tracks)
-        } while (tracks.size < total && (limit == 0 || tracks.size < limit))
-        if (limit == 0) onlineFavorites.clear()
+            rows.addAll(page.rows)
+            if (first == null) first = page // 来历说明只有第一页带
+        } while (from + tracks.size < total && (limit == 0 || tracks.size < limit))
+        if (limit == 0 && source.isEmpty()) onlineFavorites.clear()
         tracks.filter { it.id.toLongOrNull() == null }.forEach { onlineFavorites[it.id] = it }
-        Result.success(ClientApiService.FavoritePage(tracks, total))
+        Result.success(first!!.copy(tracks = tracks, total = total, next = from + tracks.size, rows = rows.takeIf { it.size == tracks.size }.orEmpty()))
     }
 
     internal data class LibraryShelf(val tracks: List<Track>, val albums: List<Album>)
@@ -301,8 +346,7 @@ class NetworkRepository(
     internal suspend fun tracksForPlaylist(ids: List<String>): List<Track> = withContext(Dispatchers.IO) {
         if (ids.isEmpty()) return@withContext emptyList()
         val request = JSONObject().put("op", "tracks_by_ids").put("ids", JSONArray(ids))
-        val rows = mirrorQuery(request) as? JSONArray
-        if (rows == null) ids.mapNotNull(::getTrack) else mirrorRows(rows, ::mirrorTrack)
+        mirrorTracks(request) ?: ids.mapNotNull(::getTrack)
     }
 
     private fun publishMirror(stats: JSONObject) {
@@ -368,8 +412,7 @@ class NetworkRepository(
     /** 按歌手查询曲库曲目：优先走 Rust `tf-core` 同源简繁与合唱拆词索引，未命中或无原生库时回退内存过滤。 */
     fun tracksForArtist(artistName: String, artistId: String = ""): List<Track> {
         val snapTracks = _library.value.tracks
-        val indexed = mirrorQuery(JSONObject().put("op", "artist_tracks").put("name", artistName))
-        if (indexed is JSONArray) return mirrorRows(indexed, ::mirrorTrack)
+        mirrorTracks(JSONObject().put("op", "artist_tracks").put("name", artistName))?.let { return it }
         val handle = ensureRustLibraryHandle()
         if (handle != 0L && artistName.isNotBlank()) {
             val res = TfCoreBridge.tracksByArtistJson(handle, artistName)
@@ -403,6 +446,7 @@ class NetworkRepository(
 
     @Volatile private var homeAllowed = true
     val canUseHomeControl get() = homeAllowed
+    internal val isOffline get() = routeStatusProvider().kind == RouteKind.Offline
     private val homeGeneration = AtomicLong()
     val liveClient = LiveEventClient(scope = scope) { if (homeAllowed) resolveConnection() else null }
     val liveState: StateFlow<LiveSnapshot> = liveClient.state
@@ -433,15 +477,28 @@ class NetworkRepository(
 
     private val syncMutex = Mutex()
     private val syncGeneration = AtomicLong(0L)
-    private val lyricsCache = ConcurrentHashMap<String, List<LyricLine>>()
+    internal data class Words(val lines: List<LyricLine>, val from: String, val choice: String, val origin: String)
+    private val lyricsCache = ConcurrentHashMap<String, Words>()
+    private val failedLyrics = ConcurrentHashMap.newKeySet<String>()
+    private val failedOffsets = ConcurrentHashMap.newKeySet<String>()
+    internal fun words(id: String) = lyricsCache[id]
+    internal fun lyricsFailed(id: String) = id in failedLyrics
+    internal fun offsetFailed(id: String) = id in failedOffsets
+    internal fun retryLyrics(id: String) {
+        failedLyrics.remove(id)
+        getLyrics(id)
+        _dataRevision.update { it + 1 }
+    }
     private val lyricOffsetsCache = ConcurrentHashMap<String, Long>()
-    private val commentsCache = ConcurrentHashMap<String, List<CommentItem>>()
+    private val commentsStore = CommentsCacheStore()
     private val chartsCache = ConcurrentHashMap<String, List<ChartBoard>>()
     private val searchCache = ConcurrentHashMap<String, List<Track>>()
+    // 写入前发出的目录请求不能在创建、改名或删除成功后把旧清单盖回来。
+    private val playlistRevision = AtomicLong()
     private val playlistTracksCache = ConcurrentHashMap<String, List<Track>>()
+    private val stalePlaylists = ConcurrentHashMap.newKeySet<String>()
     private val playlistEntryRefMap = ConcurrentHashMap<String, String>()
-    private val inflightLyrics = ConcurrentHashMap.newKeySet<String>()
-    private val inflightComments = ConcurrentHashMap.newKeySet<String>()
+    private val inflightLyrics = ConcurrentHashMap<String, Any>()
     private val inflightCharts = ConcurrentHashMap.newKeySet<String>()
 
     private fun encodePathSegment(raw: String): String =
@@ -453,9 +510,29 @@ class NetworkRepository(
         }
     }
 
+    private fun playlistKeys(ids: Collection<String>): Set<String> {
+        val keys = ids.filterTo(mutableSetOf()) { it.isNotBlank() }
+        if (keys.isEmpty()) return emptySet()
+        _library.value.playlists.forEach { list ->
+            if (list.id in keys && list.guid.isNotBlank()) keys += list.guid
+            if (list.guid in keys && list.id.isNotBlank()) keys += list.id
+        }
+        return keys
+    }
+
+    internal fun isPlaylistTracksStale(playlistId: String): Boolean =
+        playlistKeys(listOf(playlistId)).any { it in stalePlaylists }
+
+    internal fun clearPlaylistTracksStale(playlistId: String) {
+        stalePlaylists.removeAll(playlistKeys(listOf(playlistId)))
+    }
+
     /** 歌单曲目独立存入 playlistTracksCache，绝不污染全局 _library.tracks（防止在线曲/失效曲混入曲库统计与流重写）。 */
     fun cachePlaylistTracks(playlistId: String, tracks: List<Track>, totalCount: Int = tracks.size) {
+        val keys = playlistKeys(listOf(playlistId))
         playlistTracksCache[playlistId] = tracks
+        keys.forEach { if (it != playlistId) playlistTracksCache.remove(it) }
+        stalePlaylists.removeAll(keys)
         _library.update { snap ->
             snap.copy(
                 playlists = snap.playlists.map { pl ->
@@ -472,6 +549,17 @@ class NetworkRepository(
 
     fun getCachedPlaylistTracks(playlistId: String): List<Track> = playlistTracksCache[playlistId].orEmpty()
 
+    /** 标记歌单曲目需向服务端重读：只清内存曲目缓存，不清空也不持久化空 trackIds，断网时可退回现有列表。 */
+    internal fun invalidatePlaylistTracks(ids: Set<String>) {
+        val keys = playlistKeys(ids)
+        if (keys.isEmpty()) return
+        playlistRevision.incrementAndGet()
+        keys.forEach {
+            playlistTracksCache.remove(it)
+            stalePlaylists.add(it)
+        }
+    }
+
     fun streamRefForTrackId(trackId: String): String =
         if (trackId.toLongOrNull() != null) trackId else "online:${trackId.removePrefix("online:")}"
 
@@ -481,8 +569,14 @@ class NetworkRepository(
         lyricOffsetsCache[trackId] = offsetMs
         val numId = trackId.toLongOrNull() ?: return
         scope.launch {
-            val (baseUrl, token) = resolveConnection() ?: return@launch
-            apiService.updateLyricOffset(baseUrl, token, numId, offsetMs)
+            val result = resolveConnection()?.let { (baseUrl, token) ->
+                apiService.updateLyricOffset(baseUrl, token, numId, offsetMs)
+            }
+            result?.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
+            if (lyricOffsetsCache[trackId] == offsetMs) {
+                if (result?.getOrNull() == true) failedOffsets.remove(trackId) else failedOffsets.add(trackId)
+                _dataRevision.update { it + 1 }
+            }
         }
     }
 
@@ -502,34 +596,48 @@ class NetworkRepository(
 
     override fun getLyrics(trackId: String): List<LyricLine> {
         if (_simulation.value.forceInstrumental) return emptyList()
-        lyricsCache[trackId]?.let { return it }
-        if (inflightLyrics.add(trackId)) {
+        lyricsCache[trackId]?.let { return it.lines }
+        if (trackId in failedLyrics) return emptyList()
+        val request = Any()
+        if (inflightLyrics.putIfAbsent(trackId, request) == null) {
             scope.launch {
                 try {
-                    val (baseUrl, token) = resolveConnection() ?: return@launch
+                    val (baseUrl, token) = checkNotNull(resolveConnection())
                     val numericId = trackId.toLongOrNull()
-                    val res = apiService.getLyrics(
-                        baseUrl = baseUrl,
-                        token = token,
-                        trackId = numericId,
+                    val payload = apiService.getLyrics(
+                        baseUrl = baseUrl, token = token, trackId = numericId,
                         onlineKey = if (numericId == null) trackId.removePrefix("online:") else null,
-                    )
-                    res.onSuccess { payload ->
-                        lyricsCache[trackId] = LyricsParser.parse(payload.lrc, payload.translation)
-                        lyricOffsetsCache[trackId] = payload.offsetMs
+                    ).getOrThrow()
+                    val words = parseWords(payload)
+                    if (inflightLyrics.remove(trackId, request)) {
+                        lyricsCache[trackId] = words
+                        lyricOffsetsCache.putIfAbsent(trackId, payload.offsetMs)
+                        _dataRevision.update { it + 1 }
+                    }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    if (inflightLyrics.remove(trackId, request)) {
+                        failedLyrics.add(trackId)
                         _dataRevision.update { it + 1 }
                     }
                 } finally {
-                    inflightLyrics.remove(trackId)
+                    inflightLyrics.remove(trackId, request)
                 }
             }
         }
         return emptyList()
     }
 
-    /** 切换歌词来源后立即覆盖内存缓存并触发界面刷新。 */
-    fun replaceLyrics(trackId: String, rawLyrics: String) {
-        lyricsCache[trackId] = LyricsParser.parse(rawLyrics, null)
+    private fun parseWords(payload: LyricsPayload) = Words(
+        LyricsParser.parse(payload.lrc, payload.translation), payload.from, payload.choice, payload.origin,
+    )
+
+    /** 切换来源后旧请求即使晚到也不能覆盖用户的选择。 */
+    fun replaceLyrics(trackId: String, payload: LyricsPayload) {
+        inflightLyrics.remove(trackId)
+        failedLyrics.remove(trackId)
+        lyricsCache[trackId] = parseWords(payload)
         _dataRevision.update { it + 1 }
     }
 
@@ -556,35 +664,123 @@ class NetworkRepository(
         )
     }
 
+    /** 读取歌曲热评状态：区分加载中、已就绪、暂无热评（含设置关闭）与网络/5xx 失败可重试。 */
+    fun getCommentsStateForTrack(track: Track): TalkUiState {
+        val onlineKey = if (track.id.toLongOrNull() == null || !isLibraryTrack(track)) {
+            resolveOnlineKeyForTrack(track)
+        } else null
+        val cacheKey = track.id
+        commentsStore.stateOf(cacheKey)?.let { return it }
+        if (track.title.isBlank() && onlineKey.isNullOrBlank()) {
+            return TalkUiState(status = TalkLoadStatus.Empty, items = emptyList(), off = false)
+        }
+        if (resolveConnection() == null) return TalkUiState(status = TalkLoadStatus.Failed)
+        fetchCommentsInternal(
+            cacheKey = cacheKey,
+            title = track.title,
+            artist = track.artist,
+            onlineKey = onlineKey,
+        )
+        return TalkUiState(status = TalkLoadStatus.Loading)
+    }
+
+    /** 没取到热评时由用户点一下重新加载。 */
+    fun retryCommentsForTrack(track: Track) {
+        val onlineKey = if (track.id.toLongOrNull() == null || !isLibraryTrack(track)) {
+            resolveOnlineKeyForTrack(track)
+        } else null
+        if (track.title.isBlank() && onlineKey.isNullOrBlank()) return
+        val cacheKey = track.id
+        val gen = commentsStore.retry(cacheKey) ?: return
+        _dataRevision.update { it + 1 }
+        launchCommentsFetch(
+            cacheKey = cacheKey,
+            gen = gen,
+            title = track.title,
+            artist = track.artist,
+            onlineKey = onlineKey,
+        )
+    }
+
+    /** 播放页换到别的歌再回来、或重新打开播放页时，把上次没取到的热评再取一次；同一首停着不动时不调用。 */
+    fun retryFailedCommentsForPlayer(track: Track) {
+        val onlineKey = if (track.id.toLongOrNull() == null || !isLibraryTrack(track)) {
+            resolveOnlineKeyForTrack(track)
+        } else null
+        if (track.title.isBlank() && onlineKey.isNullOrBlank()) return
+        val cacheKey = track.id
+        if (commentsStore.stateOf(cacheKey)?.status != TalkLoadStatus.Failed) return
+        val gen = commentsStore.retry(cacheKey) ?: return
+        _dataRevision.update { it + 1 }
+        launchCommentsFetch(
+            cacheKey = cacheKey,
+            gen = gen,
+            title = track.title,
+            artist = track.artist,
+            onlineKey = onlineKey,
+        )
+    }
+
+    /** 热评设置变更后清空缓存，让播放页与 MV 立刻按最新开关重读。 */
+    fun clearCommentsCache() {
+        commentsStore.clear()
+        _dataRevision.update { it + 1 }
+    }
+
     private fun fetchCommentsInternal(
         cacheKey: String,
         title: String,
         artist: String,
         onlineKey: String?,
     ): List<CommentItem> {
-        commentsCache[cacheKey]?.let { return it }
+        commentsStore.cachedItems(cacheKey)?.let { return it }
         if (title.isBlank() && onlineKey.isNullOrBlank()) return emptyList()
-        if (inflightComments.add(cacheKey)) {
-            scope.launch {
-                try {
-                    val (baseUrl, token) = resolveConnection() ?: return@launch
-                    val res = apiService.getComments(
-                        baseUrl = baseUrl,
-                        token = token,
-                        title = title,
-                        artist = artist,
-                        onlineKey = onlineKey,
-                    )
-                    res.onSuccess { list ->
-                        commentsCache[cacheKey] = list
-                        _dataRevision.update { it + 1 }
-                    }
-                } finally {
-                    inflightComments.remove(cacheKey)
+        val gen = commentsStore.tryBeginFetch(cacheKey) ?: return emptyList()
+        launchCommentsFetch(
+            cacheKey = cacheKey,
+            gen = gen,
+            title = title,
+            artist = artist,
+            onlineKey = onlineKey,
+        )
+        return emptyList()
+    }
+
+    private fun launchCommentsFetch(
+        cacheKey: String,
+        gen: Long,
+        title: String,
+        artist: String,
+        onlineKey: String?,
+    ) {
+        scope.launch {
+            try {
+                val (baseUrl, token) = resolveConnection() ?: run {
+                    if (commentsStore.recordFailure(cacheKey, gen, retryable = true)) _dataRevision.update { it + 1 }
+                    return@launch
                 }
+                val res = apiService.getCommentsPage(
+                    baseUrl = baseUrl,
+                    token = token,
+                    title = title,
+                    artist = artist,
+                    onlineKey = onlineKey,
+                )
+                val updated = res.fold(
+                    onSuccess = { page -> commentsStore.recordSuccess(cacheKey, gen, page) },
+                    onFailure = { err ->
+                        if (err is kotlinx.coroutines.CancellationException) throw err
+                        val status = (err as? com.trackferry.nativeapp.network.HttpStatusException)?.statusCode ?: 0
+                        commentsStore.recordFailure(cacheKey, gen, retryable = status == 0 || status >= 500)
+                    },
+                )
+                if (updated) {
+                    _dataRevision.update { it + 1 }
+                }
+            } finally {
+                commentsStore.finishFetch(cacheKey, gen)
             }
         }
-        return emptyList()
     }
 
     override fun getCharts(platform: String): List<ChartBoard> {
@@ -636,68 +832,162 @@ class NetworkRepository(
         return searchLocalTracks(q)
     }
 
-    override fun toggleFavorite(trackId: String) {
-        val targetTrack = getTrack(trackId)
-        writeFavorite(trackId, targetTrack, targetTrack?.isFavorite != true)
-    }
+    /**
+     * 绑定账号、服务器、沙盒和使用模式。重试、批量及先建后加都沿用这次身份。
+     * 地址由服务端推送更新，家庭控制在重新确认身份时会短暂关闭，都不算换了身份。
+     */
+    internal inner class ListSession {
+        private val identity = identity()
+        private fun identity() = serverConfigProvider().let { listOf(it.deviceToken, it.serverId, it.isSandboxMode, listeningProvider()) }
+        fun current() = identity == identity()
 
-    override fun setFavorite(track: Track, enabled: Boolean) {
-        writeFavorite(track.id, getTrack(track.id) ?: track, enabled)
-    }
+        fun checkCurrent() = check(current()) { "服务端或账号已切换，请重新打开" }
 
-    private fun writeFavorite(trackId: String, targetTrack: Track?, nextFav: Boolean) {
-        val generation = syncGeneration.get()
-        scope.launch(Dispatchers.IO) {
-            favoriteWrites.withLock {
-                if (generation != syncGeneration.get()) return@launch
-                val (baseUrl, token) = resolveConnection() ?: return@launch onWriteError("未连接服务器，收藏未修改")
-                val numericId = trackId.toLongOrNull()
-                val key = if (numericId == null) trackId.removePrefix("online:") else null
-                val result = if (nextFav) apiService.addFavorite(baseUrl, token, numericId, key, targetTrack?.title, targetTrack?.artist)
-                    else apiService.removeFavorite(baseUrl, token, numericId, key)
-                if (generation != syncGeneration.get()) return@launch
-                result.getOrElse {
-                    onWriteError(it.message ?: "收藏未确认，请刷新")
-                    _library.update { snapshot -> snapshot.copy(catalogRevision = snapshot.catalogRevision + 1) }
-                    return@launch
+        private fun connection(): Pair<String, String> {
+            checkCurrent()
+            val connection = resolveConnection() ?: error("未连接到 TrackFerry 服务端")
+            checkCurrent()
+            return connection
+        }
+
+        suspend fun request(method: String, path: String, body: JSONObject? = null): JSONObject = withContext(Dispatchers.IO) {
+            val (base, token) = connection()
+            val response = postAdminJson(base, token, method, path, body)
+            checkCurrent()
+            response.getOrThrow()
+        }
+
+        suspend fun downloadPlaylistZip(file: java.io.File) = withContext(Dispatchers.IO) {
+            val (base, token) = connection()
+            val request = okhttp3.Request.Builder().url("$base/api/client/v1/playlists/export.zip")
+                .header("Authorization", "Bearer $token").build()
+            val client = apiService.okHttpClient().newBuilder().readTimeout(40, java.util.concurrent.TimeUnit.SECONDS).build()
+            client.newCall(request).execute().use { response ->
+                checkCurrent()
+                if (!response.isSuccessful) {
+                    val message = if (response.code == 404) "当前服务端不支持导出全部歌单" else
+                        ClientApiService.extractErrorMessage(response.body?.string().orEmpty(), "导出歌单失败")
+                    error(message)
                 }
+                val body = response.body ?: error("没有收到歌单备份")
+                check(body.contentType()?.subtype == "zip") { "未收到 ZIP 歌单备份，请检查服务端版本" }
+                ensureActive()
+                body.byteStream().use { input ->
+                    file.outputStream().use { output ->
+                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                        while (true) {
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            ensureActive()
+                            checkCurrent()
+                            output.write(buffer, 0, n)
+                        }
+                    }
+                }
+                check(file.length() > 0L) { "没有收到歌单备份" }
+            }
+        }
+
+        suspend fun favoriteState(track: Track): FavoriteState {
+            val (base, token) = connection()
+            val id = if (track.id.toLongOrNull() != null) track.id else resolveOnlineKeyForTrack(track)
+            return apiService.favoriteState(base, token, id).also { checkCurrent() }
+        }
+
+        suspend fun writeFavorite(track: Track, enabled: Boolean, targets: List<String>): WriteResults = withContext(Dispatchers.IO) {
+            favoriteWrites.withLock {
+                val (baseUrl, token) = connection()
+                val trackId = track.id
+                val numericId = trackId.toLongOrNull()
+                val key = if (numericId == null) resolveOnlineKeyForTrack(track) else null
+                val result = if (enabled) apiService.addFavorite(baseUrl, token, numericId, key, track.title, track.artist, targets)
+                    else apiService.removeFavorite(baseUrl, token, numericId, key, targets)
+                checkCurrent()
+                val reply = result.getOrThrow()
+                val favorite = reply.favorite
                 syncMutex.withLock {
-                    if (generation != syncGeneration.get()) return@launch
+                    checkCurrent()
                     if (sqliteMirror != 0L && numericId != null) {
                         mirrorCall(sqliteMirror, JSONObject().put("op", "set_favorite").put("id", trackId)
-                            .put("enabled", nextFav).toString())
+                            .put("enabled", favorite).toString())
                     }
-                    if (numericId == null && targetTrack != null) {
-                        if (nextFav) onlineFavorites[trackId] = targetTrack.copy(isFavorite = true)
+                    if (numericId == null) {
+                        if (favorite) onlineFavorites[trackId] = track.copy(isFavorite = true)
                         else onlineFavorites.remove(trackId)
                     }
                     _library.update { snap -> snap.copy(
-                        tracks = snap.tracks.map { if (it.id == trackId) it.copy(isFavorite = nextFav) else it },
+                        tracks = snap.tracks.map { if (it.id == trackId) it.copy(isFavorite = favorite) else it },
                         catalogRevision = snap.catalogRevision + 1,
                     ) }
-                    confirmedFavorites.emit(trackId to nextFav)
-                    onFavoriteConfirmed(trackId, nextFav)
+                    confirmedFavorites.emit(trackId to favorite)
+                    onFavoriteConfirmed(trackId, favorite)
                     persistMirrorAsync()
                 }
+                reply.results
             }
         }
     }
 
-    /** 一次选定的曲库歌曲按显示顺序写入，保留每张歌单的反馈，纯听和家庭模式共用。 */
-    suspend fun addTracksToPlaylists(ids: List<String>, tracks: List<Track>): Result<String> = runCatching {
+    override fun toggleFavorite(trackId: String) {
+        getTrack(trackId)?.let { setFavorite(it, !it.isFavorite) }
+    }
+
+    override fun setFavorite(track: Track, enabled: Boolean) {
+        val session = ListSession()
+        scope.launch {
+            runCatching {
+                check(enabled || !session.favoriteState(track).needsChoice) { "请选择要移除的收藏位置" }
+                val results = session.writeFavorite(track, enabled, emptyList())
+                check(!results.incomplete) { results.targets.joinToString("；") { it.name + " · " + it.detail } }
+            }.onFailure { if (session.current()) onWriteError(it.message ?: "收藏未确认，请刷新") }
+        }
+    }
+
+    /** 批量保留显示顺序和每张歌单的结果。纯听模式单曲要分别调用各歌单的接口。 */
+    internal suspend fun addTracksToPlaylists(
+        ids: List<String>, tracks: List<Track>, session: ListSession = ListSession(),
+        single: Boolean = false, names: Map<String, String> = emptyMap(),
+    ): WriteResults {
         require(ids.size in 1..30) { "请选择 1 到 30 张歌单" }
-        val numbers = tracks.map { it.id.toLongOrNull()?.takeIf { id -> id > 0 } ?: error("请选择曲库歌曲") }.distinct()
-        require(numbers.size in 1..2000) { "一次请选择 1 到 2,000 首" }
-        val songs = JSONArray().apply { numbers.forEach { put(JSONObject().put("track_id", it)) } }
-        val body = JSONObject().put("ids", JSONArray(ids)).put("songs", songs)
-        val targets = confirmedWrite("POST", "/api/lists/playlist-writes/batch", body).getOrThrow().getJSONArray("targets")
-        val results = List(targets.length()) { targets.getJSONObject(it) }
-        check(results.map { it.getString("id") }.toSet() == ids.toSet()) { "未收到全部歌单的写入结果，请刷新后核对" }
-        ids.forEach { playlistTracksCache.remove(it) }
-        scope.launch { refreshPlaylists() }
-        val summary = results.joinToString("；") { it.optString("name") + " · " + it.optString("message", "未确认") }
-        check(results.all { it.optString("status") in setOf("changed", "unchanged", "queued") }) { summary }
-        summary
+        val body = JSONObject().put("ids", JSONArray(ids))
+        val results = if (single) {
+            val track = tracks.single()
+            val song = JSONObject().apply {
+                val numeric = track.id.toLongOrNull()
+                if (numeric != null) put("track_id", numeric) else {
+                    put("key", resolveOnlineKeyForTrack(track))
+                    if (homeAllowed) put("title", track.title).put("artist", track.artist).put("album", track.album)
+                }
+            }
+            if (homeAllowed) {
+                WriteResults.parse(session.request("POST", "/api/lists/playlist-writes", body.put("song", song)), ids)
+            } else WriteResults(ids.map { id ->
+                val name = names[id] ?: id
+                try {
+                    val r = session.request("POST", "/api/library/playlists/${encodePathSegment(id)}/tracks", song)
+                    WriteTarget(id, name, when {
+                        r.optBoolean("queued") -> "queued"
+                        r.getBoolean("changed") -> "changed"
+                        else -> "unchanged"
+                    })
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) {
+                    session.checkCurrent()
+                    WriteTarget(id, name, "failed", e.message ?: "加入歌单失败")
+                }
+            })
+        } else {
+            val numbers = tracks.map { it.id.toLongOrNull()?.takeIf { id -> id > 0 } ?: error("请选择曲库歌曲") }.distinct()
+            require(numbers.size in 1..2000) { "一次请选择 1 到 2,000 首" }
+            val songs = JSONArray().apply { numbers.forEach { put(JSONObject().put("track_id", it)) } }
+            WriteResults.parse(session.request("POST", "/api/lists/playlist-writes/batch", body.put("songs", songs)), ids)
+        }
+        session.checkCurrent()
+        invalidatePlaylistTracks(results.targets.filter {
+            it.status in setOf("changed", "queued") || it.added > 0 || it.queued > 0
+        }.mapTo(mutableSetOf()) { it.id })
+        scope.launch { if (session.current()) refreshPlaylists() }
+        return results
     }
 
     /** 转存任务按服务端上限分批。一次操作只能写入开始时选定的服务器。 */
@@ -750,9 +1040,17 @@ class NetworkRepository(
             song.remove("title")
             song.remove("artist")
             val reply = confirmedWrite("POST", "/api/library/playlists/${encodePathSegment(playlistId)}/tracks", song).getOrThrow()
-            if (reply.optBoolean("queued")) onWriteError("正在转存，入库后自动加入歌单")
-            else if (reply.getBoolean("changed")) {
-                if (track != null) playlistTracksCache.computeIfPresent(playlistId) { _, rows -> rows + track }
+            if (reply.optBoolean("queued")) {
+                invalidatePlaylistTracks(setOf(playlistId))
+                onWriteError("正在转存，入库后自动加入歌单")
+            } else if (reply.getBoolean("changed")) {
+                val keys = playlistKeys(listOf(playlistId))
+                if (track != null) {
+                    keys.forEach { key -> playlistTracksCache.computeIfPresent(key) { _, rows -> rows + track } }
+                    stalePlaylists.addAll(keys)
+                } else {
+                    invalidatePlaylistTracks(setOf(playlistId))
+                }
                 updatePlaylist(playlistId) { it.copy(trackIds = it.trackIds + trackId, trackCount = it.trackCount + 1) }
             }
             return
@@ -762,16 +1060,24 @@ class NetworkRepository(
         val result = TfCoreBridge.writeOutcome(response, listOf(playlistId)) ?: error("未收到歌单写入结果")
         check(result.getString("error").isBlank()) { result.getString("error") }
         if (result.optInt("queued") > 0) {
+            invalidatePlaylistTracks(setOf(playlistId))
             onWriteError("正在转存，入库后自动加入歌单")
             return
         }
         if (result.optInt("changed") > 0) {
-            if (track != null) playlistTracksCache.computeIfPresent(playlistId) { _, rows -> rows + track }
+            val keys = playlistKeys(listOf(playlistId))
+            if (track != null) {
+                keys.forEach { key -> playlistTracksCache.computeIfPresent(key) { _, rows -> rows + track } }
+                stalePlaylists.addAll(keys)
+            } else {
+                invalidatePlaylistTracks(setOf(playlistId))
+            }
             updatePlaylist(playlistId) { it.copy(trackIds = it.trackIds + trackId, trackCount = it.trackCount + 1) }
         }
     }
 
     private fun updatePlaylist(id: String, change: (Playlist) -> Playlist) {
+        playlistRevision.incrementAndGet()
         _library.update { snapshot ->
             snapshot.copy(playlists = snapshot.playlists.map { if (it.id == id || it.guid == id) change(it) else it })
         }
@@ -780,36 +1086,46 @@ class NetworkRepository(
 
     override suspend fun removeTrackFromPlaylist(playlistId: String, trackId: String) {
         val ref = playlistEntryRefMap["$playlistId|$trackId"] ?: error("未找到歌单条目标识，请刷新歌单")
-        val body = JSONObject().put("ref", ref)
-        val response = confirmedWrite("DELETE", "/api/lists/${encodePathSegment(playlistId)}/items", body).getOrThrow()
-        check(response.optBoolean("changed")) { "歌单已有变化，请刷新后再试" }
-        playlistTracksCache.computeIfPresent(playlistId) { _, rows ->
-            val index = rows.indexOfFirst { it.id == trackId }
-            if (index < 0) rows else rows.toMutableList().apply { removeAt(index) }
-        }
-        updatePlaylist(playlistId) {
-            it.copy(trackIds = it.trackIds - trackId, trackCount = (it.trackCount - 1).coerceAtLeast(0))
-        }
+        check(removePlaylistEntry(ListSession(), playlistId, ref, trackId)) { "歌单已有变化，请刷新后再试" }
     }
 
-    override suspend fun createPlaylist(name: String, description: String): Playlist {
+    internal suspend fun removePlaylistEntry(session: ListSession, playlistId: String, ref: String, trackId: String): Boolean {
+        require(ref.isNotBlank()) { "未找到歌单条目标识，请刷新歌单" }
+        val response = session.request("DELETE", "/api/lists/${encodePathSegment(playlistId)}/items", JSONObject().put("ref", ref))
+        session.checkCurrent()
+        val changed = response.opt("changed") as? Boolean ?: error("服务器未确认移除结果，请刷新歌单")
+        // 条目标识过期时歌还在，本地不能先删
+        if (!changed) return false
+        playlistEntryRefMap.remove("$playlistId|$trackId", ref)
+        invalidatePlaylistTracks(setOf(playlistId))
+        updatePlaylist(playlistId) { playlist ->
+            val ids = playlist.trackIds.toMutableList()
+            val present = ids.remove(trackId)
+            playlist.copy(trackIds = ids, trackCount = if (present) (playlist.trackCount - 1).coerceAtLeast(0) else playlist.trackCount)
+        }
+        return true
+    }
+
+    override suspend fun createPlaylist(name: String, description: String): Playlist =
+        createPlaylistAt(ListSession(), name, "local")
+
+    internal suspend fun createPlaylistAt(session: ListSession, name: String, source: String): Playlist {
         val trimmed = name.trim()
         require(trimmed.isNotEmpty()) { "请输入歌单名" }
-        val response = confirmedWrite("POST", "/api/lists", JSONObject().put("name", trimmed)).getOrThrow()
-        val id = response.optString("guid").ifBlank { response.optString("id") }
-        check(id.isNotBlank()) { "未收到歌单编号，请刷新" }
-        val playlist = Playlist(
-            id = id,
-            name = response.optString("name", trimmed),
-            description = "0 首曲目",
-            trackIds = emptyList(),
-            artwork = ClientApiService.paletteForSeed(id + trimmed),
-            updatedLabel = "刚刚创建",
-            guid = id,
-            isLocal = true,
-        )
+        val response = session.request("POST", "/api/lists", JSONObject().put("name", trimmed).put("source", source))
+        session.checkCurrent()
+        val guid = response.optString("guid").ifBlank { response.optString("id") }
+        check(guid.isNotBlank()) { "新建歌单返回缺少标识" }
+        if (!response.has("local")) response.put("local", source == "local")
+        if (!response.has("name")) response.put("name", trimmed)
+        val playlist = ClientApiService.parsePlaylistObject(response).copy(updatedLabel = "刚刚创建")
+        playlistTracksCache.remove(guid)
+        playlistTracksCache.remove(playlist.id)
+        stalePlaylists.remove(guid)
+        stalePlaylists.remove(playlist.id)
+        playlistRevision.incrementAndGet()
         _library.update { snap ->
-            snap.copy(playlists = listOf(playlist) + snap.playlists.filterNot { it.id == id })
+            snap.copy(playlists = listOf(playlist) + snap.playlists.filterNot { it.id == playlist.id || it.guid == guid })
         }
         persistMirrorAsync()
         return playlist
@@ -818,16 +1134,21 @@ class NetworkRepository(
     override suspend fun renamePlaylist(playlistId: String, name: String) {
         val trimmed = name.trim()
         require(trimmed.isNotEmpty()) { "请输入歌单名" }
-        confirmedWrite("PATCH", "/api/lists/${encodePathSegment(playlistId)}", JSONObject().put("name", trimmed)).getOrThrow()
-        updatePlaylist(playlistId) { it.copy(name = trimmed, updatedLabel = "刚刚重命名") }
+        val response = ListSession().request("PATCH", "/api/lists/${encodePathSegment(playlistId)}", JSONObject().put("name", trimmed))
+        val saved = response.optString("name").ifBlank { trimmed }
+        updatePlaylist(playlistId) { it.copy(name = saved, updatedLabel = "刚刚重命名") }
     }
 
     override suspend fun deletePlaylist(playlistId: String) {
-        confirmedWrite("DELETE", "/api/lists/${encodePathSegment(playlistId)}", null).getOrThrow()
-        playlistTracksCache.remove(playlistId)
+        ListSession().request("DELETE", "/api/lists/${encodePathSegment(playlistId)}")
+        playlistRevision.incrementAndGet()
+        playlistKeys(listOf(playlistId)).forEach {
+            playlistTracksCache.remove(it)
+            stalePlaylists.remove(it)
+        }
         playlistEntryRefMap.keys.removeAll { it.startsWith("$playlistId|") }
         _library.update { snap ->
-            snap.copy(playlists = snap.playlists.filterNot { it.id == playlistId })
+            snap.copy(playlists = snap.playlists.filterNot { it.id == playlistId || it.guid == playlistId })
         }
         persistMirrorAsync()
     }
@@ -844,6 +1165,7 @@ class NetworkRepository(
         }
 
     override suspend fun followNeteasePlaylist(linkOrId: String?, liked: Boolean): Result<NeteasePlaylist> {
+        if (!canSettingsProvider()) return Result.failure(IllegalStateException("只有管理员可以添加网易云歌单"))
         val key = if (liked) "liked" else linkOrId?.trim().orEmpty()
         if (key.isEmpty()) return Result.failure(IllegalArgumentException("请输入网易云歌单的分享链接或 ID"))
         val snap = _library.value
@@ -854,6 +1176,8 @@ class NetworkRepository(
         val list = response.optJSONObject("list") ?: response
         val id = list.optString("guid").ifBlank { list.optString("id") }
         if (id.isBlank()) return Result.failure(IllegalStateException("未收到歌单编号"))
+        playlistTracksCache.remove(id)
+        stalePlaylists.remove(id)
         val created = NeteasePlaylist(
             id = id,
             name = list.optString("name", "网易云歌单"),
@@ -877,16 +1201,17 @@ class NetworkRepository(
     }
 
     override suspend fun syncNeteasePlaylist(id: String): Result<Unit> {
+        if (!canSettingsProvider()) return Result.failure(IllegalStateException("只有管理员可以刷新网易云歌单"))
         val result = confirmedWrite("POST", "/api/lists/${encodePathSegment(id)}/sync", JSONObject()).mapCatching {
             check(it.optString("guid") == id) { "服务端未确认这张歌单" }
             check(it.optString("sync_error").isBlank()) { it.optString("sync_error") }
             it
-        }.onSuccess { playlistTracksCache.remove(id) }
+        }.onSuccess { invalidatePlaylistTracks(setOf(id)) }
         _library.update { current ->
             current.copy(
                 neteasePlaylists = current.neteasePlaylists.map { pl ->
                     if (pl.id != id) pl else result.fold(
-                        onSuccess = { pl.copy(syncedAtMs = it.optLong("synced_ms", pl.syncedAtMs), trackCount = it.optInt("trackCount", pl.trackCount), syncError = null) },
+                        onSuccess = { pl.copy(syncedAtMs = it.optLong("synced_ms", pl.syncedAtMs), trackCount = it.optInt("trackCount", pl.trackCount), syncError = null, entries = emptyList()) },
                         onFailure = { pl.copy(syncError = it.message ?: "同步失败") },
                     )
                 }
@@ -897,6 +1222,8 @@ class NetworkRepository(
 
     override suspend fun unfollowNeteasePlaylist(id: String): Result<Unit> {
         confirmedWrite("DELETE", "/api/lists/${encodePathSegment(id)}", null).getOrElse { return Result.failure(it) }
+        playlistTracksCache.remove(id)
+        stalePlaylists.remove(id)
         val rawKey = id.substringAfterLast(':')
         _library.update { current ->
             current.copy(
@@ -928,12 +1255,17 @@ class NetworkRepository(
             updatedLabel = "刚刚转存",
             trackCount = saved.optInt("trackCount", tracks.size),
         )
+        playlistRevision.incrementAndGet()
         if (tracks.isNotEmpty()) {
             playlistTracksCache[savedId] = tracks
+            clearPlaylistTracksStale(savedId)
+        } else {
+            playlistTracksCache.remove(savedId)
+            stalePlaylists.add(savedId)
         }
         _library.update { snap ->
             snap.copy(
-                playlists = listOf(playlist) + snap.playlists,
+                playlists = listOf(playlist) + snap.playlists.filterNot { it.id == savedId || it.guid == savedId },
             )
         }
         persistMirrorAsync()
@@ -1002,15 +1334,17 @@ class NetworkRepository(
         mirrorVersion = 0L
         catalogTag = ""
         lyricsCache.clear()
+        failedLyrics.clear()
+        failedOffsets.clear()
         lyricOffsetsCache.clear()
-        commentsCache.clear()
+        commentsStore.clear()
         chartsCache.clear()
         searchCache.clear()
         playlistTracksCache.clear()
+        stalePlaylists.clear()
         onlineFavorites.clear()
         playlistEntryRefMap.clear()
         inflightLyrics.clear()
-        inflightComments.clear()
         inflightCharts.clear()
         _library.value = LibrarySnapshot(cacheUsedMb = audioCacheManagerProvider()?.cacheStats?.value?.usedMb ?: 0)
         _playHistory.value = emptyList()
@@ -1150,13 +1484,24 @@ class NetworkRepository(
     /** 独立拉取全部来源歌单（飞牛音乐、Navidrome、Jellyfin、Emby、本地），不等待曲库全量分页同步。 */
     suspend fun refreshPlaylists(): Result<List<Playlist>> = withContext(Dispatchers.IO) {
         val gen = syncGeneration.get()
+        val revision = playlistRevision.get()
         val (baseUrl, token) = resolveConnection()
             ?: return@withContext Result.failure(IllegalStateException("未连接到 TrackFerry 服务端"))
         postAdminJson(baseUrl, token, "GET", "/api/library/playlists?source=all", null).map { res ->
             val allPlaylists = ClientApiService.parsePlaylistsJson(res.toString(), baseUrl)
             android.util.Log.i("TfCore", "歌单已刷新：count=${allPlaylists.size}，rawKeys=${res.names()}")
-            if (gen == syncGeneration.get() && res.optJSONArray("playlists") != null &&
-                (allPlaylists.isNotEmpty() || res.optJSONArray("unavailable").let { it == null || it.length() == 0 })) {
+            val unavailable = res.optJSONArray("unavailable")?.let { items ->
+                (0 until items.length()).mapNotNull { items.optJSONObject(it)?.optString("name")?.takeIf(String::isNotBlank) }
+            }.orEmpty()
+            if (gen == syncGeneration.get() && revision == playlistRevision.get() && res.optJSONArray("playlists") != null) {
+                val sources = ClientApiService.playlistSources(res)
+                if (allPlaylists.isEmpty() && unavailable.isNotEmpty()) {
+                    _library.update { cur ->
+                        if (gen != syncGeneration.get() || revision != playlistRevision.get()) cur
+                        else cur.copy(playlistSources = sources, unavailablePlaylists = unavailable)
+                    }
+                    return@map allPlaylists
+                }
                 val prevById = _library.value.playlists.associateBy { it.id }
                 val mergedPls = allPlaylists.map { pl ->
                     val prev = prevById[pl.id] ?: prevById[pl.guid]
@@ -1164,7 +1509,10 @@ class NetworkRepository(
                         pl.copy(trackIds = prev.trackIds)
                     } else pl
                 }
-                _library.update { cur -> cur.copy(playlists = mergedPls) }
+                _library.update { cur ->
+                    if (gen != syncGeneration.get() || revision != playlistRevision.get()) cur
+                    else cur.copy(playlists = mergedPls, playlistSources = sources, unavailablePlaylists = unavailable)
+                }
                 val handle = ensureRustLibraryHandle()
                 val plArr = res.optJSONArray("playlists")
                 if (handle != 0L && plArr != null) {
@@ -1345,30 +1693,17 @@ class NetworkRepository(
         }
     }
 
-    private suspend fun refreshLibrarySideData(gen: Long, baseUrl: String, token: String) {
-        // 顺带刷新可接力输出设备、在线音源元信息（含 Subsonic 名称/角标）与网易云关注歌单，失败不影响曲库同步结果
-        val epoch = homeGeneration.get()
-        fun current() = homeAllowed && epoch == homeGeneration.get() && gen == syncGeneration.get()
-        if (current()) {
-            liveClient.ensureRunning()
-        } else {
-            return
-        }
-        apiService.getOutputs(baseUrl, token).onSuccess { targets ->
-            publishOutputs(epoch, targets)
-        }
-        if (!current()) return
-        postAdminJson(baseUrl, token, "GET", "/api/sources", null).onSuccess { res ->
-            if (current()) {
-                SourceCatalog.learnFromSourcesJson(res.optJSONArray("sources"), whole = true)
-            }
-        }
-        // 拉取完整歌单列表（含飞牛音乐、Navidrome、Jellyfin、Emby 与本地歌单），解决 /api/client/v1/library/sync 仅返回部分本地歌单的问题
-        if (!current()) return
-        refreshPlaylists()
-        if (!current()) return
-        postAdminJson(baseUrl, token, "GET", "/api/lists/netease", null).onSuccess { res ->
-            if (!current()) return@onSuccess
+    /** 只重读关注的网易云歌单。 */
+    internal suspend fun refreshNeteasePlaylists(): Result<Unit> = withContext(Dispatchers.IO) {
+        val gen = syncGeneration.get()
+        val (baseUrl, token) = resolveConnection()
+            ?: return@withContext Result.failure(IllegalStateException("未连接到 TrackFerry 服务端"))
+        readNeteasePlaylists(baseUrl, token) { gen == syncGeneration.get() }
+    }
+
+    private suspend fun readNeteasePlaylists(baseUrl: String, token: String, current: () -> Boolean): Result<Unit> {
+        return postAdminJson(baseUrl, token, "GET", "/api/lists/netease", null).map { res ->
+            if (!current()) return@map
             val linkedFlag = if (res.has("linked")) res.optBoolean("linked", false) else null
             val arr = res.optJSONArray("lists") ?: res.optJSONArray("playlists") ?: res.optJSONArray("items")
             val parsed: List<NeteasePlaylist>? = if (arr != null) {
@@ -1401,6 +1736,31 @@ class NetworkRepository(
                 )
             }
         }
+    }
+
+    private suspend fun refreshLibrarySideData(gen: Long, baseUrl: String, token: String) {
+        // 顺带刷新可接力输出设备、在线音源元信息（含 Subsonic 名称/角标）与网易云关注歌单，失败不影响曲库同步结果
+        val epoch = homeGeneration.get()
+        fun current() = homeAllowed && epoch == homeGeneration.get() && gen == syncGeneration.get()
+        if (current()) {
+            liveClient.ensureRunning()
+        } else {
+            return
+        }
+        apiService.getOutputs(baseUrl, token).onSuccess { targets ->
+            publishOutputs(epoch, targets)
+        }
+        if (!current()) return
+        postAdminJson(baseUrl, token, "GET", "/api/sources", null).onSuccess { res ->
+            if (current()) {
+                SourceCatalog.learnFromSourcesJson(res.optJSONArray("sources"), whole = true)
+            }
+        }
+        // 拉取完整歌单列表（含飞牛音乐、Navidrome、Jellyfin、Emby 与本地歌单），解决 /api/client/v1/library/sync 仅返回部分本地歌单的问题
+        if (!current()) return
+        refreshPlaylists()
+        if (!current()) return
+        readNeteasePlaylists(baseUrl, token, ::current)
         if (!current()) return
         postAdminJson(baseUrl, token, "GET", "/api/lists/netease/mine", null).onSuccess { res ->
             if (!current()) return@onSuccess
@@ -1663,6 +2023,7 @@ class NetworkRepository(
         val list: String, val playlistId: String?, val drift: Boolean,
         /** false：列表太长，[tracks] 只是正在放的那首附近的一段 */
         val whole: Boolean = true,
+        val seekable: Boolean? = null,
     )
 
     /** 接力前取整份；给不了整份就说清楚，不能只接过来一段。 */
@@ -1687,7 +2048,7 @@ class NetworkRepository(
                 state.optLong("position_ms"), state.optString("phase"), state.optString("mode"),
                 state.optInt("volume", -1).takeIf { it in 0..100 }, state.optString("list"),
                 state.optString("playlist_id").ifBlank { null }, state.optBoolean("drift"),
-                response.optBoolean("whole", true))
+                response.optBoolean("whole", true), state.takeIf { it.has("seekable") }?.optBoolean("seekable"))
         }
     }
 

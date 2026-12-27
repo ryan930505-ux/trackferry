@@ -75,6 +75,7 @@ func newLib(t *testing.T, files map[string][]byte) (*Library, string) {
 }
 
 func TestTagsAndFileNames(t *testing.T) {
+	t.Parallel()
 	m, err := audio.ReadMeta(bytes.NewReader(flac("晴天", "周杰伦", 269)), ".flac", 0)
 	if err != nil || m.Title != "晴天" || m.Artist != "周杰伦" || m.Duration != 269*time.Second || m.Bits != 16 || m.SampleRate != 44100 {
 		t.Fatalf("flac: %+v %v", m, err)
@@ -94,6 +95,7 @@ func TestTagsAndFileNames(t *testing.T) {
 }
 
 func TestCorruptFilesDoNotPanic(t *testing.T) {
+	t.Parallel()
 	good := flac("晴天", "周杰伦", 1)
 	for _, src := range [][]byte{good, id3("a", "b"), []byte("RIFFxxxxWAVEfmt \xff\xff\xff\xff"), []byte("\x00\x00\x00\x08ftyp\xff\xff\xff\xffmoov")} {
 		for n := range len(src) {
@@ -109,6 +111,7 @@ func TestCorruptFilesDoNotPanic(t *testing.T) {
 
 // A labelled cover does not make the plain song ambiguous; two plain versions do.
 func TestAmbiguityIgnoresLabelledVersions(t *testing.T) {
+	t.Parallel()
 	l, _ := newLib(t, map[string][]byte{
 		"A/a.flac": flac("晴天", "周杰伦", 269),
 		"A/b.flac": flac("晴天 (女声治愈版)", "某歌手", 240),
@@ -127,6 +130,7 @@ func TestAmbiguityIgnoresLabelledVersions(t *testing.T) {
 }
 
 func TestScanAndLookup(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	l, dir := newLib(t, map[string][]byte{
 		"A/晴天.flac":          flac("晴天", "周杰伦", 269),
@@ -181,6 +185,7 @@ func TestScanAndLookup(t *testing.T) {
 // A track of the album with no credit at all does not wipe the album's main artist away:
 // once the album takes an empty credit it can never recover one.
 func TestAlbumKeepsItsArtistOverAnEmptyCredit(t *testing.T) {
+	t.Parallel()
 	x := newIndex([]store.TrackRow{
 		{ID: 1, Title: "晴天", Artist: "周杰伦", Album: "叶惠美", AlbumID: "7", Format: "flac"},
 		{ID: 2, Title: "轨迹", Artist: "", Album: "叶惠美", AlbumID: "7", Format: "flac"},
@@ -199,6 +204,7 @@ func TestAlbumKeepsItsArtistOverAnEmptyCredit(t *testing.T) {
 
 // A search that matches nothing as typed still finds what was meant by one misheard character.
 func TestFindToleratesAMisheardCharacter(t *testing.T) {
+	t.Parallel()
 	l, _ := newLib(t, map[string][]byte{
 		"A/a.flac": flac("乌兰巴托的夜", "洋澜一", 240),
 		"A/b.flac": flac("哭砂", "洋澜一", 250),
@@ -223,6 +229,7 @@ func TestFindToleratesAMisheardCharacter(t *testing.T) {
 }
 
 func TestEmptiedFolderKeepsTracksUntilItStaysEmpty(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	l, dir := newLib(t, map[string][]byte{"A/晴天.flac": flac("晴天", "周杰伦", 269)})
 	if err := l.Scan(ctx); err != nil || l.Size() != 1 {
@@ -265,6 +272,7 @@ func TestEmptiedFolderKeepsTracksUntilItStaysEmpty(t *testing.T) {
 }
 
 func TestForgetEmptyDropsAtOnce(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	l, dir := newLib(t, map[string][]byte{"晴天.flac": flac("晴天", "周杰伦", 269)})
 	if err := l.Scan(ctx); err != nil || l.Size() != 1 {
@@ -285,6 +293,7 @@ func TestForgetEmptyDropsAtOnce(t *testing.T) {
 
 // Some tags title a song "歌手 - 歌名": asked for by its name, it is found all the same (#44).
 func TestTitleThatCarriesTheSinger(t *testing.T) {
+	t.Parallel()
 	x := newIndex([]store.TrackRow{
 		{ID: 1, Title: "周杰伦 - 晴天", Artist: "周杰伦", Tagged: true, Format: "mp3"},
 		{ID: 2, Title: "后来 - 刘若英", Artist: "刘若英", Tagged: true, Format: "mp3"},
@@ -348,6 +357,7 @@ func TestTitleThatCarriesTheSinger(t *testing.T) {
 
 // An album lists its songs as their files are numbered, not as they came in (#43).
 func TestAlbumInFileOrder(t *testing.T) {
+	t.Parallel()
 	x := newIndex([]store.TrackRow{
 		{ID: 1, Path: "a/100 晚.mp3", Title: "晚", Album: "A", AlbumID: "1"},
 		{ID: 2, Path: "a/000 早.mp3", Title: "早", Album: "A", AlbumID: "1"},
@@ -379,6 +389,7 @@ func TestAlbumInFileOrder(t *testing.T) {
 
 // An album page may show its songs by their titles (#54): as the catalog orders names.
 func TestByTitle(t *testing.T) {
+	t.Parallel()
 	rows := []store.TrackRow{{Title: "晚风"}, {Title: "Track 10"}, {Title: "安静"}, {Title: "track 9"}, {Title: "春天"}}
 	ByTitle(rows)
 	var got []string
@@ -392,6 +403,7 @@ func TestByTitle(t *testing.T) {
 
 // 兼容 CD2/rclone 软链挂载目录、软链音频文件与防死循环软链，原生收录 .strm、HLS .m3u8 单曲与普通 .m3u8 歌单。
 func TestScanFollowsSymlinksSTRMAndM3U(t *testing.T) {
+	t.Parallel()
 	extDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(extDir, "云端晴天.flac"), flac("云端晴天", "周杰伦", 240), 0o644); err != nil {
 		t.Fatal(err)

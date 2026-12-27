@@ -10,6 +10,7 @@ import (
 )
 
 func TestHereTakesAnOnlineSongOnce(t *testing.T) {
+	t.Parallel()
 	var h here
 	n := 0
 	find := func() (stream.Opener, string, error) { n++; return nil, "歌", nil }
@@ -33,6 +34,7 @@ func TestHereTakesAnOnlineSongOnce(t *testing.T) {
 }
 
 func TestSeekAsksForAPosition(t *testing.T) {
+	t.Parallel()
 	s, tok, _ := homeServer(t)
 	for body, want := range map[string]string{`{"action":"seek"}`: "bad_position", `{"action":"seek","position":-1}`: "bad_position"} {
 		if rec := call(s.Handler(), "POST", "/api/devices/d1/control", tok, body); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), want) {

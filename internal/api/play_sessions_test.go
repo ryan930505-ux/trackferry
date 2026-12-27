@@ -84,8 +84,8 @@ func sessionServer(t *testing.T) (s *Server, web, app caller) {
 }
 
 func TestPlaySessionFlow(t *testing.T) {
-	s, web, app := sessionServer(t)
 	t.Parallel()
+	s, web, app := sessionServer(t)
 	on := obj{"online": "kuwo:1", "source": "kuwo", "title": "在线示例", "artist": "甲", "album": "辑", "duration_ms": 5}
 	source := ids(1, 99, 2, 3, 4)
 	source["songs"] = append(source["songs"].([]obj), on)
@@ -184,8 +184,8 @@ func TestPlaySessionFlow(t *testing.T) {
 
 // 放回时带上能重建整份的来源；会话重建后不知道条目号，按歌指认也能改。
 func TestPlaySessionRebuilds(t *testing.T) {
-	_, web, _ := sessionServer(t)
 	t.Parallel()
+	_, web, _ := sessionServer(t)
 	made := web.do("POST", "", obj{"key": "k", "source": obj{"type": "library"}, "track_id": 1, "mode": "order"}, 201)
 	at := "/" + made.ID
 	source := func() string { b, _ := json.Marshal(web.do("POST", at+"/restore", nil, 200).Source); return string(b) }
@@ -219,8 +219,8 @@ func TestPlaySessionRebuilds(t *testing.T) {
 }
 
 func TestPlaySessionRefusals(t *testing.T) {
-	s, web, app := sessionServer(t)
 	t.Parallel()
+	s, web, app := sessionServer(t)
 	for _, kind := range []string{"history", ""} {
 		if r := web.do("POST", "", obj{"key": "k", "source": obj{"type": kind}, "mode": "loop"}, 400); r.Error != "unsupported_source" {
 			t.Fatal(kind, r.Error)
@@ -262,8 +262,8 @@ func TestPlaySessionRefusals(t *testing.T) {
 
 // 收回之后，旧会话不能接着看：歌不再开放就只剩空条目，账号停用就连会话一起没了。
 func TestPlaySessionAfterAccessIsTakenBack(t *testing.T) {
-	s, web, app := sessionServer(t)
 	t.Parallel()
+	s, web, app := sessionServer(t)
 	id := "/" + app.do("POST", "", obj{"key": "k", "source": ids(1, 2, 3), "mode": "loop"}, 201).ID
 	if err := s.Store.DropTracks(t.Context(), []int64{2}); err != nil {
 		t.Fatal(err)

@@ -67,6 +67,7 @@ func next[T any](t *testing.T, c <-chan T) (v T) {
 
 // 「请问……」只问这一句：直接答，不说「已进入」「已退出」，也不替人开麦，勾了继续收音也一样。
 func TestTriggerAnswersOneQuestionAndEnds(t *testing.T) {
+	t.Parallel()
 	s, sp, logs, asked, _ := answering(t)
 	if !hears(s, t, "小爱同学，请问，月亮离地球多远") {
 		t.Fatal("not accepted")
@@ -95,6 +96,7 @@ func TestTriggerAnswersOneQuestionAndEnds(t *testing.T) {
 }
 
 func TestTriggerNeedsAQuestion(t *testing.T) {
+	t.Parallel()
 	s, _, _, _, _ := answering(t)
 	for _, q := range []string{"请问", "小爱同学请问", "月亮离地球多远", "我请问你"} {
 		if hears(s, t, q) {
@@ -105,6 +107,7 @@ func TestTriggerNeedsAQuestion(t *testing.T) {
 
 // 已经在对话里，「请问」只是普通的话：对话照常继续，不会变成问一句就结束。
 func TestTriggerInsideAConversationKeepsIt(t *testing.T) {
+	t.Parallel()
 	s, sp, _, asked, _ := answering(t)
 	if !hears(s, t, s.View().Config.Phrase) {
 		t.Fatal("not entered")
@@ -124,6 +127,7 @@ func TestTriggerInsideAConversationKeepsIt(t *testing.T) {
 
 // 等回答时换了个问题，只答后一个；说退出就安静地停下。
 func TestTriggerReplacesAndExitIsSilent(t *testing.T) {
+	t.Parallel()
 	s, sp, _, asked, hold := answering(t)
 	gate := make(chan struct{})
 	hold.Store(&gate)
@@ -148,6 +152,7 @@ func TestTriggerReplacesAndExitIsSilent(t *testing.T) {
 }
 
 func TestTriggersAreValidatedAndSurviveOldClients(t *testing.T) {
+	t.Parallel()
 	s, _, _ := yielding(t)
 	cfg := s.View().Config
 	if !slices.Contains(cfg.Triggers, "请问") {

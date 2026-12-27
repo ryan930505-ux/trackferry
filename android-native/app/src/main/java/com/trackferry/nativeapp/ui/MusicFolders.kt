@@ -82,6 +82,7 @@ internal fun MusicFolders(
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
     var state by remember { mutableStateOf<MusicFolderState?>(null) }
+    var library by remember { mutableStateOf<JSONObject?>(null) }
     var picking by remember { mutableStateOf(false) }
     var confirming by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -89,7 +90,9 @@ internal fun MusicFolders(
 
     LaunchedEffect(Unit) {
         try {
-            state = musicFolderState(request("GET", "/api/library", null))
+            val result = request("GET", "/api/library", null)
+            state = musicFolderState(result)
+            library = result
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -110,8 +113,14 @@ internal fun MusicFolders(
                     Text("主文件夹", color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
                 }
             }
+            MusicMainFolder(library, current, request) { result ->
+                library = result
+                state = musicFolderState(result)
+                onChanged(true)
+            }
             for (folder in current.extras) {
-                FolderLine(folder.name, folder.path, trouble(folder.error)) {
+                val count = rootCount(library, folder.name)
+                FolderLine(folder.name, folder.path, listOfNotNull(count?.let { "$it 首" }, trouble(folder.error).takeIf { it.isNotEmpty() }).joinToString(" · ")) {
                     if (confirming != folder.name) SubActionPill(
                         "移除", modifier = Modifier.semantics { contentDescription = "移除 ${folder.name}" }, enabled = !busy,
                     ) { confirming = folder.name }
@@ -157,14 +166,14 @@ internal fun MusicFolders(
 }
 
 @Composable
-private fun FolderLine(name: String, path: String, trouble: String = "", action: @Composable () -> Unit) {
+internal fun FolderLine(name: String, path: String, trouble: String = "", quiet: Boolean = false, action: @Composable () -> Unit) {
     val palette = LocalPalette.current
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceXlDp)) {
         Column(Modifier.weight(1f)) {
             Text(name, color = palette.inkBright, fontSize = DesignTokens.TypeSize.body)
             Text(path, color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
-            if (trouble.isNotEmpty()) Text(trouble, color = palette.stone, fontSize = DesignTokens.TypeSize.micro)
+            if (trouble.isNotEmpty()) Text(trouble, color = if (quiet) palette.ink3 else palette.stone, fontSize = DesignTokens.TypeSize.micro)
         }
         action()
     }
@@ -175,6 +184,8 @@ private fun FolderLine(name: String, path: String, trouble: String = "", action:
 internal fun FolderPicker(
     packaged: Boolean,
     request: suspend (method: String, path: String, body: JSONObject?) -> JSONObject,
+    addEnabled: Boolean = true,
+    add: suspend (dir: String) -> JSONObject = { request("POST", "/api/library/folder/extra", JSONObject().put("dir", it)) },
     onAdded: (JSONObject) -> Unit,
 ) {
     val palette = LocalPalette.current
@@ -213,8 +224,8 @@ internal fun FolderPicker(
         verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceLgDp)) {
         SubAddressField("文件夹路径，例如 ${if (packaged) "/vol2/1000/Live" else "/music-live"}", path) { path = it; error = "" }
         if (error.isNotEmpty()) Text(error, color = palette.bad, fontSize = DesignTokens.TypeSize.caption)
-        SubActionPill(if (busy) "请稍等…" else "添加这个文件夹", accent = true, enabled = !busy && path.isNotBlank()) {
-            run { onAdded(request("POST", "/api/library/folder/extra", JSONObject().put("dir", path.trim()))) }
+        SubActionPill(if (busy) "请稍等…" else "添加这个文件夹", accent = true, enabled = addEnabled && !busy && path.isNotBlank()) {
+            run { onAdded(add(path.trim())) }
         }
         val authorized = folders(opened?.optJSONArray("authorized"), "path")
         if (authorized.isNotEmpty()) {

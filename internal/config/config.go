@@ -21,6 +21,7 @@ type Config struct {
 	FeiniuURL     string `yaml:"feiniu_url"`
 	DataDir       string `yaml:"data_dir"`
 	MusicDir      string `yaml:"music_dir"`
+	MVDir         string `yaml:"mv_dir"`
 	// TakeoverSpeakers are (parts of) the names of speakers that may be taken over; "*" = all.
 	TakeoverSpeakers []string `yaml:"takeover_speakers"`
 	// Legacy carries the removed "devices" list so Load can warn about it. Speakers are
@@ -52,6 +53,7 @@ func (c *Config) fromEnv() {
 	set("TRACKFERRY_URL", &c.PublicBaseURL)
 	set("TRACKFERRY_FEINIU_URL", &c.FeiniuURL)
 	set("TRACKFERRY_MUSIC_DIR", &c.MusicDir)
+	set("TRACKFERRY_MV_DIR", &c.MVDir)
 	set("TRACKFERRY_FFMPEG", &c.FFmpeg)
 	set("TRACKFERRY_HOLIDAY_URL", &c.HolidayURL)
 	if n, err := strconv.Atoi(strings.TrimSpace(os.Getenv("TRACKFERRY_MP3_CACHE_MB"))); err == nil && n > 0 {

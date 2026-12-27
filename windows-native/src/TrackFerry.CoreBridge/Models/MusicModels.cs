@@ -293,7 +293,10 @@ public sealed record CommentPage(
     int? NextOffset = null,
     bool Enabled = true,
     bool Failed = false
-);
+)
+{
+    public string? FailureReason { get; init; }
+}
 
 /// <summary>
 /// 逐字歌词单字时间片。

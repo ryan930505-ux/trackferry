@@ -8,6 +8,7 @@ import (
 )
 
 func TestOnlinePlays(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(ctx, filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {

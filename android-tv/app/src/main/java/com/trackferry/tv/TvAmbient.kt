@@ -1,25 +1,26 @@
 package com.trackferry.tv
 
+import androidx.compose.runtime.DisposableEffect
 import android.graphics.Bitmap
+import android.graphics.ComposeShader
+import android.graphics.PorterDuff
+import android.os.Build
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -37,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.max
+import kotlin.math.pow
 import kotlin.math.sin
 
 /**
@@ -78,14 +80,15 @@ private fun box(src: IntArray, dst: IntArray, side: Int, r: Int, horizontal: Boo
 
 private object SoftenedCache {
     private val lock = Any()
-    private val entries = LinkedHashMap<Bitmap, ImageBitmap>(12, 0.75f, true)
+    // 原图另有按字节计的缓存，64 像素的光影不要额外留住八张大封面。
+    private val entries = java.util.WeakHashMap<Bitmap, ImageBitmap>()
 
     fun peek(cover: Bitmap): ImageBitmap? = synchronized(lock) { entries[cover] }
 
     fun put(cover: Bitmap, image: ImageBitmap) {
         synchronized(lock) {
+            if (entries.size >= 8) entries.keys.firstOrNull()?.let { entries.remove(it) }
             entries[cover] = image
-            while (entries.size > 8) entries.remove(entries.keys.first())
         }
     }
 }
@@ -93,55 +96,20 @@ private object SoftenedCache {
 /** The softened cover, worked out off the main thread and cached across focus moves. */
 @Composable
 internal fun rememberSoftened(cover: Bitmap?): ImageBitmap? {
-    var soft by remember { mutableStateOf<Pair<Bitmap?, ImageBitmap?>>(null to null) }
+    var soft by remember { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(cover) {
-        if (cover == null) { soft = null to null; return@LaunchedEffect }
+        if (cover == null) { soft = null; return@LaunchedEffect }
         SoftenedCache.peek(cover)?.let { cached ->
-            soft = cover to cached
+            soft = cached
             return@LaunchedEffect
         }
         val made = withContext(Dispatchers.Default) {
             runCatching { softened(cover).asImageBitmap() }.getOrNull()
         }
         if (made != null) SoftenedCache.put(cover, made)
-        soft = cover to made
+        soft = made
     }
-    return soft.second
-}
-
-/**
- * Keeps the motion from costing smoothness. The moving light and the breathing cover are the only
- * things that redraw every frame; when this television cannot keep up with them (frames slower
- * than about 36 a second for two seconds running) they stop for the rest of the run and the stage
- * stays still. Focus, lyrics and the spectrum keep moving: they are what the viewer acts on.
- */
-internal object Motion {
-    private const val WINDOW = 120
-    private const val SLOW_NS = 28_000_000L
-    private const val WARMUP_NS = 4_500_000_000L
-    private val state = kotlinx.coroutines.flow.MutableStateFlow(false)
-    val calm: kotlinx.coroutines.flow.StateFlow<Boolean> = state
-    private var frames = 0
-    private var total = 0L
-    private var warmUpUntil = 0L
-
-    /** 标记应用冷启动时间，启动前 4.5 秒内的偶发帧抖动不误判为低端机降级。 */
-    fun markLaunch() {
-        warmUpUntil = System.nanoTime() + WARMUP_NS
-    }
-
-    /** One frame drawn [ns] after the one before it. */
-    fun frame(ns: Long) {
-        if (state.value) return
-        if (warmUpUntil != 0L && System.nanoTime() < warmUpUntil) return
-        if (ns > 250_000_000L) { frames = 0; total = 0; return } // hidden or paused, not slow
-        frames++; total += ns
-        if (frames < WINDOW) return
-        if (total / frames > SLOW_NS) state.value = true
-        frames = 0; total = 0
-    }
-
-    internal fun reset() { state.value = false; frames = 0; total = 0; warmUpUntil = 0L }
+    return soft
 }
 
 private class CachedStageBrushes {
@@ -149,22 +117,35 @@ private class CachedStageBrushes {
     var color: Color = Color.Unspecified
     var primaryGlow: Brush? = null
     var secondaryGlow: Brush? = null
+    var pulseGlow: Brush? = null
 
-    fun ensure(size: Size, primary: Color) {
+    fun ensure(size: Size, primary: Color, focus: Offset) {
+        if (size.isEmpty()) return
         if (this.size == size && this.color == primary && primaryGlow != null) return
         this.size = size
         this.color = primary
         val secondary = shiftHue(primary, 36f)
-        primaryGlow = Brush.radialGradient(
+        pulseGlow = Brush.radialGradient(listOf(primary.copy(alpha = .20f), Color.Transparent),
+            Offset(size.width * focus.x, size.height * focus.y), size.width * .44f)
+        val primaryBrush = Brush.radialGradient(
             listOf(primary.copy(alpha = .78f), primary.copy(alpha = .34f), Color.Transparent),
             center = Offset(size.width * .84f, size.height * .05f),
             radius = size.width * .88f,
         )
-        secondaryGlow = Brush.radialGradient(
+        val secondaryBrush = Brush.radialGradient(
             listOf(secondary.copy(alpha = .50f), secondary.copy(alpha = .18f), Color.Transparent),
             center = Offset(size.width * .16f, size.height * .96f),
             radius = size.width * .84f,
         )
+        // 旧版硬件加速不支持合并两个同类着色器，保留原来的两次绘制。
+        if (Build.VERSION.SDK_INT >= 28) {
+            primaryGlow = ShaderBrush(ComposeShader((primaryBrush as ShaderBrush).createShader(size),
+                (secondaryBrush as ShaderBrush).createShader(size), PorterDuff.Mode.SRC_OVER))
+            secondaryGlow = null
+        } else {
+            primaryGlow = primaryBrush
+            secondaryGlow = secondaryBrush
+        }
     }
 }
 
@@ -175,11 +156,12 @@ private class CachedStageBrushes {
  * - 未播歌时彻底停掉 60fps 空转循环，播歌时按 ~24fps 优雅推进慢速漂移光影。
  */
 @Composable
-internal fun AmbientStage(cover: Bitmap?, tone: Color, playing: Boolean, modifier: Modifier = Modifier, focus: Offset = Offset(.30f, .40f)) {
+internal fun AmbientStage(cover: Bitmap?, tone: Color, playing: Boolean, modifier: Modifier = Modifier, focus: Offset = Offset(.30f, .40f), sample: Boolean = true) {
     val soft = rememberSoftened(cover)
     val rich = remember(tone) { enrichStageTone(tone) }
-    val calm by Motion.calm.collectAsState()
+    val calm = !LocalGlassEffects.current
     val washState = animateColorAsState(rich, if (calm) androidx.compose.animation.core.snap() else tween(520), label = "stage tone")
+    DisposableEffect(washState) { PageLight.wash = washState; onDispose { } }
 
     val driftState = remember { mutableFloatStateOf(0f) }
     val pulseState = remember { mutableFloatStateOf(0f) }
@@ -188,7 +170,7 @@ internal fun AmbientStage(cover: Bitmap?, tone: Color, playing: Boolean, modifie
     val currSoft = remember { mutableStateOf<ImageBitmap?>(null) }
     val softFade = remember { Animatable(1f) }
     LaunchedEffect(soft, calm) {
-        if (currSoft.value === soft) return@LaunchedEffect
+        if (currSoft.value === soft && !calm) return@LaunchedEffect
         if ((currSoft.value == null && soft == null) || calm) {
             prevSoft.value = null
             currSoft.value = soft
@@ -202,37 +184,16 @@ internal fun AmbientStage(cover: Bitmap?, tone: Color, playing: Boolean, modifie
         prevSoft.value = null
     }
 
-    // 仅在正在播放且未降级时运行漂移与低音呼吸，空闲浏览零后台帧开销
-    LaunchedEffect(playing, calm) {
-        if (calm || !playing) {
-            pulseState.floatValue = 0f
-            return@LaunchedEffect
-        }
-        val frame = FloatArray(Spectrum.BANDS)
-        var last = 0L
-        var lastEmit = 0L
-        while (true) {
-            withFrameNanos { now ->
-                if (last != 0L) {
-                    val step = now - last
-                    Motion.frame(step)
-                    if (now - lastEmit >= 40_000_000L) {
-                        val dt = minOf(now - lastEmit, 80_000_000L) / 1e9f
-                        driftState.floatValue += dt
-                        val low = if (Spectrum.now(frame)) (frame[0] + frame[1] + frame[2] + frame[3]) / 4f else 0f
-                        val p = pulseState.floatValue
-                        pulseState.floatValue = p + (low - p) * if (low > p) .38f else .10f
-                        lastEmit = now
-                    }
-                } else {
-                    lastEmit = now
-                }
-                last = now
-            }
-        }
+    LaunchedEffect(playing, calm) { if (calm || !playing) pulseState.floatValue = 0f }
+    MotionTick(playing && !calm, interval = 40_000_000L, sample = sample, maxStep = 80_000_000L) { dt ->
+        driftState.floatValue += dt
+        val low = spectrum()?.let { (it[0] + it[1] + it[2] + it[3]) / 4f } ?: 0f
+        val p = pulseState.floatValue
+        val blend = if (low > p) .38f else .10f
+        pulseState.floatValue = p + (low - p) * if (motion.tier == MotionTier.Reduced) 1f - (1f - blend).pow(dt / .04f) else blend
     }
 
-    val glowCache = remember { CachedStageBrushes() }
+    val glowCache = remember(focus) { CachedStageBrushes() }
     Box(
         modifier.fillMaxSize().drawWithCache {
             val leftScrim = Brush.horizontalGradient(
@@ -244,32 +205,30 @@ internal fun AmbientStage(cover: Bitmap?, tone: Color, playing: Boolean, modifie
                 startY = size.height * .55f,
             )
             onDrawBehind {
+                if (size.isEmpty()) return@onDrawBehind
                 drawRect(StageVoid)
-                val drift = driftState.floatValue
                 val sf = softFade.value
                 val ps = prevSoft.value
                 val cs = currSoft.value
-                if (sf < 1f && ps != null) flow(ps, drift, alpha = .38f * (1f - sf))
-                if (cs != null) flow(cs, drift, alpha = .38f * sf)
+                if (sf < 1f && ps != null) flow(ps, driftState.floatValue, alpha = .38f * (1f - sf))
+                if (cs != null) flow(cs, driftState.floatValue, alpha = .38f * sf)
 
                 val wash = washState.value
-                glowCache.ensure(size, wash)
+                glowCache.ensure(size, wash, focus)
                 glowCache.primaryGlow?.let { drawRect(it) }
                 glowCache.secondaryGlow?.let { drawRect(it) }
 
                 val pulse = pulseState.floatValue
                 if (pulse > 0.02f) {
                     val light = Offset(size.width * focus.x, size.height * focus.y)
-                    val radius = size.width * (.44f + .05f * pulse)
-                    drawCircle(
-                        Brush.radialGradient(listOf(wash.copy(alpha = .20f * pulse), Color.Transparent), light, radius),
-                        radius = radius,
-                        center = light,
-                    )
+                    scale(1f + .05f / .44f * pulse, light) {
+                        glowCache.pulseGlow?.let { drawCircle(it, size.width * .44f, light, alpha = pulse) }
+                    }
                 }
 
-                drawRect(leftScrim)
-                drawRect(bottomScrim)
+                // 完全透明的区域不必混合，仍按整屏坐标计算渐变。
+                drawRect(leftScrim, size = Size(size.width * .58f, size.height))
+                drawRect(bottomScrim, Offset(0f, size.height * .55f), Size(size.width, size.height * .45f))
             }
         },
     )
@@ -294,15 +253,16 @@ private fun DrawScope.flow(image: ImageBitmap, t: Float, alpha: Float = 1f) {
 /** A cover lifted off the stage: a coloured glow beneath it, a fine light rim. */
 @Composable
 internal fun GlowCover(seed: String, bitmap: Bitmap?, tone: Color, modifier: Modifier, radius: Int = 18, glow: Dp = 34.dp) {
-    Box(modifier.drawBehind {
+    Box(modifier.drawWithCache {
         val spread = glow.toPx()
-        drawRoundRect(Brush.radialGradient(listOf(tone.copy(alpha = .55f), tone.copy(alpha = .18f), Color.Transparent),
-            Offset(size.width / 2, size.height * .58f), max(size.width, size.height) * .5f + spread),
-            Offset(-spread, -spread * .6f), Size(size.width + spread * 2, size.height + spread * 2.2f))
-        // A soft shadow falling below, made of gradient so it has no edge.
-        drawOval(Brush.radialGradient(listOf(Color.Black.copy(alpha = .28f), Color.Transparent),
-            Offset(size.width / 2, size.height * .96f), size.width * .55f),
-            Offset(-size.width * .05f, size.height * .72f), Size(size.width * 1.1f, size.height * .5f))
+        val light = Brush.radialGradient(listOf(tone.copy(alpha = .55f), tone.copy(alpha = .18f), Color.Transparent),
+            Offset(size.width / 2, size.height * .58f), max(size.width, size.height) * .5f + spread)
+        val shadow = Brush.radialGradient(listOf(Color.Black.copy(alpha = .28f), Color.Transparent),
+            Offset(size.width / 2, size.height * .96f), (size.width * .55f).coerceAtLeast(.01f))
+        onDrawBehind {
+            drawRoundRect(light, Offset(-spread, -spread * .6f), Size(size.width + spread * 2, size.height + spread * 2.2f))
+            drawOval(shadow, Offset(-size.width * .05f, size.height * .72f), Size(size.width * 1.1f, size.height * .5f))
+        }
     }) {
         FerryCover(seed, bitmap, Modifier.fillMaxSize(), radius)
     }
@@ -312,19 +272,20 @@ internal fun GlowCover(seed: String, bitmap: Bitmap?, tone: Color, modifier: Mod
 @Composable
 internal fun BassDot(modifier: Modifier, playing: Boolean) {
     val level = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(playing) {
-        val frame = FloatArray(Spectrum.BANDS)
-        while (playing || level.floatValue > .01f) {
-            withFrameNanos { }
-            val low = if (playing && Spectrum.now(frame)) (frame[0] + frame[1] + frame[2]) / 3f else 0f
-            level.floatValue += (low - level.floatValue) * if (low > level.floatValue) .4f else .08f
-        }
-        level.floatValue = 0f
+    var fading by remember(playing) { mutableStateOf(!playing && level.floatValue > .01f) }
+    MotionTick(playing || fading) { dt ->
+        val low = if (playing) spectrum()?.let { (it[0] + it[1] + it[2]) / 3f } ?: 0f else 0f
+        val blend = if (low > level.floatValue) .4f else .08f
+        level.floatValue += (low - level.floatValue) * if (motion.tier != MotionTier.Full) 1f - (1f - blend).pow(dt * motion.hz) else blend
+        if (!playing && level.floatValue <= .01f) { level.floatValue = 0f; fading = false }
     }
-    Canvas(modifier) {
-        val l = level.floatValue
+    Box(modifier.drawWithCache {
         val r = size.minDimension / 2
-        drawCircle(Brush.radialGradient(listOf(Accent.copy(alpha = .30f + .45f * l), Color.Transparent), center, r * (1.0f + .9f * l)), r * (1.0f + .9f * l))
-        drawCircle(if (playing) Accent else Muted, r * .34f)
-    }
+        val light = Brush.radialGradient(listOf(Accent, Color.Transparent), Offset(size.width / 2, size.height / 2), r.coerceAtLeast(1f))
+        onDrawBehind {
+            val l = level.floatValue
+            scale(1f + .9f * l) { drawCircle(light, r, alpha = .30f + .45f * l) }
+            drawCircle(if (playing) Accent else Muted, r * .34f)
+        }
+    })
 }

@@ -28,9 +28,10 @@ if [ -n "${OWNER}" ] && [ "$(id -u)" = "0" ]; then
     chown -R "${OWNER}" "${TRIM_PKGVAR}" 2>/dev/null
 fi
 
-# 记下缓存目录和音乐文件夹，平时起停时 cmd/main 从这里读。
+# 记下缓存目录、音乐文件夹和 MV 文件夹，平时起停时 cmd/main 从这里读。
 printf '%s\n' "${wizard_cache_dir:-}" > "${TRIM_PKGVAR}/cache_dir" 2>/dev/null
 printf '%s\n' "${wizard_music_dir:-}" > "${TRIM_PKGVAR}/music_dir" 2>/dev/null
+printf '%s\n' "${wizard_mv_dir:-}" > "${TRIM_PKGVAR}/mv_dir" 2>/dev/null
 # IPv6 开关：只有明确选了 true 才打开，其余一律只监听 IPv4（见 cmd/main 的 listen_host）。
 [ "${wizard_ipv6:-false}" = "true" ] && echo on > "${TRIM_PKGVAR}/ipv6" 2>/dev/null || rm -f "${TRIM_PKGVAR}/ipv6" 2>/dev/null
 

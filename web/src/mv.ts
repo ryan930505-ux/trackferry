@@ -74,6 +74,13 @@ export function sharpness(width: number, height: number): string {
   return `${short}p`;
 }
 
+/** 手机横屏看这个比例的视频时，默认要不要铺满屏宽（上下略裁）。竖版、4:3，或铺满裁掉超过四分之一时默认完整画面。 */
+export function autoCropMV(videoRatio: number, viewRatio: number): boolean {
+  if (!(videoRatio > 1.4) || !(viewRatio > 1)) return false;
+  const keep = Math.min(videoRatio / viewRatio, viewRatio / videoRatio);
+  return 1 - keep <= 0.25;
+}
+
 /** 正在别的设备上放着的同一首歌。 */
 export interface Far {
   name: string;

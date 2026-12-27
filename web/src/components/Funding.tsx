@@ -1,3 +1,4 @@
+import { scrollBehavior } from '../nav';
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { Funding as FundingData, Partner } from '../api';
 import { useBrand } from '../brand';
@@ -116,7 +117,7 @@ export function Funding({ crew }: { crew: ReactNode }) {
           {f && (next ? <em>离「{next.title}」还差 <b className="num">{yuan(next.at - f.raised)}</b></em> : <em>全部解锁，开工！</em>)}
         </span>
         {f && next && <span className="fund-pct" title={`「${next.title}」的进度`}><small>这一程</small><b className="num">{Math.floor((f.raised / next.at) * 100)}%</b></span>}
-        <button type="button" className="fund-cta" onClick={() => { setOpen(true); setTimeout(() => document.querySelector('.fund-crew')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60); }}>
+        <button type="button" className="fund-cta" onClick={() => { setOpen(true); setTimeout(() => document.querySelector('.fund-crew')?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' }), 60); }}>
           <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M12 20.5s-7.5-4.4-7.5-10.2A4.3 4.3 0 0 1 12 7.6a4.3 4.3 0 0 1 7.5 2.7c0 5.8-7.5 10.2-7.5 10.2z" /></svg>
           赞赏一程
         </button>

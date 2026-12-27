@@ -1,8 +1,10 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 
@@ -11,13 +13,8 @@ import (
 	"trackferry/internal/store"
 )
 
-// Skip pretty printing large directory and queue payloads.
-func writeFolderJSON(w http.ResponseWriter, value any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	if err := json.NewEncoder(w).Encode(value); err != nil {
-		logErr("写入目录响应失败", "folders", err)
-	}
+func writeFolderJSON(w http.ResponseWriter, r *http.Request, value any) {
+	sendList(w, r, func(dst io.Writer, _ func() error) error { return json.NewEncoder(dst).Encode(value) })
 }
 
 type folderTreeNodeView struct {
@@ -62,7 +59,7 @@ func (s *Server) writeFoldersTree(w http.ResponseWriter, r *http.Request) {
 			InheritedExcluded: inherited,
 		})
 	}
-	writeFolderJSON(w, map[string]any{
+	writeFolderJSON(w, r, map[string]any{
 		"enabled":         enabled,
 		"available":       ft.Available,
 		"root_id":         ft.RootID,
@@ -164,11 +161,10 @@ func (s *Server) writeFolderDetail(w http.ResponseWriter, r *http.Request, mapTr
 		InheritedExcluded: inheritedFrom != nil,
 	}
 
-	writeFolderJSON(w, map[string]any{
+	fields := map[string]any{
 		"folder":                         folderView,
 		"breadcrumbs":                    detail.Breadcrumbs,
 		"children":                       children,
-		"tracks":                         mapTracks(view, detail.Tracks),
 		"list_id":                        listID,
 		"playback_id":                    lists.FolderPlaybackKey(detail.Folder.ID, playbackRecursive),
 		"listening":                      listening,
@@ -176,7 +172,53 @@ func (s *Server) writeFolderDetail(w http.ResponseWriter, r *http.Request, mapTr
 		"inherited_random_excluded_from": inheritedFrom,
 		"resume":                         resume,
 		"about":                          s.listAbout(ctx, lists.List{ID: listID}, nil, nil),
+	}
+	if len(detail.Tracks) <= folderBatchSize {
+		fields["tracks"] = mapTracks(view, detail.Tracks)
+		writeFolderJSON(w, r, fields)
+		return
+	}
+	// 整层只取一次快照。tracks 是原来按键名排序的最后一项，分批编码后仍与旧响应逐字节相同。
+	sendList(w, r, func(dst io.Writer, flush func() error) error {
+		return writeFolderBatches(ctx, dst, flush, fields, detail.Tracks, func(rows []store.TrackRow) any { return mapTracks(view, rows) })
 	})
+}
+
+const folderBatchSize = 256
+
+func writeFolderBatches(ctx context.Context, w io.Writer, flush func() error, fields map[string]any, rows []store.TrackRow, convert func([]store.TrackRow) any) error {
+	header, err := json.Marshal(fields)
+	if err != nil {
+		return err
+	}
+	prefix := append(header[:len(header)-1], `,"tracks":[`...)
+	if _, err = w.Write(prefix); err != nil {
+		return err
+	}
+	for first := true; len(rows) > 0; first = false {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		size := min(folderBatchSize, len(rows))
+		data, err := json.Marshal(convert(rows[:size]))
+		if err != nil {
+			return err
+		}
+		rows = rows[size:]
+		if len(rows) > 0 {
+			data[len(data)-1] = ','
+		}
+		if _, err = w.Write(data[1:]); err != nil {
+			return err
+		}
+		if first {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+	}
+	_, err = io.WriteString(w, "}\n")
+	return err
 }
 
 func (s *Server) libraryFolderDetail(w http.ResponseWriter, r *http.Request) {

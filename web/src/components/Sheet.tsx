@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 let locks = 0;
@@ -16,9 +16,12 @@ const pulled = (e: React.PointerEvent, from: { x: number; y: number }) => turned
 export function Sheet({ title, onClose, children, footer, className = '' }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; className?: string }) {
   const box = useRef<HTMLDialogElement>(null);
   const pull = useRef<{ x: number; y: number; id: number } | null>(null);
-  useEffect(() => {
-    box.current!.showModal();
-    return lockScroll();
+  useLayoutEffect(() => {
+    const dialog = box.current!;
+    dialog.showModal();
+    const unlock = lockScroll();
+    // 从 DOM 移除前先关闭，浏览器才会把焦点还给打开它的按钮。
+    return () => { dialog.close(); unlock(); };
   }, []);
   const move = (e: React.PointerEvent) => {
     if (pull.current?.id !== e.pointerId) return;

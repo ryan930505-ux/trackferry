@@ -438,11 +438,11 @@ func (j *Jellyfin) row(it item) library.Row {
 	}
 	switch {
 	case it.ID == "" || strings.TrimSpace(it.Name) == "":
-		return library.Row{Skip: "broken", Name: name}
+		return library.Row{GUID: it.ID, FilePath: it.Path, Skip: "broken", Name: name}
 	case strings.Contains(strings.ToLower(codec), "dts"):
-		return library.Row{Skip: "dts", Name: name}
+		return library.Row{GUID: it.ID, FilePath: it.Path, Skip: "dts", Name: name}
 	case f == "":
-		return library.Row{Skip: "format", Name: name}
+		return library.Row{GUID: it.ID, FilePath: it.Path, Skip: "format", Name: name}
 	}
 	artist := strings.Join(it.Artists, "/")
 	if artist == "" {

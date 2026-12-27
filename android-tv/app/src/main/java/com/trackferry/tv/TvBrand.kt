@@ -117,15 +117,15 @@ internal object TvBrand {
 }
 
 @Composable
-internal fun rememberTvBrandPainter(animate: Boolean = false): Painter {
+internal fun rememberTvBrandPainter(animate: Boolean = false, video: Boolean = false): Painter {
     val brand by TvBrand.state.collectAsState()
     if (brand.preset == "custom") {
         val bmp = brand.customMark
         if (bmp != null) return remember(bmp) { BitmapPainter(bmp.asImageBitmap()) }
     }
     val spec = TvBrand.presets[brand.preset]
-    if (animate && spec != null) {
-        val calm by Motion.calm.collectAsState()
+    if (animate && spec != null && stageVisible(!video && LocalMvHost.current?.show != null)) {
+        val calm = !LocalGlassEffects.current
         if (!calm) {
             val context = LocalContext.current
             val atlas = remember(context, spec) { TvBrand.atlas(context, spec.atlas) }

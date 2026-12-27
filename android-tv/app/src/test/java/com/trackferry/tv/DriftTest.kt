@@ -98,9 +98,12 @@ class DriftTest {
     }
 
     @Test
-    fun onlyAScreenThatCannotKeepUpStopsTheDrift() {
+    fun onlyAScreenThatCannotKeepUpReducesDriftRate() {
         val usual = 16_666_667L
-        fun after(step: Long, period: Long = usual) = DriftPace().apply { repeat(400) { frame(step, period) } }.slow.value
+        fun after(step: Long, period: Long = usual) = Motion().apply {
+            configure(MotionMode.Auto, false, true, 1e9f / period)
+            repeat(400) { frame(step) }
+        }.tier != MotionTier.Full
         assertFalse(after(usual))
         assertTrue(after(40_000_000L))
         assertFalse("24 帧的输出本来就这么慢", after(41_666_667L, 41_666_667L))

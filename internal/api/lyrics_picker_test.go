@@ -64,6 +64,7 @@ func (f fakeSubsonicLyricProvider) Lyrics(_ context.Context, c online.Candidate)
 }
 
 func TestLyricsPickerSubsonicFallbackTitleSearch(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s, admin := newServer(t)
 	s.Library = library.New(t.TempDir(), s.Store, s.Log)
@@ -115,6 +116,7 @@ func TestLyricsPickerSubsonicFallbackTitleSearch(t *testing.T) {
 }
 
 func TestAnalyzeLyricsFormats(t *testing.T) {
+	t.Parallel()
 	fmt1, label1, trans1, lines1, prev1 := analyzeLyrics("[00:01.00]第一句\n[00:01.00]First line\n[00:05.00]第二句")
 	if fmt1 != "lrc" || label1 != "逐行·含翻译" || !trans1 || lines1 != 3 || prev1 == "" {
 		t.Fatalf("unexpected bilingual lrc: %s %s %v %d %q", fmt1, label1, trans1, lines1, prev1)
@@ -130,6 +132,7 @@ func TestAnalyzeLyricsFormats(t *testing.T) {
 }
 
 func TestLyricsPickerCandidatesAndChoice(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	musicDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(musicDir, "晴天.mp3"), []byte("ID3demo"), 0o644); err != nil {
@@ -250,6 +253,7 @@ func TestLyricsPickerCandidatesAndChoice(t *testing.T) {
 }
 
 func TestOnlineLyricsChoiceKeepsOriginal(t *testing.T) {
+	t.Parallel()
 	s, admin := newServer(t)
 	s.Library = library.New(t.TempDir(), s.Store, s.Log)
 	s.Router = &routing.Router{Library: s.Library, Online: online.New(s.Log, nil)}
@@ -283,6 +287,7 @@ func (c cancelLyricProvider) Lyrics(ctx context.Context, cand online.Candidate) 
 }
 
 func TestOnlineLyricsTimeoutPlainNotStored(t *testing.T) {
+	t.Parallel()
 	// 1. online.ByName 分支：超时拿到纯文本应返回给用户，但不存库；正常问完只有纯文本则照旧存库
 	t.Run("ByName超时纯文本不存库", func(t *testing.T) {
 		s, admin := newServer(t)

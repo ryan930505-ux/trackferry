@@ -939,7 +939,10 @@ public sealed record PartnerRecord(
     int AmountFen,
     int Count,
     string FirstAt,
-    string LastAt);
+    string LastAt)
+{
+    public static bool IsFounder(int boarded) => boarded is >= 1 and <= 50;
+}
 
 /// <summary>
 /// 赞赏进度与同路人清单（1:1 对齐 Go GET /api/about/funding）。

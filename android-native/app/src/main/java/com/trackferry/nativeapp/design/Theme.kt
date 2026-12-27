@@ -16,6 +16,8 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.invalidateDraw
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.launch
 
 val LocalPalette = staticCompositionLocalOf { DesignTokens.NightPalette }
@@ -40,20 +42,15 @@ private class TrackFerryPressNode(
 
     override fun onAttach() {
         coroutineScope.launch {
-            interactionSource.interactions.collect { interaction ->
+            interactionSource.interactions.filterIsInstance<PressInteraction>().collectLatest { interaction ->
                 when (interaction) {
-                    is PressInteraction.Press -> {
-                        launch {
-                            pressAmount.animateTo(1f, animationSpec = tween(durationMillis = 80))
-                        }
-                    }
+                    is PressInteraction.Press -> pressAmount.animateTo(1f, tween(80))
                     is PressInteraction.Release, is PressInteraction.Cancel -> {
-                        launch {
-                            pressAmount.animateTo(
-                                targetValue = 0f,
-                                animationSpec = spring(dampingRatio = 0.72f, stiffness = 560f),
-                            )
+                        // 列表轻点可能同帧按下和松开。只给确认的点击补半程，不影响回调时机。
+                        if (interaction is PressInteraction.Release && pressAmount.value < 0.5f) {
+                            pressAmount.animateTo(0.5f, tween(40))
                         }
+                        pressAmount.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 560f))
                     }
                 }
             }

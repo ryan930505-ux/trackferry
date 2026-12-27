@@ -10,6 +10,7 @@ import (
 
 // 平台出错时给人看的原因：能说清的说清，写好的中文原因原样给，带地址的不给。
 func TestDescribeSaysWhatWentWrong(t *testing.T) {
+	t.Parallel()
 	var syn error
 	if err := json.Unmarshal([]byte("<html>"), &struct{}{}); err != nil {
 		syn = fmt.Errorf("search: %w", err)

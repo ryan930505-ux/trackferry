@@ -217,7 +217,7 @@ func (s *Service) RecordPlaylistProgress(ctx context.Context, id string, p store
 		if !ok && strings.HasPrefix(id, libFolderPrefix) {
 			return nil
 		}
-		if ok && t.GUID == "" {
+		if ok && !t.Remote() {
 			p.TrackPath = t.ListPath()
 		}
 	}

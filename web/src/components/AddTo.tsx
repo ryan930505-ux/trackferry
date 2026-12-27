@@ -150,7 +150,9 @@ export function AddToSheet({ song, songs, title, onClose, onDone, say }: { song?
   const groups = new Map<string, ListInfo[]>();
   for (const item of selected) {
     const key = item.name.trim().replace(/\s+/g, ' ').toLowerCase();
-    groups.set(key, [...(groups.get(key) ?? []), item]);
+    const group = groups.get(key);
+    if (group) group.push(item);
+    else groups.set(key, [item]);
   }
   const failed = report?.targets.filter((target) => target.status === 'failed').map((target) => target.id) ?? [];
   const close = () => {

@@ -40,7 +40,7 @@ internal fun EqPresets(chosen: String, modifier: Modifier = Modifier, focus: Foc
                        onLook: (String?) -> Unit = {}, onChoose: (String) -> Unit) {
     var looking by remember { mutableStateOf<String?>(null) }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        EQ_PRESETS.chunked(4).forEach { row ->
+        EQ_PRESETS.chunked(if (LocalCarFrame.current?.slim == true) 2 else 4).forEach { row ->
             Row(Modifier.fillMaxWidth()) {
                 row.forEach { p ->
                     TvButton(

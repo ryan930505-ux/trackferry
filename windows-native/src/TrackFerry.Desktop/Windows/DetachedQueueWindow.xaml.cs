@@ -158,11 +158,13 @@ public sealed partial class DetachedQueueWindow : Window
             QueueItemsStack.Children.Add(paging);
         }
 
-        for (var i = 0; i < store.Queue.Count; i++)
+        var tracks = store.Queue.ToArray();
+        var current = store.CurrentQueueIndex;
+        if (tracks.Length == 0) return;
+        Controls.VirtualRows.AddTo(QueueItemsStack, tracks.Length, idx =>
         {
-            var t = store.Queue[i];
-            var idx = i;
-            var isCurrent = store.CurrentQueueIndex == i;
+            var t = tracks[idx];
+            var isCurrent = current == idx;
 
             var grid = new Grid { ColumnSpacing = 10, Padding = new Thickness(10, 7, 8, 7) };
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -254,8 +256,8 @@ public sealed partial class DetachedQueueWindow : Window
                 RenderQueueList();
             };
 
-            QueueItemsStack.Children.Add(rowCard);
-        }
+            return rowCard;
+        });
     }
 
     private void OnSelectQueueTabClick(object sender, RoutedEventArgs e) { _showQueue = true; UpdateTabVisual(); }

@@ -307,7 +307,40 @@
                     </StackPanel>
                 </Expander>
 
-                <!-- 6. 来源顺序 -->
+                <!-- 6. MV 文件夹（旧服务端没有这些接口时不显示） -->
+                <Expander x:Name="MvFoldersLibrary" Visibility="Collapsed" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" CornerRadius="14" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}">
+                    <Expander.Header>
+                        <Grid Padding="0,6" ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                                <FontIcon Glyph="&#xE714;" FontSize="15" Foreground="{ThemeResource TfStoneHiBrush}" />
+                                <StackPanel Spacing="1">
+                                    <TextBlock Text="MV 文件夹" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TfInkBrush}" />
+                                    <TextBlock Text="和歌放在一起的不用加" FontSize="11.5" Foreground="{ThemeResource TfInk3Brush}" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                            </StackPanel>
+                            <TextBlock x:Name="MvFolderStateText" Grid.Column="1" Text="" HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="12.5" Foreground="{ThemeResource TfInk2Brush}" Margin="0,0,8,0" />
+                            <TextBlock x:Name="MvFolderDeniedText" Grid.Row="1" Grid.ColumnSpan="2" Text="" FontSize="12" Foreground="{ThemeResource TfInk2Brush}" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed" />
+                        </Grid>
+                    </Expander.Header>
+                    <StackPanel Spacing="12" Padding="4,4">
+                        <TextBlock x:Name="MvFolderAutoNoteText" Text="" FontSize="12" Foreground="{ThemeResource TfInk2Brush}" TextWrapping="Wrap" Visibility="Collapsed" />
+                        <StackPanel x:Name="MvFolderRows" Spacing="8" />
+                        <Button x:Name="MvFolderAddBtn" Content="添加文件夹" Click="OnAddMvFolderClick" CornerRadius="10" Padding="12,7" HorizontalAlignment="Left" />
+                        <TextBlock x:Name="MvFolderDeployNoteText" Text="" FontSize="12" Foreground="{ThemeResource TfInk2Brush}" TextWrapping="Wrap" Visibility="Collapsed" />
+                        <TextBlock x:Name="MvFolderNoteText" Text="" FontSize="12" Foreground="{ThemeResource TfInk2Brush}" TextWrapping="Wrap" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" />
+                        <TextBlock x:Name="MvFolderErrorText" Text="" FontSize="12" Foreground="{ThemeResource TfBadBrush}" TextWrapping="Wrap" Visibility="Collapsed" AutomationProperties.LiveSetting="Assertive" />
+                    </StackPanel>
+                </Expander>
+
+                <!-- 7. 来源顺序 -->
                 <Expander x:Name="LibraryOrderExpander" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" CornerRadius="14" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}">
                     <Expander.Header>
                         <Grid Padding="0,6" ColumnSpacing="16">

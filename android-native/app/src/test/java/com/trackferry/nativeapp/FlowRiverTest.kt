@@ -7,9 +7,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
@@ -24,12 +26,15 @@ import com.trackferry.nativeapp.design.ThemePreset
 import com.trackferry.nativeapp.design.TrackFerryTheme
 import com.trackferry.nativeapp.ui.FlowRecord
 import com.trackferry.nativeapp.ui.FlowVerticalRiverStage
+import com.trackferry.nativeapp.ui.LocalTabActive
 import com.trackferry.nativeapp.ui.buildFlowLanes
 import com.trackferry.nativeapp.ui.flowLight
 import com.trackferry.nativeapp.ui.flowOfCommand
 import com.trackferry.nativeapp.ui.flowOfLive
 import com.trackferry.nativeapp.ui.flowOfPush
+import com.trackferry.nativeapp.ui.flowParts
 import com.trackferry.nativeapp.ui.flowPhase
+import com.trackferry.nativeapp.ui.flowSecs
 import com.trackferry.nativeapp.ui.flowProbes
 import com.trackferry.nativeapp.ui.flowOfRun
 import com.trackferry.nativeapp.ui.flowRows
@@ -199,6 +204,18 @@ class FlowRiverTest {
     }
 
     @Test
+    fun restoringTheVolumeIsStillPlayedAndTimesCountFromTheTakeover() {
+        val done = """[{"step":"stop1","at_ms":100,"ok":true},{"step":"play","at_ms":200,"ok":true},{"step":"confirmed","at_ms":1200,"ok":true},{"step":"restore","at_ms":1400,"ok":true}]"""
+        val r = flowOfPush(run(library, s = done), { null }, { "" })
+        assertEquals("放过了", flowPhase(r, r.totalMs.toFloat()))
+        assertEquals("恢复音量", r.steps.last().label)
+        val parts = flowParts(r).associate { it.label to flowSecs(it.toMs - it.fromMs) }
+        // 接管算到确认在播，出声是恢复音量后再留 0.9 秒
+        assertEquals(mapOf("接管" to "1.2", "出声" to "1.1"), parts)
+        assertEquals("2.3", flowSecs(r.totalMs))
+    }
+
+    @Test
     fun askedSourceShowsItsSongWithTheTranslatedTitle() {
         val probes = flowProbes(org.json.JSONArray("""[{"name":"netease","state":"hit","ms":90,"candidates":[
             {"title":"Night Ferry (Live)","artist":"灯塔","detail":"版本不对"},{"title":"Night Ferry","also":"夜航船","artist":"灯塔"}]},
@@ -215,7 +232,73 @@ class FlowRiverTest {
         assertEquals("c5", f.id)
         assertFalse(f.decided)
         assertEquals(listOf("kuwo"), f.probes.filter { it.asked }.map { it.sourceKey })
-        assertEquals("正在查找", flowPhase(f, 700f))
+        assertEquals("正在问酷我", flowPhase(f, 700f))
+    }
+
+    @Test
+    fun landingAndReturningShowCurrentTimeOnTheFirstFrame() {
+        rule.mainClock.autoAdvance = false
+        val r = push(library).copy(open = true, phase = "playing", elapsedMs = 0L, phaseAtMs = 1000L, durationMs = 0L)
+        var stage by mutableStateOf(0f)
+        var active by mutableStateOf(true)
+        var time = 13_000L
+        var reads = 0
+        rule.setContent {
+            CompositionLocalProvider(LocalTabActive provides active) {
+                TrackFerryTheme(ThemePreset.Night) {
+                    FlowVerticalRiverStage(r, { stage }, emptyList(), reducedMotion = true,
+                        serverNowMs = { reads++; time }, modifier = Modifier.fillMaxWidth().height(DesignTokens.Layout.flowStageDp))
+                }
+            }
+        }
+        rule.mainClock.advanceTimeBy(100)
+        assertEquals(0, reads)
+        // 手动时钟下先通知 Compose 状态已变，只推进实际显示的第一帧。
+        fun nextFrame(change: () -> Unit) {
+            rule.runOnIdle(change)
+            Snapshot.sendApplyNotifications()
+            rule.mainClock.advanceTimeByFrame()
+        }
+        nextFrame { stage = r.totalMs.toFloat() }
+        rule.onNodeWithText("0:12").assertExists()
+        assertEquals(1, reads)
+        nextFrame { active = false }
+        rule.mainClock.advanceTimeBy(3000)
+        assertEquals(1, reads)
+        time = 16_000L
+        nextFrame { active = true }
+        rule.onNodeWithText("0:15").assertExists()
+        assertEquals(2, reads)
+    }
+
+    @Test
+    fun stillRiverKeepsPlaybackTimeWithoutRedrawingTheFish() {
+        rule.mainClock.autoAdvance = false
+        val r = push(library).copy(open = true, phase = "playing", elapsedMs = 1000L, phaseAtMs = 1000L, durationMs = 0L)
+        var time = 2000L
+        var reads = 0
+        lateinit var view: View
+        rule.setContent {
+            view = LocalView.current
+            TrackFerryTheme(ThemePreset.Night) {
+                FlowVerticalRiverStage(r, { r.totalMs.toFloat() }, emptyList(), reducedMotion = true,
+                    serverNowMs = { reads++; time }, modifier = Modifier.fillMaxWidth().height(DesignTokens.Layout.flowStageDp))
+            }
+        }
+        fun frame(): Bitmap {
+            val b = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+            rule.runOnUiThread { view.draw(android.graphics.Canvas(b)) }
+            return b
+        }
+        rule.mainClock.advanceTimeBy(100)
+        rule.onNodeWithText("0:02").assertExists()
+        val first = frame()
+        rule.mainClock.advanceTimeBy(500)
+        assertTrue(first.sameAs(frame()))
+        time += 1000L
+        rule.mainClock.advanceTimeBy(600)
+        rule.onNodeWithText("0:03").assertExists()
+        assertTrue("只需要按秒读时钟，实际 $reads 次", reads in 2..3)
     }
 
     @Test

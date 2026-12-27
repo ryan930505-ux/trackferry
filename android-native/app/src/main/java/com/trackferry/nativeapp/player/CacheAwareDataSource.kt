@@ -44,18 +44,18 @@ class CacheAwareDataSourceFactory(
             fileDataSource = FileDataSource(),
             upstream = defaultFactory.createDataSource(),
             cacheResolver = { dataSpec ->
-                val uriStr = dataSpec.uri.toString()
-                val reqQuality = AudioCacheManager.extractQualityFromUri(uriStr)
-                cacheResolver(dataSpec.uri)
-                    ?: dataSpec.key?.takeIf { it.isNotBlank() }?.let { rawKey ->
-                        val parts = rawKey.split("@@", limit = 2)
-                        if (parts.size == 2) {
-                            resolvedCacheManager?.getCompleteFile(parts[0], parts[1])
-                        } else {
-                            resolvedCacheManager?.getCompleteFile(rawKey, reqQuality)
-                        }
-                    }
-                    ?: resolvedCacheManager?.getCompleteFileByUri(uriStr)
+                val key = dataSpec.key
+                val uri = dataSpec.uri.toString()
+                when {
+                    // 本机文件已经选定，拖动或重试仍由 DefaultDataSource 打开同一路径。
+                    dataSpec.uri.scheme == "file" -> null
+                    // 明确指定音质时，即使没命中也不能按无音质的 URL 找到另一份文件。
+                    key != null && "@@" in key -> resolvedCacheManager?.getCompleteFile(
+                        key.substringBeforeLast("@@"), key.substringAfterLast("@@"))
+                    else -> cacheResolver(dataSpec.uri)
+                        ?: key?.let { resolvedCacheManager?.getCompleteFile(it, AudioCacheManager.extractQualityFromUri(uri)) }
+                        ?: resolvedCacheManager?.getCompleteFileByUri(uri)
+                }
             },
             tokenProvider = resolvedTokenProvider,
         )

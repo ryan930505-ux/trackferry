@@ -9,12 +9,22 @@ using TrackFerry.CoreBridge.State;
 using TrackFerry.CoreBridge.Models;
 using TrackFerry.Desktop.Controls;
 using TrackFerry.Desktop.Services;
+using TrackFerry.Desktop.ViewModels;
 
 namespace TrackFerry.Desktop.Pages;
 
 public sealed partial class LibraryPage
 {
-    private FolderTreePayload? _folderTree;
+    private FolderTreeIndex? _treeIndex;
+    private FolderTreePayload? _folderTree
+    {
+        get => _treeIndex?.Tree;
+        set
+        {
+            if (!ReferenceEquals(value, _treeIndex?.Tree))
+                _treeIndex = value == null ? null : new FolderTreeIndex(value);
+        }
+    }
     private FolderDetailPayload? _folderDetail;
     private string _activeFolderId = "";
     private string _folderChildSort = "name";
@@ -145,17 +155,10 @@ public sealed partial class LibraryPage
 
     private void ExpandAncestorsInTree(string activeId)
     {
-        if (_folderTree == null) return;
-        var byId = _folderTree.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
-        if (!string.IsNullOrWhiteSpace(_folderTree.RootId))
-            _expandedFolders.Add(_folderTree.RootId);
-        var cur = activeId;
-        while (!string.IsNullOrWhiteSpace(cur) && byId.TryGetValue(cur, out var node))
-        {
-            if (!string.IsNullOrWhiteSpace(node.ParentId))
-                _expandedFolders.Add(node.ParentId);
-            cur = node.ParentId;
-        }
+        if (_treeIndex == null) return;
+        if (!string.IsNullOrWhiteSpace(_treeIndex.Tree.RootId))
+            _expandedFolders.Add(_treeIndex.Tree.RootId);
+        _treeIndex.AddPath(activeId, _expandedFolders, includeSelf: false);
     }
 
     private static UIElement BuildOpticalPlayGlyph(double size, Brush fill)
@@ -338,67 +341,18 @@ public sealed partial class LibraryPage
     private void RenderFolderTreeList()
     {
         FolderTreeStack.Children.Clear();
-        if (_folderTree == null || !_folderTree.Available) return;
-
-        var dirTotal = Math.Max(0, _folderTree.Nodes.Count - (_folderTree.MultiSource ? 1 : 0));
-        var byId = _folderTree.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
-        var childrenMap = _folderTree.Nodes
-            .Where(n => !string.IsNullOrWhiteSpace(n.ParentId))
-            .GroupBy(n => n.ParentId, StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.Ordinal);
-
+        if (_treeIndex == null || !_treeIndex.Tree.Available) return;
+        var tree = _treeIndex.Tree;
+        var dirTotal = Math.Max(0, tree.Nodes.Count - (tree.MultiSource ? 1 : 0));
         var activePath = new HashSet<string>(StringComparer.Ordinal);
-        var walkUp = _activeFolderId;
-        while (!string.IsNullOrWhiteSpace(walkUp) && byId.TryGetValue(walkUp, out var anc))
-        {
-            activePath.Add(walkUp);
-            walkUp = anc.ParentId;
-        }
-
+        _treeIndex.AddPath(_activeFolderId, activePath);
         var term = FolderTreeFilterBox.Text?.Trim() ?? "";
-        HashSet<string>? allow = null;
-        var hitCount = 0;
-        if (!string.IsNullOrEmpty(term))
-        {
-            allow = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var n in _folderTree.Nodes)
-            {
-                if (n.Name.Contains(term, StringComparison.OrdinalIgnoreCase))
-                {
-                    hitCount++;
-                    var cur = n.Id;
-                    while (!string.IsNullOrWhiteSpace(cur) && byId.TryGetValue(cur, out var hit))
-                    {
-                        allow.Add(cur);
-                        cur = hit.ParentId;
-                    }
-                }
-            }
-        }
+        var flatRows = _treeIndex.Rows(term, _expandedFolders, out var hitCount);
         FolderTreeSummaryText.Text = string.IsNullOrEmpty(term) ? $"共 {dirTotal:N0} 个目录" : $"命中 {hitCount:N0} 个目录";
 
         var p = _services.ThemeManager.CurrentPalette;
-        var flatRows = new List<(FolderNodeItem Node, int Depth, bool HasKids, bool IsOpen)>();
-        void Collect(string id, int depth)
-        {
-            if (!byId.TryGetValue(id, out var node)) return;
-            if (allow != null && !allow.Contains(id)) return;
-            var kids = childrenMap.TryGetValue(id, out var list)
-                ? list.Where(c => allow == null || allow.Contains(c.Id)).ToList()
-                : new List<FolderNodeItem>();
-            var isOpen = !string.IsNullOrEmpty(term) || _expandedFolders.Contains(id);
-            flatRows.Add((node, depth, kids.Count > 0, isOpen));
-            if (isOpen)
-            {
-                foreach (var child in kids) Collect(child.Id, depth + 1);
-            }
-        }
-
-        if (!string.IsNullOrWhiteSpace(_folderTree.RootId))
-            Collect(_folderTree.RootId, 0);
-
         var shownCount = Math.Min(flatRows.Count, _folderTreeRenderLimit);
-        for (var rowIdx = 0; rowIdx < shownCount; rowIdx++)
+        var rows = VirtualRows.AddTo(FolderTreeStack, shownCount, rowIdx =>
         {
             var (node, depth, hasKids, isOpen) = flatRows[rowIdx];
             var id = node.Id;
@@ -534,8 +488,8 @@ public sealed partial class LibraryPage
 
             rowHost.Children.Add(rowGrid);
             rowBorder.Child = rowHost;
-            FolderTreeStack.Children.Add(rowBorder);
-        }
+            return rowBorder;
+        });
 
         if (flatRows.Count > shownCount)
         {
@@ -555,23 +509,20 @@ public sealed partial class LibraryPage
             };
             FolderTreeStack.Children.Add(moreBtn);
         }
-        RestoreTreeFocus();
-    }
-
-    private void RestoreTreeFocus()
-    {
-        if (_treeFocusId is not { } id) return;
+        if (_treeFocusId is not { } focusId) return;
         _treeFocusId = null;
-        var want = (_treeFocusArrow ? "arrow:" : "row:") + id;
-        foreach (var row in FolderTreeStack.Children.OfType<Border>())
+        var index = flatRows.FindIndex(0, shownCount, r => r.Node.Id == focusId);
+        var want = (_treeFocusArrow ? "arrow:" : "row:") + focusId;
+        if (index < 0) return;
+        DispatcherQueue.TryEnqueue(() =>
         {
-            if (row.Child is not Grid host || host.Children.FirstOrDefault() is not Grid grid) continue;
+            if (FolderTreeStack.Children.FirstOrDefault() != rows ||
+                rows.GetOrCreateElement(index) is not Border { Child: Border { Child: Grid host } } ||
+                host.Children.FirstOrDefault() is not Grid grid) return;
             var target = grid.Children.OfType<Button>().FirstOrDefault(b => Equals(b.Tag, want))
-                ?? grid.Children.OfType<Button>().FirstOrDefault(b => Equals(b.Tag, "row:" + id));
-            if (target == null) continue;
-            DispatcherQueue.TryEnqueue(() => target.Focus(FocusState.Programmatic));
-            return;
-        }
+                ?? grid.Children.OfType<Button>().FirstOrDefault(b => Equals(b.Tag, "row:" + focusId));
+            target?.Focus(FocusState.Programmatic);
+        });
     }
 
     private void RenderFolderDetail(FolderDetailPayload detail)
@@ -778,8 +729,9 @@ public sealed partial class LibraryPage
             FolderChildrenSection.Visibility = Visibility.Visible;
             var cols = _folderColumns;
             var childCountShown = Math.Min(detail.Children.Count, _folderChildRenderLimit);
-            for (var start = 0; start < childCountShown; start += cols)
+            VirtualRows.AddTo(FolderChildrenStack, (childCountShown + cols - 1) / cols, row =>
             {
+                var start = row * cols;
                 var rowGrid = new Grid { ColumnSpacing = 16 };
                 for (var c = 0; c < cols; c++)
                     rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -851,8 +803,8 @@ public sealed partial class LibraryPage
                     Grid.SetColumn(cardHost, c);
                     rowGrid.Children.Add(cardHost);
                 }
-                FolderChildrenStack.Children.Add(rowGrid);
-            }
+                return rowGrid;
+            });
             if (detail.Children.Count > childCountShown)
             {
                 var moreChildrenBtn = new Button
@@ -982,11 +934,13 @@ public sealed partial class LibraryPage
 
     private void OnFolderTrackRightTapped(object sender, Microsoft.UI.Xaml.Input.RightTappedRoutedEventArgs args)
     {
-        if (FolderTracksList.SelectionMode != ListViewSelectionMode.None || !_services.MvTracks.Has(((args.OriginalSource as FrameworkElement)?.DataContext as TrackItem)?.Id)) return;
-        var track = (TrackItem)((FrameworkElement)args.OriginalSource).DataContext;
-        var watch = new MenuFlyoutItem { Text = "看 MV" };
-        watch.Click += (_, _) => _services.MainWindow?.OpenMv(track);
-        new MenuFlyout { Items = { watch } }.ShowAt(FolderTracksList, args.GetPosition(FolderTracksList));
+        if (FolderTracksList.SelectionMode != ListViewSelectionMode.None) return;
+        if ((args.OriginalSource as FrameworkElement)?.DataContext is not TrackItem track) return;
+        if (!MvAdmin.WantsMenu(track, _services)) return;
+        args.Handled = true;
+        var menu = new MenuFlyout();
+        MvMark.AddMenuItems(menu, track, _services, FolderTracksList.XamlRoot);
+        menu.ShowAt(FolderTracksList, args.GetPosition(FolderTracksList));
     }
 
     private async void OnFolderTrackClicked(object sender, ItemClickEventArgs args)

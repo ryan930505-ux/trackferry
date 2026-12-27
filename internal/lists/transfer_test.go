@@ -38,6 +38,7 @@ func newTransferTestService(t *testing.T) *Service {
 }
 
 func TestParseTransferFormatsAndFourLevelMatch(t *testing.T) {
+	t.Parallel()
 	svc := newTransferTestService(t)
 	ctx := t.Context()
 
@@ -96,6 +97,7 @@ func TestParseTransferFormatsAndFourLevelMatch(t *testing.T) {
 }
 
 func TestCommitImportConflictsAndExportZipSanitization(t *testing.T) {
+	t.Parallel()
 	svc := newTransferTestService(t)
 	ctx := t.Context()
 
@@ -201,6 +203,7 @@ func TestCommitImportConflictsAndExportZipSanitization(t *testing.T) {
 
 // 零条覆盖、超 2000 首覆盖、ExpectedID 漂移、同批重名覆盖均必须整批拒绝且保留原歌单。
 func TestImportGuardRejectsEmptyReplaceOverCapExpectedIDAndDuplicates(t *testing.T) {
+	t.Parallel()
 	svc := newTransferTestService(t)
 	ctx := t.Context()
 	t1, _ := svc.Lib.ByPath("华语/周杰伦 - 晴天.flac")
@@ -352,6 +355,7 @@ func errAs(err error, target **ImportRejectedError) bool {
 
 // 不同目录的同名文件 01.mp3 且标题/歌手冲突时，不得按 L1/L2 自动误命中。
 func TestImportConflictBasenameDoesNotAutoMatch(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -418,6 +422,7 @@ func TestImportConflictBasenameDoesNotAutoMatch(t *testing.T) {
 
 // 无缓存的精确在线条目关闭兜底时跳过；导入替换后实时刷新随机排除范围。
 func TestImportOnlineNoCacheSkippedAndRandomExclusionRefreshed(t *testing.T) {
+	t.Parallel()
 	svc := newTransferTestService(t)
 	ctx := t.Context()
 	t1, _ := svc.Lib.ByPath("华语/周杰伦 - 晴天.flac")
@@ -471,6 +476,7 @@ func TestImportOnlineNoCacheSkippedAndRandomExclusionRefreshed(t *testing.T) {
 
 // 导入收藏后立即点亮曲库内存爱心标记。
 func TestImportFavoritesRefreshesLibraryMarks(t *testing.T) {
+	t.Parallel()
 	svc := newTransferTestService(t)
 	ctx := t.Context()
 	t1, _ := svc.Lib.ByPath("华语/周杰伦 - 晴天.flac")
@@ -497,6 +503,7 @@ func TestImportFavoritesRefreshesLibraryMarks(t *testing.T) {
 
 // 同版本曲库连续预检复用 matcher 缓存，曲库重载后失效重建。
 func TestImportMatcherCacheReusesAcrossPreviews(t *testing.T) {
+	t.Parallel()
 	svc := newTransferTestService(t)
 	ctx := t.Context()
 	m1, err := svc.getTrackMatcher(ctx)

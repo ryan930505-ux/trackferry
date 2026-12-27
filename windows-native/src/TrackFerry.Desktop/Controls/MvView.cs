@@ -661,7 +661,11 @@ public sealed class MvView : UserControl
         var height = ActualHeight;
         var on = _drawn is not null && _drawn.Phase is not (MvPhase.Held or MvPhase.Blocked or MvPhase.Failed);
         var hasComments = _hotComments?.HasComments == true;
-        var hasSwap = _drawn is { Items.Count: > 1 };
+        var swapLabel = _drawn is { Items.Count: > 1 } ? "换一个" : "更换 MV";
+        AutomationProperties.SetName(_swap, swapLabel);
+        ToolTipService.SetToolTip(_swap, swapLabel);
+        var canManage = _drawn is not null && MvAdmin.CanManage(_drawn.Track, _services);
+        var hasSwap = _drawn is not null && (_drawn.Items.Count > 1 || canManage);
         var layout = MvControlLayout.Compute(width, height, on, hasComments, hasSwap);
 
         _close.Margin = new Thickness(layout.SideMargin, layout.TopCloseMargin, 8, 0);
@@ -1147,7 +1151,13 @@ public sealed class MvView : UserControl
 
     private void ShowMenu()
     {
-        if (_services.Mv.Show is not { Items.Count: > 1 } show) return;
+        if (_services.Mv.Show is not { } show) return;
+        var canManage = MvAdmin.CanManage(show.Track, _services);
+        if (show.Items.Count <= 1)
+        {
+            if (canManage) _ = OpenPickerAsync(show.Track);
+            return;
+        }
         var menu = new MenuFlyout();
         foreach (var item in show.Items)
         {
@@ -1162,6 +1172,18 @@ public sealed class MvView : UserControl
             row.Click += (_, _) => _services.Mv.Swap(item);
             menu.Items.Add(row);
         }
+        if (canManage)
+        {
+            menu.Items.Add(new MenuFlyoutSeparator());
+            var admin = new MenuFlyoutItem { Text = "指定或取消" };
+            ToolTipService.SetToolTip(admin, "改过以后，大家看到的都是新的");
+            admin.Click += (_, _) =>
+            {
+                menu.Hide();
+                _ = OpenPickerAsync(show.Track);
+            };
+            menu.Items.Add(admin);
+        }
         menu.Closed += (_, _) =>
         {
             if (ReferenceEquals(_menu, menu)) _menu = null;
@@ -1172,6 +1194,12 @@ public sealed class MvView : UserControl
         SyncDanmakuPause();
         Wake();
         menu.ShowAt(_swap);
+    }
+
+    private async Task OpenPickerAsync(TrackItem track)
+    {
+        var root = XamlRoot ?? _services.MainWindow?.Content?.XamlRoot;
+        if (root is not null) await MvAdmin.ShowPickerAsync(root, track);
     }
 
     /// <summary>

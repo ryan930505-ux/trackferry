@@ -10,6 +10,7 @@ import (
 )
 
 func TestSidecarLyrics(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	library := New(root, nil, nil)
 	lyric := "[00:01.20]第一句"

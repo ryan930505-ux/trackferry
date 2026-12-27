@@ -25,6 +25,7 @@ func (f failingAudioSource) Resolve(context.Context, online.Candidate) (string, 
 }
 
 func TestHereOnlineFailure(t *testing.T) {
+	t.Parallel()
 	s, _ := newServer(t)
 	s.Dispatcher = &takeover.Dispatcher{Open: func(*routing.Route, online.Player) stream.Opener { return nil }}
 	for _, tc := range []struct {

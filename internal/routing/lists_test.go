@@ -53,6 +53,7 @@ func (n *nas) PutInPlaylist(_ context.Context, p, g string, on bool) (bool, erro
 }
 
 func TestLists(t *testing.T) {
+	t.Parallel()
 	ctx, log := context.Background(), slog.New(slog.DiscardHandler)
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {

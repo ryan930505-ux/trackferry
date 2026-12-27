@@ -1,6 +1,6 @@
 // Thin client for the TrackFerry management API. Every mutating request carries the
 // CSRF header the server requires for cookie sessions.
-import { learnSources } from './route';
+import { learnSources } from './route.ts';
 import { experienceVersion, notifyExperience, remoteEnabled, type Mode as ExperienceMode, type Experience } from './experience.ts';
 import { resolveURLList, resolveURLParts, type URLParts } from './publicurl-rules.ts';
 
@@ -438,7 +438,7 @@ export interface Layer {
 
 /** What a song really plays as, read from the file or the stream. */
 /** from: the original's label when this is a smaller copy made of it for the web player. */
-export interface SongTech { format: string; kbps?: number; sample_rate?: number; bits?: number; tier: 'hires' | 'lossless' | 'high' | 'standard' | ''; label: string; known: boolean; from?: string; origin?: 'folder' | 'feiniu' | 'server'; origin_name?: string; brand?: string; upstream?: string; /** 在线歌实际放的音源：别家代放时才有 */ source?: string }
+export interface SongTech { original_only?: boolean; cue?: boolean; dts?: boolean; missing_tail_ms?: number; format: string; kbps?: number; sample_rate?: number; bits?: number; tier: 'hires' | 'lossless' | 'high' | 'standard' | ''; label: string; known: boolean; from?: string; origin?: 'folder' | 'feiniu' | 'server'; origin_name?: string; brand?: string; upstream?: string; /** 在线歌实际放的音源：别家代放时才有 */ source?: string }
 /** One copy of the song: a file of the library or one platform's. */
 export interface SongVersion { track_id?: number; online?: string; source: NonNullable<Route['source']>; origin?: string; title: string; artist: string; album?: string; cover?: string; duration_ms: number; tech: SongTech; error?: string }
 
@@ -664,6 +664,7 @@ export interface ScanReport {
   source?: LibraryKind | 'files' | 'off' | 'many';
   total?: number;
   skipped?: number;
+  cue_pending?: number;
   skipped_by?: Record<string, number>;
   skipped_some?: Record<string, string[]>;
   roots: RootReport[];
@@ -674,7 +675,21 @@ export interface ScanReport {
 export function reportOf(r: ScanReport | null | undefined, source: LibraryKind | 'files'): ScanReport | null {
   if (!r) return null;
   if (r.source === source) return r;
-  if (source === 'files') return r.source === 'many' ? { ...r, parts: undefined, total: undefined, skipped: undefined, skipped_by: undefined, skipped_some: undefined } : null;
+  if (source === 'files') {
+    if (r.source !== 'many') return null;
+    // Server reports precede the folder scan. Keep only the folder's own reasons and examples.
+    const skipped_by = { ...r.skipped_by };
+    const skipped_some = { ...r.skipped_some };
+    for (const part of r.parts ?? []) {
+      for (const [why, count] of Object.entries(part.skipped_by ?? {})) {
+        const left = (skipped_by[why] ?? 0) - count;
+        if (left > 0) skipped_by[why] = left;
+        else delete skipped_by[why];
+        skipped_some[why] = (skipped_some[why] ?? []).slice(part.skipped_some?.[why]?.length ?? 0);
+      }
+    }
+    return { ...r, parts: undefined, total: undefined, skipped: Object.values(skipped_by).reduce((a, b) => a + b, 0), skipped_by, skipped_some };
+  }
   return r.parts?.find((p) => p.source === source) ?? null;
 }
 
@@ -685,7 +700,7 @@ export const songsIn = (r: ScanReport | null | undefined) => (r?.roots ?? []).re
 export interface ExtraFolder { name: string; dir: string; readable: boolean; error?: string }
 /** 配给一首歌的视频。video、audio 是编码，空的是不知道。 */
 export interface MVItem { id: number; name: string; container: string; video: string; audio: string; width: number; height: number; duration_ms: number; size: number; auto: boolean }
-export interface MVFolder { dir: string; videos: number; error?: string }
+export interface MVFolder { dir: string; videos: number; error?: string; deploy?: boolean }
 /** folders：另外指定的；auto：自动找的音乐文件夹；covered：刚才要加、其实已经会自动找的；scanning：后台还在扫文件夹或读视频信息 */
 export interface MVFolders { folders: MVFolder[]; auto?: MVFolder[]; covered?: string[]; scanning?: boolean }
 export interface FolderChange { folder_extra: ExtraFolder[]; folder: MusicFolder; use: LibrarySources; library: LibraryStatus }

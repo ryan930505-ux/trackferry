@@ -86,6 +86,7 @@ func shelfRouter(t *testing.T, files []string, songs ...online.Candidate) (*Rout
 }
 
 func TestSingerNotInTheLibraryPlaysOnline(t *testing.T) {
+	t.Parallel()
 	r, _ := shelfRouter(t, []string{"周杰伦 - 晴天"},
 		offered("v", "十年", "陈奕迅", true),       // members only
 		offered("broken", "浮夸", "陈奕迅", false), // no audio
@@ -114,6 +115,7 @@ func TestSingerNotInTheLibraryPlaysOnline(t *testing.T) {
 }
 
 func TestOneMisheardSongOfTheNamedSingerNeedsNoPlatform(t *testing.T) {
+	t.Parallel()
 	r, sh := shelfRouter(t, []string{"周杰伦 - 晴天", "Beyond - 海阔天空", "信乐团 - 海阔天空"}, offered("1", "晴天", "周杰伦", false))
 	rt := r.Decide(context.Background(), intent.Parse("播放Beyond的海扩天空"), "播放Beyond的海扩天空")
 	if rt.Decision != Local || rt.Artist != "Beyond" || len(sh.asked) != 0 {
@@ -132,6 +134,7 @@ func TestOneMisheardSongOfTheNamedSingerNeedsNoPlatform(t *testing.T) {
 }
 
 func TestSingerAliasesOnlineAndVersion(t *testing.T) {
+	t.Parallel()
 	r, _ := shelfRouter(t, []string{
 		"G.E.M.邓紫棋 - 句号",
 		"别人 - 句号",
@@ -174,6 +177,7 @@ func TestSingerAliasesOnlineAndVersion(t *testing.T) {
 }
 
 func TestLatinAliasOfTwoSingersIsNotOne(t *testing.T) {
+	t.Parallel()
 	for name, cands := range map[string][]online.Candidate{
 		"同名歌": {{Title: "同名", Artist: "Eric甲某"}, {Title: "同名", Artist: "Eric乙某"}},
 		"同嘉宾": {{Title: "甲", Artist: "Eric甲某/嘉宾"}, {Title: "乙", Artist: "Eric乙某/嘉宾"}},
@@ -190,6 +194,7 @@ func TestLatinAliasOfTwoSingersIsNotOne(t *testing.T) {
 // A list synced from a platform holds songs nobody searched: when one is not to be had by its
 // key, it is looked for by its title, as a chart's song is.
 func TestListOfOnlineSongsNobodySearchedPlays(t *testing.T) {
+	t.Parallel()
 	r, sh := shelfRouter(t, nil, offered("1", "好久不见", "陈奕迅", false))
 	ctx, log := context.Background(), slog.New(slog.DiscardHandler)
 	shelf := &lists.Service{St: sh.st, Lib: r.Library, Online: r.Online, Log: log}

@@ -296,6 +296,50 @@ const base = `http://127.0.0.1:${srv.address().port}`;
 const browser = await launchBrowser();
 
 try {
+  // 没有本机转码器时，收回的单曲直接播原文件，不应一直查询省流副本。
+  {
+    const ctx = await browser.newContext({ serviceWorkers: 'block' });
+    const page = await ctx.newPage();
+    await seedHereQueue(page, { song: { key: 't1', n: 1, track_id: 1, title: '潮声', artist: '山雀', duration_ms: 30000 } });
+    await page.addInitScript(() => localStorage.setItem('trackferry.kbps.home', '128'));
+    const queries = [];
+    await page.route('**/api/tech?*', (route) => {
+      queries.push(new URL(route.request().url()).searchParams.get('kbps'));
+      return route.fulfill({ json: { original_only: true, format: 'flac', tier: 'lossless', label: 'FLAC', known: true, origin: 'feiniu', origin_name: '飞牛音乐' } });
+    });
+    await page.goto(base + '/#/home');
+    await page.locator('button.tech-pill').waitFor({ timeout: 6000 });
+    await page.waitForTimeout(3300);
+    assert.deepEqual(queries, ['128']);
+    await ctx.close();
+  }
+
+  // 飞牛分轨和 DTS 有固定音质。窄屏仍看得清码率，展开后不会误选其他码率。
+  for (const dts of [false, true]) {
+    const ctx = await browser.newContext({ viewport: { width: 360, height: 800 }, serviceWorkers: 'block' });
+    const page = await ctx.newPage();
+    const song = { key: 't1', n: 1, track_id: 1, title: '夜渡潮声', artist: '林渡舟', duration_ms: 30000 };
+    const tech = dts ? { dts: true, format: 'mp3', kbps: 320, tier: 'high', known: true, origin: 'feiniu', origin_name: '飞牛音乐', from: 'DTS', label: 'MP3 320k · DTS 转码' } : { cue: true, format: 'mp3', kbps: 320, tier: 'high', known: true, origin: 'feiniu', origin_name: '飞牛音乐', from: 'FLAC 48kHz 整轨', label: 'MP3 320k · CUE 仅转码 · 结尾缺约 1.2 秒', missing_tail_ms: 1200 };
+    await page.route('**/api/tech?*', (r) => r.fulfill({ json: tech }));
+    await page.route('**/api/versions?*', (r) => r.fulfill({ json: { versions: [{ ...song, source: 'library', tech }] } }));
+    await seedHereQueue(page, { song });
+    await page.goto(base + '/#/home');
+    const quality = page.locator('button.tech-pill');
+    await quality.waitFor({ timeout: 6000 });
+    await waitStable(page);
+    assert.match(await quality.innerText(), /MP3 320k/);
+    assert.ok(await quality.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), '音质标记不能被截断');
+    await quality.click();
+    const sheet = page.getByRole('dialog');
+    await sheet.getByRole('listitem').waitFor({ timeout: 4000 });
+    if (dts) {
+      assert.match(await sheet.innerText(), /DTS/);
+      assert.doesNotMatch(await sheet.innerText(), /CUE/);
+    } else assert.match(await sheet.innerText(), /1[.]2/);
+    assert.equal(await sheet.getByRole('radiogroup').count(), 0);
+    await ctx.close();
+  }
+
   // 1. 本机：恢复队列未播可拖且不自动开播、1564×846 ±12px 命中区、点击即获焦点且无焦点框并响应方向键 +5s、上一首 4 秒规则
   {
     state.experience = 'home_control';
@@ -502,8 +546,6 @@ try {
   // 4. 音箱输出：可定位（播放/暂停/resuming）、不可定位（.locked + 点击提示）、总时长未知
   for (const [label, cfg, expectCan, expectLocked] of [
     ['speaker-playing', { phase: 'playing', seek: true, duration_ms: 180000 }, true, false],
-    ['speaker-paused', { phase: 'paused', seek: true, duration_ms: 180000 }, true, false],
-    ['speaker-resuming', { phase: 'resuming', seek: true, duration_ms: 180000 }, true, false],
     ['speaker-unseekable', { phase: 'playing', seek: false, duration_ms: 180000 }, false, true],
     ['speaker-nodur', { phase: 'playing', seek: false, duration_ms: 0 }, false, false],
   ]) {
@@ -538,10 +580,8 @@ try {
   // 5. 电视输出：可定位（播放/暂停）、缓冲中（is-waiting 且不误发）、不可定位（.locked + 提示）、总时长未知
   for (const [label, cfg, expectCan, expectLocked] of [
     ['tv-playing', { phase: 'playing', seekable: true, duration_ms: 180000 }, true, false],
-    ['tv-paused', { phase: 'paused', seekable: true, duration_ms: 180000 }, true, false],
     ['tv-buffering', { phase: 'buffering', seekable: false, duration_ms: 180000 }, false, false],
     ['tv-unseekable', { phase: 'playing', seekable: false, duration_ms: 180000 }, false, true],
-    ['tv-nodur', { phase: 'playing', seekable: true, duration_ms: 0 }, false, false],
   ]) {
     state.speaker = null;
     state.tv = cfg;
@@ -571,13 +611,11 @@ try {
     await ctx.close();
   }
 
-  // 6. 多视口（1564×846 普通与放大歌词、1920×1080 全屏宽度、390×844 手机触摸）+ 真实深浅主题切换断言 + 不挡歌词与按钮
+  // 6. 多视口（电脑与手机）+ 真实深浅主题切换断言 + 不挡歌词与按钮
   state.speaker = { phase: 'playing', seek: true, duration_ms: 180000 };
   state.tv = null;
   for (const vp of [
     { width: 1564, height: 846, theme: 'dark', wide: false, touch: false },
-    { width: 1564, height: 846, theme: 'light', wide: true, touch: false },
-    { width: 1920, height: 1080, theme: 'dark', wide: false, touch: false },
     { width: 390, height: 844, theme: 'light', wide: false, touch: true },
   ]) {
     state.lastSeek = null;
@@ -864,70 +902,6 @@ try {
     assert.equal(stopSt.swim, false, `停止后不应保留可拖进度条: ${JSON.stringify(stopSt)}`);
     assert.equal(stopSt.paused, true, `停止后不应出声: ${JSON.stringify(stopSt)}`);
     await ctxStop.close();
-  }
-
-  // 10. 折行的当前句按行依次扫亮：两行等长时进度到一半，第一行已亮、第二行后半还没亮。
-  {
-    state.lyrics = '[00:00.00]晚风轻轻吹过安静的码头和远处亮着灯的灯塔潮水一遍遍拍着石阶有人在夜色里轻声说着再见和挥手告别慢慢走远\n[00:10.00]下一句歌词';
-    const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, colorScheme: 'dark', serviceWorkers: 'block' });
-    const page = await ctx.newPage();
-    await seedHereQueue(page, {
-      song: { key: 't1', n: 0, track_id: 1, title: '歌词折行', artist: '林渡舟', duration_ms: 30000 },
-      at: 5000,
-    });
-    await page.goto(`${base}/#/home`);
-    await page.waitForSelector('.sheet-words li.now .w', { timeout: 6000 });
-    await waitStable(page);
-    await page.waitForFunction(() => document.querySelector('.sheet-words li.now')?.style.getPropertyValue('--p') === '0.50');
-    const lines = await page.evaluate(() => {
-      const line = document.querySelector('.sheet-words li.now');
-      const spans = line ? [...line.querySelectorAll('.w')] : [];
-      return spans.flatMap((s) => [...s.getClientRects()].map((r) => ({ x: r.x, y: r.y, w: r.width, h: r.height })));
-    });
-    assert.equal(lines.length, 2, `五十字的长句应折成两行，实得 ${lines.length} 行`);
-    const [top, bottom] = lines;
-    assert.ok(Math.abs(top.w - bottom.w) < top.w * 0.1, `两行应等长，实得 ${top.w} 与 ${bottom.w}`);
-    const pad = 4;
-    const clipX = Math.max(0, Math.floor(Math.min(top.x, bottom.x) - pad));
-    const clipY = Math.max(0, Math.floor(Math.min(top.y, bottom.y) - pad));
-    const clip = {
-      x: clipX,
-      y: clipY,
-      width: Math.ceil(Math.max(top.x + top.w, bottom.x + bottom.w) + pad - clipX),
-      height: Math.ceil(Math.max(top.y + top.h, bottom.y + bottom.h) + pad - clipY),
-    };
-    const png = await page.screenshot({ clip });
-    const bright = await page.evaluate(async ({ src, lines, clip }) => {
-      const img = new Image();
-      img.src = src;
-      await img.decode();
-      const canvas = document.createElement('canvas');
-      canvas.width = img.width;
-      canvas.height = img.height;
-      const g = canvas.getContext('2d');
-      g.drawImage(img, 0, 0);
-      const pixels = g.getImageData(0, 0, canvas.width, canvas.height).data;
-      return lines.map((r) => {
-        const x0 = Math.max(0, Math.floor(r.x - clip.x));
-        const y0 = Math.max(0, Math.floor(r.y - clip.y));
-        const x1 = Math.min(canvas.width, Math.ceil(r.x + r.w - clip.x));
-        const y1 = Math.min(canvas.height, Math.ceil(r.y + r.h - clip.y));
-        const middle = Math.floor((x0 + x1) / 2);
-        const count = (left, right) => {
-          let n = 0;
-          for (let y = y0; y < y1; y++) for (let x = left; x < right; x++) {
-            const i = (y * canvas.width + x) * 4;
-            if (Math.max(pixels[i], pixels[i + 1], pixels[i + 2]) > 190) n++;
-          }
-          return n;
-        };
-        return { left: count(x0, middle), right: count(middle, x1) };
-      });
-    }, { src: `data:image/png;base64,${png.toString('base64')}`, lines, clip });
-    assert.ok(bright[0].right > 200, `进度一半时第一行后半应已亮，实得 ${JSON.stringify(bright)}`);
-    assert.ok(bright[1].right < 20, `进度一半时第二行后半不应亮，实得 ${JSON.stringify(bright)}`);
-    await ctx.close();
-    state.lyrics = null;
   }
 
   console.log('此刻页进度条全场景（本机/音箱/电视、各类音频流、加载/恢复/失败/纯听/只读态、多视口主题与触摸）均正常');

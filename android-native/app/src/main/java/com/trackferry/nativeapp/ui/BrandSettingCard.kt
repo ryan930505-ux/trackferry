@@ -52,6 +52,7 @@ internal fun BrandSettingContent(app: TrackFerryApp?) {
     val brand by BrandCatalog.state.collectAsState()
     var busy by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
+    var noticeIsError by remember { mutableStateOf(false) }
 
     fun selectPreset(id: String) {
         if (busy || brand.preset == id) return
@@ -59,11 +60,13 @@ internal fun BrandSettingContent(app: TrackFerryApp?) {
             if (id != "custom") {
                 BrandCatalog.selectLocalPreset(id, context)
                 notice = "已切换为「${BrandCatalog.specOf(id).name}」（演示模式）"
+                noticeIsError = false
             }
             return
         }
         busy = true
         notice = null
+        noticeIsError = false
         scope.launch {
             AdminApiHelper.requestJson(app, "PUT", "/api/brand", JSONObject().put("preset", id))
                 .onSuccess { obj ->
@@ -73,9 +76,11 @@ internal fun BrandSettingContent(app: TrackFerryApp?) {
                         BrandCatalog.applyFromJson(base, client, obj, context)
                     }
                     notice = "已切换为「${BrandCatalog.state.value.label}」，所有设备自动同步"
+                    noticeIsError = false
                 }
                 .onFailure { err ->
                     notice = err.message ?: "切换失败，请稍后再试"
+                    noticeIsError = true
                 }
             busy = false
         }
@@ -180,7 +185,11 @@ internal fun BrandSettingContent(app: TrackFerryApp?) {
 
         if (!notice.isNullOrBlank()) {
             Spacer(Modifier.height(DesignTokens.Layout.space2xsDp))
-            Text(notice.orEmpty(), color = palette.ok, fontSize = DesignTokens.TypeSize.micro)
+            Text(
+                notice.orEmpty(),
+                color = if (noticeIsError) palette.bad else palette.ok,
+                fontSize = DesignTokens.TypeSize.micro,
+            )
         }
 
         SettingThinDivider()

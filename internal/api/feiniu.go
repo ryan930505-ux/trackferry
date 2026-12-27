@@ -282,11 +282,12 @@ func (s *Server) libraryAlbum(w http.ResponseWriter, r *http.Request) {
 		es[i] = lists.Entry{State: lists.StateLibrary, Track: &ts[i]}
 	}
 	out["about"] = s.listAbout(r.Context(), lists.List{ID: lists.AlbumKey(a.ID)}, es, nil)
-	writeJSON(w, http.StatusOK, out)
+	writeListJSON(w, r, len(ts), out)
 }
 
 func (s *Server) libraryArtist(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"tracks": s.Library.ArtistTracks(r.URL.Query().Get("name"), math.MaxInt)})
+	ts := s.Library.ArtistTracks(r.URL.Query().Get("name"), math.MaxInt)
+	writeListJSON(w, r, len(ts), map[string]any{"tracks": ts})
 }
 
 func (s *Server) libraryLyrics(w http.ResponseWriter, r *http.Request) {

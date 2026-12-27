@@ -92,9 +92,10 @@ export function EntryMenu({ e, from, devices, navigate, list }: { e: ListEntry; 
       {open && (
         <Sheet title={e.title} className="track-menu-sheet" onClose={() => setOpen(false)}>
           <p className="sheet-by">
-            {[singer(e.artist), length(e.track?.duration_ms ?? e.duration_ms)].filter(Boolean).join('　')}
+            <span>{[singer(e.artist), length(e.track?.duration_ms ?? e.duration_ms)].filter(Boolean).join('　')}
             {e.state === 'library' ? '　曲库有' : e.state === 'online' && e.source ? <>　<span className="hit-src" title={sourceTooltip(e.source, e.origin, e.key)}><SourceIcon name={e.source} origin={e.origin} keyHint={e.key} />{sourceDisplayName(e.source, e.origin, e.key)}</span></> : e.state === 'online' ? '　在线' : '　暂时放不了'}
-            {song && <Heart trackID={song.track_id} online={song.key} title={e.title} />}
+            </span>
+            {song && <Heart inline trackID={song.track_id} online={song.key} title={e.title} />}
           </p>
           {!localPlayer() && (connected(devices).length > 0 || tvs.some((item) => item.online)) && <div className="track-menu-output"><SpeakerChip devices={devices} value={target} onChange={setTarget} title="播放到" showTitle televisions inline /></div>}
           {from && one && (

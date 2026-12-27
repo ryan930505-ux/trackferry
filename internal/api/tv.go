@@ -371,7 +371,7 @@ func (s *Server) tvQueue(w http.ResponseWriter, r *http.Request) {
 		}
 		body["about"] = s.listAbout(r.Context(), from.list, from.entries, managers)
 	}
-	writeJSON(w, http.StatusOK, body)
+	writeListJSON(w, r, len(out), body)
 }
 
 func (s *Server) tvLyrics(w http.ResponseWriter, r *http.Request) {

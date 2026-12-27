@@ -70,12 +70,13 @@ internal object TvOrder {
     }
 
     /** A shuffled round ran out and play went on to the first song: shuffle again, the song just over first. */
-    fun roundOver(player: Player, last: Int) {
+    fun roundOver(player: Player, last: Int, first: Int = 0) {
         val count = player.mediaItemCount
-        if (!player.shuffleModeEnabled || count <= 2 || last != count - 1 || player.currentMediaItemIndex != 0) return
+        if (!player.shuffleModeEnabled || count <= 2 || last != count - 1 || player.currentMediaItemIndex != first) return
         val items = List(count, player::getMediaItemAt)
-        val rest = items.subList(1, last).shuffled()
-        reorder(player, listOf(items[last], items[0]) + rest, 1)
+        val rest = if (first == 0) items.subList(1, last).shuffled()
+            else items.take(last).filterIndexed { i, _ -> i != first }.shuffled()
+        reorder(player, listOf(items[last], items[first]) + rest, 1)
     }
 
     private fun arrange(player: Player, shuffle: Boolean) {

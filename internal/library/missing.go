@@ -26,7 +26,16 @@ func (l *Library) Has(title, artist string) bool {
 }
 
 // Locate finds a song of the library by title and any of its singers, the same version.
-func (l *Library) Locate(title, artist string) (store.TrackRow, bool) {
+func (l *Library) Locate(title, artist string) (row store.TrackRow, ok bool) {
+	l.Candidates(title, artist, func(t store.TrackRow) bool {
+		row, ok = t, true
+		return false
+	})
+	return row, ok
+}
+
+// Candidates yields the songs Locate chooses from, the best first. One may come up twice.
+func (l *Library) Candidates(title, artist string, yield func(store.TrackRow) bool) {
 	plain, _ := names.SplitTitle(title)
 	singers := names.Artists(artist)
 	if len(singers) == 0 {
@@ -36,14 +45,13 @@ func (l *Library) Locate(title, artist string) (store.TrackRow, bool) {
 		for _, a := range singers {
 			for _, m := range l.Song(t, a, title).Matches {
 				if sameVersion(m.Title+" "+m.Album, title) {
-					if row, ok := l.Track(m.ID); ok {
-						return row, true
+					if row, ok := l.Track(m.ID); ok && !yield(row) {
+						return
 					}
 				}
 			}
 		}
 	}
-	return store.TrackRow{}, false
 }
 
 // sameVersion: "晴天 (Live)" is not had by having "晴天".

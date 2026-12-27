@@ -28,6 +28,7 @@ func makeTestBrandPNG(t *testing.T, w, h int) []byte {
 }
 
 func TestBrandPresetAndCustomUpload(t *testing.T) {
+	t.Parallel()
 	srv, adminTok, memberTok, _ := setupTransferAPIServer(t)
 	h := srv.Handler()
 

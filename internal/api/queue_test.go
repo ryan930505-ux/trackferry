@@ -29,6 +29,7 @@ func (queueSpeaker) Say(context.Context, string, func() string) error {
 }
 
 func TestSpeakerQueueShowsOnlineSongsBeforePlayingThem(t *testing.T) {
+	t.Parallel()
 	s, token := newServer(t)
 	ctx := context.Background()
 	s.Library = library.New(t.TempDir(), s.Store, s.Log)

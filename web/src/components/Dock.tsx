@@ -3,7 +3,7 @@ import { api, type Device } from '../api';
 import { HERE } from '../ear';
 import { here, useHere } from '../here';
 import { useStage } from '../outputs';
-import { href, type Page, type Place } from '../nav';
+import { href, scrollBehavior, type Page, type Place } from '../nav';
 import { Cover } from './Cover';
 import { SwitchOutput } from './SwitchOutput';
 import { Jelly } from './jelly';
@@ -187,7 +187,7 @@ export function Dock({ page, devices, navigate, dot }: { page: Page; devices: De
     if (a) jelly.current!.go(a.offsetLeft, a.offsetWidth);
     else lens.current!.style.opacity = '0';
     if (go) navigate({ page: items[i].page });
-    else if (e.type === 'pointerup' && !g.moved && items[i].page === page) scrollTo({ top: 0, behavior: 'smooth' });
+    else if (e.type === 'pointerup' && !g.moved && items[i].page === page) scrollTo({ top: 0, behavior: scrollBehavior() });
   };
 
   return (
@@ -202,7 +202,7 @@ export function Dock({ page, devices, navigate, dot }: { page: Page; devices: De
               e.preventDefault();
               if (skip.current) { skip.current = false; return; }
               if (folded) { setSmall(false); return; }
-              if (page === t.page) scrollTo({ top: 0, behavior: 'smooth' });
+              if (page === t.page) scrollTo({ top: 0, behavior: scrollBehavior() });
               navigate({ page: t.page });
             }}>
             {t.icon}<span>{t.label}</span>{t.page === 'more' && dot && <i className="dot" aria-label="需要处理" />}

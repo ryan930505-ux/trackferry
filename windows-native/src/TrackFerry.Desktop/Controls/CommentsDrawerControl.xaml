@@ -115,7 +115,13 @@
                     Grid.Row="3"
                     VerticalScrollBarVisibility="Auto"
                     Padding="0,0,6,0">
-                    <StackPanel x:Name="CommentsListStack" Spacing="0" />
+                    <StackPanel>
+                        <StackPanel x:Name="CommentsListStack" Spacing="0" />
+                        <TextBlock x:Name="CommentErrorText" TextWrapping="Wrap" Margin="0,16,0,0"
+                                   Foreground="{ThemeResource TfBadBrush}" Visibility="Collapsed" />
+                        <Button x:Name="CommentMoreBtn" Click="OnMoreCommentsClick" Visibility="Collapsed"
+                                CornerRadius="10" Padding="18,6" HorizontalAlignment="Center" Margin="0,16,0,12" />
+                    </StackPanel>
                 </ScrollViewer>
             </Grid>
         </Border>

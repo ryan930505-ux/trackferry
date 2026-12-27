@@ -3,8 +3,10 @@
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Installs the server's release of this app after the viewer confirms (see TvUpdate). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -30,6 +32,7 @@
             </intent-filter>
         </activity>
         <receiver android:name=".InstallResult" android:exported="false" />
+        <service android:name=".CarKeepService" android:exported="false" android:foregroundServiceType="dataSync" />
         <!-- System controllers connect here. PlaybackService checks controller trust before granting commands. -->
         <service
             android:name=".PlaybackService"

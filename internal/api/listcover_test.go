@@ -13,6 +13,7 @@ import (
 )
 
 func TestMissingPlaylistCoverUsesDefaultArtwork(t *testing.T) {
+	t.Parallel()
 	server, token := newServer(t)
 	server.Library = library.New(server.Config.MusicDir, server.Store, server.Log)
 	server.Lists = &lists.Service{}
@@ -27,6 +28,7 @@ func TestMissingPlaylistCoverUsesDefaultArtwork(t *testing.T) {
 }
 
 func TestListCoversNamesOnlyThoseWithArtwork(t *testing.T) {
+	t.Parallel()
 	server, token := newServer(t)
 	server.Library = library.New(server.Config.MusicDir, server.Store, server.Log)
 	server.Lists = &lists.Service{}
@@ -66,6 +68,7 @@ func webp(chunk string, head []byte) []byte {
 }
 
 func TestWebPCoverSizeIsChecked(t *testing.T) {
+	t.Parallel()
 	// VP8X: flags and reserved (8 bytes from offset 16), then the canvas minus one, 24 bits each.
 	ext := func(w, h int) []byte {
 		w, h = w-1, h-1

@@ -298,3 +298,94 @@ func TestLoginRejectsHTTPRedirectToAnotherHost(t *testing.T) {
 		t.Fatalf("cross-host redirect should require entering the final address: %v", err)
 	}
 }
+
+func TestSongsDescAndParamErrors(t *testing.T) {
+	ctx := context.Background()
+	var gotSort string
+	mux := http.NewServeMux()
+	reply := func(w http.ResponseWriter, code int, msg string, data any) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"code": code, "msg": msg, "data": data})
+	}
+	mux.HandleFunc("/music/api/v1/sys/config", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, 0, "", map[string]any{"serverName": "nas", "serverVersion": "1.2"})
+	})
+	mux.HandleFunc("/music/api/v1/user/password-login", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, 0, "", map[string]any{"userToken": "tok"})
+	})
+	mux.HandleFunc("/music/api/v1/track/list", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		gotSort = q.Get("sort")
+		switch q.Get("size") {
+		case "1000":
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		case "999":
+			reply(w, 400, "bad size", nil)
+			return
+		case "500":
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		reply(w, 0, "", map[string]any{
+			"list":  []any{map[string]any{"guid": "g1", "title": "歌", "audioSpec": map[string]any{"path": "/vol1/1000/音乐/a.flac"}}},
+			"total": 1,
+		})
+	})
+	srv := httptest.NewTLSServer(mux)
+	defer srv.Close()
+
+	m, err := NewManager(filepath.Join(t.TempDir(), "feiniu.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Login(ctx, srv.URL, "me", "pw", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	if songs, total, err := m.SongsDesc(ctx, 2, 200); err != nil || total != 1 || len(songs) != 1 || gotSort != "createdAt,desc" {
+		t.Fatalf("SongsDesc: songs=%d total=%d sort=%q err=%v", len(songs), total, gotSort, err)
+	}
+	if _, _, err := m.Songs(ctx, 1, 1000); !IsParamError(err) || m.Status().Error == "" {
+		t.Fatalf("HTTP 400 should be recorded by note(): err=%v status=%+v", err, m.Status())
+	}
+	if _, _, err := m.Songs(ctx, 1, 200); err != nil || m.Status().Error != "" {
+		t.Fatalf("successful retry must clear link error: err=%v status=%+v", err, m.Status())
+	}
+	if _, _, err := m.Songs(ctx, 1, 999); !IsParamError(err) || m.Status().Error == "" {
+		t.Fatalf("APIError should be recorded by note(): err=%v status=%+v", err, m.Status())
+	}
+	if _, _, err := m.Songs(ctx, 1, 500); err == nil || IsParamError(err) || !CanFallbackPageSize(err) || m.Status().Error == "" {
+		t.Fatalf("HTTP 500 should allow page-1 fallback and be noted: err=%v status=%+v", err, m.Status())
+	}
+	for _, err := range []error{
+		&HTTPError{Status: http.StatusRequestEntityTooLarge},
+		&HTTPError{Status: http.StatusRequestURITooLong},
+		&HTTPError{Status: http.StatusBadGateway},
+		&APIError{Code: 100001, Msg: "bad size"},
+		ErrTooLarge,
+		errors.New("这个地址没有返回飞牛音乐的数据"),
+		context.DeadlineExceeded,
+		clean(&url.Error{Op: "Get", URL: "https://nas/x", Err: os.ErrDeadlineExceeded}),
+	} {
+		if !CanFallbackPageSize(err) {
+			t.Errorf("CanFallbackPageSize(%v) = false, want true", err)
+		}
+	}
+	for _, err := range []error{
+		ErrAuth,
+		ErrCert,
+		ErrNotLinked,
+		ErrGate,
+		ErrGateCode,
+		context.Canceled,
+		clean(&url.Error{Op: "Get", URL: "https://nas/x", Err: errors.New("connection refused")}),
+	} {
+		if CanFallbackPageSize(err) {
+			t.Errorf("CanFallbackPageSize(%v) = true, want false", err)
+		}
+	}
+	if IsParamError(ErrAuth) || !IsParamError(ErrTooLarge) {
+		t.Fatal("IsParamError classification mismatch")
+	}
+}

@@ -60,7 +60,7 @@ func (s *Server) speakerSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !long {
-		writeJSON(w, 200, s.handoffBody(r, d.DeviceID, run.ID, refsOf(queued), index, pos, c))
+		writeListJSON(w, r, len(queued), s.handoffBody(r, d.DeviceID, run.ID, refsOf(queued), index, pos, c))
 		return
 	}
 	c = s.Dispatcher.Scope(d.DeviceID)

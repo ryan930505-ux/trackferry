@@ -245,6 +245,8 @@ object DesignTokens {
         val listenSourceMinWidthDp = 86.dp
         val listenActionWidthDp = 123.dp
         val listenOptionHeightDp = 64.dp
+        val aboutMarkDp = 96.dp
+        val aboutWordDp = 150.dp
         val trackCoverSizeDp = 48.dp
         val trackCoverRadiusDp = 8.dp
         val hairlineDp = 1.dp
@@ -290,7 +292,11 @@ object DesignTokens {
         val folderSearchHeightDp = 40.dp
         val folderTouchDp = 44.dp
         val folderRowIndentDp = 60.dp
-        val folderCardWidthDp = 88.dp
+        val folderCardWidthDp = 90.dp
+        val folderPageTopDp = 76.dp
+        val folderSortWidthDp = 156.dp
+        val listCoverDp = 180.dp
+        val hitCoverDp = 50.dp
         val folderListMinDp = 240.dp
         val folderListMaxDp = 500.dp
         val folderWideDp = 760.dp
@@ -311,6 +317,14 @@ object DesignTokens {
         val flowRailDp = 22.dp
         val flowNameDropDp = 36.dp
         val flowAsideDp = 58.dp
+        val raftDp = 247.dp
+        val controlIconDp = 25.dp
+        val controlMainGlyphDp = 42.dp
+        val deviceIconDp = 20.dp
+        val sheetCloseDp = 36.dp
+        val coverWallTileDp = 104.dp
+        val coverWallHeightDp = 384.dp
+        val albumTileDp = 150.dp
     }
 
     object Glass {
@@ -385,6 +399,12 @@ object DesignTokens {
         val folderHeadingLineHeight = 27.sp
         val folderMicro = 11.sp
         val folderMicroLineHeight = 14.sp
+        val listHeading = 30.sp
+        val listHeadingLineHeight = 36.sp
+        val catalogHeading = 26.sp
+        val catalogHeadingLineHeight = 32.sp
+        val pickTitle = 16.sp
+        val pickTitleLineHeight = 22.sp
     }
 
     object FolderArt {

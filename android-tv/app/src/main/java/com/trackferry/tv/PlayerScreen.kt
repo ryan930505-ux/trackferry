@@ -1,5 +1,6 @@
 package com.trackferry.tv
 
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import android.content.Context
 import android.view.View
 import androidx.activity.compose.BackHandler
@@ -13,6 +14,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.BlendMode
@@ -45,7 +48,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.LongState
@@ -94,10 +96,6 @@ import androidx.tv.material3.Text
 import androidx.tv.material3.darkColorScheme
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.platform.LocalDensity
@@ -149,6 +147,17 @@ internal fun playModeNotice(mode: String): String = when (mode) {
     else -> playModeLabel(mode)
 }
 
+/** 车机等网或退避重试时也会显示暂停。先取消播放意愿，不能因 IDLE 或报错重新取流。 */
+internal fun Player.togglePlayback(playback: Playback, car: Boolean) {
+    when {
+        car && playback.wantsPlay && playback.state != Player.STATE_ENDED -> pause()
+        playback.failed || playback.state == Player.STATE_IDLE -> { prepare(); play() }
+        playback.state == Player.STATE_ENDED -> { seekToDefaultPosition(0); play() }
+        playback.wantsPlay -> pause()
+        else -> play()
+    }
+}
+
 internal fun Player.snapshot(items: List<MediaItem> = List(mediaItemCount, ::getMediaItemAt)): Playback {
     val itemMeta = currentMediaItem?.mediaMetadata
     val meta = mediaMetadata
@@ -168,15 +177,18 @@ internal fun Player.snapshot(items: List<MediaItem> = List(mediaItemCount, ::get
 
 @Composable
 internal fun TrackFerryScreen(backdrop: Boolean = true, content: @Composable () -> Unit) {
-    val calm by Motion.calm.collectAsState()
-    val context = LocalContext.current
-    val lowRam = remember(context) { (context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).isLowRamDevice }
-    CompositionLocalProvider(LocalGlassEffects provides (!calm && !lowRam)) {
+    val car by CarMode.on.collectAsState()
+    MotionHost {
         SmoothScrolling {
             MaterialTheme(colorScheme = darkColorScheme(primary = Accent, onPrimary = Backdrop, surface = Backdrop, onSurface = Ink)) {
                 Box(Modifier.fillMaxSize().background(StageVoid), contentAlignment = Alignment.Center) {
-                    if (backdrop) TideBackdrop(Teal)
-                    content()
+                    if (car) CarScreen {
+                        if (backdrop) TideBackdrop(Teal)
+                        content()
+                    } else {
+                        if (backdrop) TideBackdrop(Teal)
+                        content()
+                    }
                 }
             }
         }
@@ -200,6 +212,10 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
     val lyricsSourceFocus = remember { FocusRequester() }
     val seekFocus = remember { FocusRequester() }
     val soundFocus = remember { FocusRequester() }
+    val stageFocus = remember { FocusRequester() }
+    var stageOpen by remember { mutableStateOf(false) }
+    val preferences = remember(context) { StagePreferences(context) }
+    var style by remember(preferences) { mutableStateOf(preferences.load()) }
     val versionFocus = remember { FocusRequester() }
     val talkFocus = remember { FocusRequester() }
     val dismiss = remember { FocusRequester() }
@@ -220,13 +236,6 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
         playback = player.snapshot()
         position.longValue = player.currentPosition.coerceAtLeast(0)
         onDispose { player.removeListener(listener) }
-    }
-    // 常亮交给整个应用（KeepAwakeWhilePlaying），按「我的 → 屏幕」的设置来
-    LaunchedEffect(player, playback.playing) {
-        while (playback.playing) {
-            position.longValue = player.currentPosition.coerceAtLeast(0)
-            delay(33)
-        }
     }
     fun close() {
         if (panel == PlayerPanel.LyricsSource) {
@@ -273,6 +282,14 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
         catch (_: Exception) { /* a press can retry once the library is back */ }
     }
     LaunchedEffect(notice) { if (notice.isNotEmpty()) { delay(3800); notice = "" } }
+    // 车机没网时说一次，不反复弹
+    val offline = carOffline()
+    val stuck by CarNet.stuck.collectAsState()
+    val waiting = offline && stuck && playback.wantsPlay
+    LaunchedEffect(offline, stuck) {
+        val hint = "现在没网，先放存在车机里的歌"
+        if (offline && !stuck) notice = hint else if (notice == hint) notice = ""
+    }
     // 收藏：曲库的歌和在线歌都行，在线歌和网页的红心同一份
     fun saveFavorite() {
         if (nas == null || nasKey == null || writing) return
@@ -398,7 +415,15 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
     var offset by remember(nasKey, nas) { mutableLongStateOf(remoteWords?.offset ?: 0L) }
     var saved by remember(nasKey, nas) { mutableLongStateOf(offset) }
     var edited by remember(nasKey, nas) { mutableStateOf(false) }
-    LaunchedEffect(nasKey, nas) {
+    LaunchedEffect(nasKey, nas, offline) {
+        if (offline) {
+            loadingLyrics = false
+            if (nasTrack != null && nas != null && !edited && remoteWords == null) {
+                val localWords = withContext(Dispatchers.IO) { orNull { nas.lyrics(nasTrack) } }
+                if (localWords != null && !edited) { remoteWords = localWords; offset = localWords.offset; saved = offset }
+            }
+            return@LaunchedEffect
+        }
         if (nasKey == null || nas == null) { loadingLyrics = false; return@LaunchedEffect }
         // 命中缓存时先显示，再同步网页端的修改。迟到的读取不能覆盖用户刚选的歌词或偏移。
         // Asked again after a failure, as a slow server or platform may answer the next time.
@@ -489,6 +514,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
     val tone = remember(bitmap, seed) { coverTone(bitmap, seed) }
     val seek: (Long) -> Unit = { target -> if (playback.seekable) player.seekTo(target.coerceIn(0, playback.duration.coerceAtLeast(0))) }
     val status = when {
+        waiting -> "没网，这些歌没存，连上就接着放"
         playback.failed -> "播放失败，可以重试"
         playback.state == Player.STATE_BUFFERING -> "正在缓冲"
         playback.playing -> "正在播放"
@@ -501,10 +527,35 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
         val compact = maxHeight < 580.dp
         val short = maxHeight < 450.dp
         val wideTitle = maxWidth >= 800.dp
-        val gutter = maxWidth * .075f
-        val coverSide = minOf(maxWidth * .33f, maxHeight * .50f)
+        val car = LocalCarFrame.current
+        val low = car?.low == true
+        val tall = car?.tall == true
+        val gutter = gutterOf(maxWidth, .075f, car)
+        val coverSide = if (tall) minOf(maxWidth * .62f, maxHeight * .34f) else minOf(maxWidth * .33f, maxHeight * .50f)
         val index by remember(lyrics, position, offset) { derivedStateOf { lineIndex(lyrics, position.longValue + offset) } }
-        AmbientStage(bitmap, tone, playback.playing, focus = Offset(.25f, .46f))
+        val visible = stageVisible(mvShown)
+        val effects = LocalGlassEffects.current
+        val pace = LocalFrames.current?.motion
+        DisposableEffect(pace, playback.mediaId, playback.itemIndex) {
+            pace?.interrupt(retry = true)
+            onDispose { pace?.interrupt() }
+        }
+        DisposableEffect(pace, style, stageOpen, panel, visible, playback.playing) {
+            pace?.style = style
+            pace?.interrupt()
+            onDispose {}
+        }
+        val hasCover = panel == PlayerPanel.Main || (!tall && (panel == PlayerPanel.Lyrics || panel == PlayerPanel.Queue))
+        val hasWave = hasCover && !low && panel != PlayerPanel.Queue
+        val reactive = (hasCover && effects && style.cover != StageCover.Original) || (hasWave && style.wave.usesBands)
+        val showTime = panel == PlayerPanel.Main || panel == PlayerPanel.Lyrics
+        // 队列等面板没有进度时钟，仍需统计正在绘制的背景和唱片。
+        val motion = rememberStageMotion(visible && reactive, playback.playing,
+            hasCover && effects && style.cover == StageCover.Vinyl, sample = !stageOpen && !showTime)
+        MotionTick(visible && showTime && playback.playing, interval = 31_000_000L, sample = !stageOpen, media = true) {
+            position.longValue = player.currentPosition.coerceAtLeast(0)
+        }
+        PlayerScene(style.scene, bitmap, tone, playback.playing && visible, sample = !stageOpen)
         Column(Modifier.fillMaxSize().padding(horizontal = gutter, vertical = if (short) 10.dp else 17.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -519,7 +570,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                         size = 34.dp,
                         onClick = if (panel == PlayerPanel.Main) back else ::close,
                     )
-                    if (wideTitle) Box(Modifier.graphicsLayer { alpha = 0.68f }) { FerryBrand() }
+                    if (wideTitle) Box(Modifier.graphicsLayer { alpha = 0.68f }) { LivingBrand(running = playback.playing) }
                 }
                 Row(Modifier.weight(1f).then(if (panel == PlayerPanel.Lyrics) Modifier.onFocusChanged { inside[0] = it.hasFocus } else Modifier).focusBleed().horizontalScroll(rememberScrollState()).padding(horizontal = FocusBleed), horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
                     if (panel == PlayerPanel.Main) {
@@ -541,6 +592,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                         tech?.let { t -> if (t.label.isNotBlank()) TopTool("版本", TvGlyph.Queue, Modifier.focusRequester(versionFocus)) { panel = PlayerPanel.Versions } }
                         TopTool(if (preset == "off") "音效" else eqPreset(preset).label, TvGlyph.Volume, Modifier.focusRequester(soundFocus)) { panel = PlayerPanel.Sound }
                         if (talk.items.isNotEmpty()) TopTool("热评", TvGlyph.Talk, Modifier.focusRequester(talkFocus)) { panel = PlayerPanel.Comments }
+                        TopTool("舞台", TvGlyph.Screen, Modifier.focusRequester(stageFocus)) { stageOpen = true }
                         TopTool("全屏", TvGlyph.Lyrics, Modifier.focusRequester(lyricsFocus)) { panel = PlayerPanel.Lyrics }
                     } else if (panel == PlayerPanel.Lyrics) {
                         if (lyrics.isNotEmpty()) {
@@ -577,7 +629,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                         TvButton("飘在画面上", selected = afloat, glyph = TvGlyph.Talk) { CommentSettings.choose(context, !afloat) }
                     }
                 }
-                PlayerPanel.Lyrics -> FullLyrics(lyrics, position, offset, playback, bitmap, seed, loadingLyrics, short, Modifier.weight(1f).fillMaxWidth())
+                PlayerPanel.Lyrics -> FullLyrics(lyrics, position, offset, playback, bitmap, seed, loadingLyrics, short, Modifier.weight(1f).fillMaxWidth(), style, motion, visible)
                 PlayerPanel.LyricsSource -> Box(Modifier.weight(1f).fillMaxWidth().padding(top = 18.dp), contentAlignment = Alignment.TopCenter) {
                     if (nas != null && nasKey != null) {
                         TvLyricsSourcePanel(
@@ -599,24 +651,27 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                         )
                     }
                 }
-                else -> Row(
-                    Modifier.weight(1f).fillMaxWidth().padding(top = if (short) 6.dp else 14.dp, bottom = if (short) 4.dp else 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(if (short) 30.dp else 60.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val breath = rememberBreath(playback.playing)
+                else -> {
+                    // 封面和右边的字；车机竖屏改成上下排，别的都是左右排
+                    val art: @Composable () -> Unit = {
                     Box(contentAlignment = Alignment.Center) {
-                        GlowCover(seed, bitmap, tone, Modifier.heightIn(max = coverSide).aspectRatio(1f, matchHeightConstraintsFirst = true).graphicsLayer {
-                            val b = breath.floatValue; scaleX = b; scaleY = b
-                        }, radius = 20, glow = if (short) 22.dp else 40.dp)
+                        PlayerCover(seed, bitmap, tone, Modifier.heightIn(max = coverSide).aspectRatio(1f, matchHeightConstraintsFirst = true),
+                            20, if (short) 22.dp else 40.dp, style.cover, motion, playback.playing && visible)
                         // 气泡从封面下沿浮起，到封面上方淡掉；看排队时不冒，免得压住列表
-                        if (panel == PlayerPanel.Main && !short && afloat) CommentBubbles(talk.items, Modifier.matchParentSize())
+                        if (panel == PlayerPanel.Main && !short && afloat && visible) CommentBubbles(talk.items, Modifier.matchParentSize(), playback.playing)
                     }
-                    Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.Top) {
+                    }
+                    val words: @Composable (Modifier) -> Unit = { room ->
+                    Column(room, verticalArrangement = Arrangement.Top) {
                         if (panel == PlayerPanel.Queue) {
                             Text("播放队列", color = Ink, fontFamily = FontFamily.SansSerif, fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
                             Text("${playback.items.size} 首", Modifier.padding(top = 4.dp, bottom = 8.dp), color = Muted, fontSize = 14.sp)
-                            QueuePanel(playback, player.modeName(), nas, nowFocus) { i -> player.seekToDefaultPosition(i); player.play(); close() }
+                            QueuePanel(playback, player.modeName(), nas, nowFocus) { i ->
+                                player.seekToDefaultPosition(i)
+                                if (car != null && player.playbackState == Player.STATE_IDLE) player.prepare()
+                                player.play()
+                                close()
+                            }
                         } else {
                             // 歌名一行，歌手、专辑和音质一行，其余都给歌词。
                             FitText(playback.title.ifBlank { "等待播放" }, Modifier.padding(top = if (short) 2.dp else 8.dp), color = Ink, fontFamily = FontFamily.SansSerif,
@@ -627,7 +682,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                             val quality = stored?.takeIf { it.label.isNotBlank() }
                             // 在线歌显示原始平台（Subsonic 叠右下角角标）；曲库歌按 /api/tech 标出真实存放来源（飞牛/文件夹/媒体服务器/曲库）
                             val from = playedFrom(onlineKey, playback.source, playback.origin, stored)
-                            if (credit.isNotBlank() || quality != null || from != null) Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (!low && (credit.isNotBlank() || quality != null || from != null)) Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                                 if (credit.isNotBlank()) FitText(credit, Modifier.weight(1f, fill = false), color = Ink.copy(alpha = .70f),
                                     fontSize = if (short) 14.sp else 18.sp)
                                 from?.let {
@@ -651,8 +706,21 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                                 }
                             }
                             LyricFlow(lyrics, index, position, offset, loadingLyrics, tone, Modifier.weight(1f).fillMaxWidth().padding(top = if (short) 6.dp else 14.dp),
-                                size = when { short -> 22.sp; compact -> 27.sp; else -> 33.sp }, gap = if (short) 10.dp else 16.dp, lead = .42f)
+                                size = when { short -> 22.sp; compact -> 27.sp; else -> 33.sp }, gap = if (short) 10.dp else 16.dp, lead = .42f, style = style.lyrics, playing = playback.playing)
                         }
+                    }
+                    }
+                    val stage = Modifier.weight(1f).fillMaxWidth().padding(top = if (short) 6.dp else 14.dp, bottom = if (short) 4.dp else 12.dp)
+                    if (tall) Column(stage, verticalArrangement = Arrangement.spacedBy(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (panel != PlayerPanel.Queue) art() // 看排队时整块让给列表
+                        words(Modifier.weight(1f).fillMaxWidth())
+                    } else Row(
+                        stage,
+                        horizontalArrangement = Arrangement.spacedBy(if (short) 30.dp else 60.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        art()
+                        words(Modifier.weight(1f).fillMaxHeight())
                     }
                 }
             }
@@ -662,15 +730,15 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                 // The spectrum stands just above the progress line, clear of the fish, and takes no row of
                 // its own: that height is the lyrics'. It is reported as no height at all.
                 Box(Modifier.fillMaxWidth()) {
-                    SpectrumWave(Modifier.fillMaxWidth().height(if (short) 48.dp else if (compact) 72.dp else 104.dp)
+                    if (!low) PlayerWave(Modifier.fillMaxWidth().height(if (short) 48.dp else if (compact) 72.dp else 104.dp)
                         .layout { m, c ->
                             val p = m.measure(c)
                             layout(p.width, 0) { p.place(0, (p.height * -.72f).toInt() - (if (short) 10.dp else 14.dp).roundToPx()) }
                         }
-                        .graphicsLayer { alpha = heard.value }, playback.playing, tone = lerp(Accent, tone, .3f))
-                    val buffering = playback.state == Player.STATE_BUFFERING
+                        .graphicsLayer { alpha = heard.value }, style.wave, playback.playing, visible, tone, motion, lerp(Accent, tone, .3f))
+                    val buffering = !waiting && playback.state == Player.STATE_BUFFERING
                     FishSeekBar(position, playback.duration, playback.seekable,
-                        Modifier.fillMaxWidth().focusRequester(seekFocus).focusProperties { down = playFocus }, { player.currentPosition }, seek, playing = playback.playing, buffering = buffering)
+                        Modifier.fillMaxWidth().then(if (low) Modifier.height(TouchMin) else Modifier).focusRequester(seekFocus).focusProperties { down = playFocus }, { player.currentPosition }, seek, playing = playback.playing, buffering = buffering)
                 }
                 Box(Modifier.fillMaxWidth().padding(top = if (short) 2.dp else 6.dp, bottom = if (short) 1.dp else 9.dp)) {
                     val mode = playback.mode
@@ -680,16 +748,16 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                         "order" -> TvGlyph.Order
                         else -> TvGlyph.Repeat
                     }
-                    val buffering = playback.state == Player.STATE_BUFFERING
+                    val buffering = !waiting && playback.state == Player.STATE_BUFFERING
                     val canPrev = playback.items.isNotEmpty() || !playback.mediaId.isNullOrBlank()
                     val canNext = playback.items.size > 1 || player.hasNextMediaItem()
                     val modeBtnSize = if (short) 34.dp else 38.dp
                     val stepBtnSize = if (short) 38.dp else 44.dp
                     val playBtnSize = if (short) 48.dp else 58.dp
-                    Text(clock(position.longValue), Modifier.align(Alignment.CenterStart).width(56.dp), color = Ink.copy(alpha = .66f), fontSize = 13.sp)
+                    ElapsedTime(position, Modifier.align(Alignment.CenterStart).width(56.dp))
                     Row(
                         Modifier.align(Alignment.Center),
-                        horizontalArrangement = Arrangement.spacedBy(if (short) 16.dp else 26.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (car != null && car.width < 560.dp) 8.dp else if (short) 16.dp else 26.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         GlyphButton(playModeLabel(mode), modeGlyph, size = modeBtnSize) {
@@ -700,12 +768,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                         GlyphButton("上一首", TvGlyph.Previous, size = stepBtnSize, enabled = canPrev) { TvOrder.previous(player) }
                         GlyphButton(if (playback.wantsPlay && playback.state != Player.STATE_ENDED) "暂停" else "播放", if (playback.wantsPlay && playback.state != Player.STATE_ENDED) TvGlyph.Pause else TvGlyph.Play,
                             Modifier.focusRequester(playFocus).focusProperties { if (playback.seekable) up = seekFocus }.liquidHalo(buffering), size = playBtnSize, main = true) {
-                            when {
-                                playback.failed || playback.state == Player.STATE_IDLE -> { player.prepare(); player.play() }
-                                playback.state == Player.STATE_ENDED -> { player.seekToDefaultPosition(0); player.play() }
-                                playback.wantsPlay -> player.pause()
-                                else -> player.play()
-                            }
+                            player.togglePlayback(playback, car != null)
                         }
                         GlyphButton("下一首", TvGlyph.Next, size = stepBtnSize, enabled = canNext) { TvOrder.next(player) }
                         GlyphButton("播放队列", TvGlyph.Queue, Modifier.focusRequester(queueFocus), size = modeBtnSize, enabled = playback.items.isNotEmpty()) { panel = PlayerPanel.Queue }
@@ -714,19 +777,17 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                 }
             }
         }
-        if (notice.isNotBlank() || playback.failed) {
-            val toastShape = RoundedCornerShape(12.dp)
-            Text(
-                notice.ifBlank { status },
-                Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 14.dp)
-                    .glass(toastShape, GlassStyle.Dense)
-                    .padding(horizontal = 16.dp, vertical = 7.dp),
-                color = Ink,
-                fontSize = 13.5.sp,
-            )
+        if (stageOpen) StageDialog(style, select = { choice ->
+            val next = style.choose(choice)
+            if (next != style) {
+                style = next
+                preferences.save(next)
+            }
+        }) {
+            stageOpen = false
+            stageFocus.take()
         }
+        GlassTip(if (notice.isNotBlank() || playback.failed || waiting) notice.ifBlank { status } else "", Modifier.align(Alignment.TopCenter).padding(top = 14.dp))
     }
 }
 
@@ -855,18 +916,28 @@ internal fun loadLyrics(context: Context, track: DemoTrack): List<LyricLine> =
  */
 @Composable
 internal fun FullLyrics(lines: List<LyricLine>, position: LongState, offset: Long, playback: Playback, bitmap: android.graphics.Bitmap?,
-                       seed: String, loading: Boolean, short: Boolean, modifier: Modifier) {
+                       seed: String, loading: Boolean, short: Boolean, modifier: Modifier,
+                       style: StageStyle = StageStyle(), motion: StageMotion = remember { StageMotion() }, animate: Boolean = true) {
     val index by remember(lines, position, offset) { derivedStateOf { lineIndex(lines, position.longValue + offset) } }
+    val car = LocalCarFrame.current
+    val side = (if (short) 170.dp else 230.dp).let { if (car == null) it else minOf(it, car.height * .36f) }
     Row(modifier.padding(top = if (short) 8.dp else 14.dp), horizontalArrangement = Arrangement.spacedBy(if (short) 24.dp else 44.dp)) {
-        Column(Modifier.width(if (short) 170.dp else 230.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically)) {
-            GlowCover(seed, bitmap, coverTone(bitmap, seed), Modifier.fillMaxWidth().aspectRatio(1f), radius = 16, glow = 26.dp)
+        // 竖屏整块都给歌词
+        if (car?.tall != true) Column(Modifier.width(side).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically)) {
+            val tone = remember(bitmap, seed) { coverTone(bitmap, seed) }
+            PlayerCover(seed, bitmap, tone, Modifier.fillMaxWidth().aspectRatio(1f), 16, 26.dp, style.cover, motion)
             FitText(playback.title, color = Ink, fontFamily = FontFamily.SansSerif, fontSize = if (short) 18.sp else 22.sp, fontWeight = FontWeight.SemiBold)
             if (playback.artist.isNotBlank()) FitText(playback.artist, color = Ink.copy(alpha = .7f), fontSize = 14.sp)
             FishTrack(position, playback.duration, Modifier.fillMaxWidth(), playing = playback.playing, fish = 20.dp)
-            SpectrumWave(Modifier.fillMaxWidth().height(34.dp), playback.playing, tone = Accent, points = 16)
+            if (car?.low != true) PlayerWave(Modifier.fillMaxWidth().height(34.dp), style.wave, playback.playing, animate,
+                tone, motion, Accent, points = 16)
         }
-        LyricFlow(lines, index, position, offset, loading, Accent, Modifier.weight(1f).fillMaxHeight(), size = if (short) 32.sp else 44.sp, gap = if (short) 10.dp else 16.dp, lead = .38f)
+        LyricFlow(lines, index, position, offset, loading, Accent, Modifier.weight(1f).fillMaxHeight(), size = if (short || car?.slim == true) 32.sp else 44.sp, gap = if (short) 10.dp else 16.dp, lead = .38f, style = style.lyrics, playing = playback.playing)
     }
+}
+
+internal enum class StageLyrics(override val id: String, override val label: String) : StageChoice {
+    Classic("classic", "居中"), Left("left", "左对齐"), Large("stage", "大字"), Air("air", "轻盈"),
 }
 
 /**
@@ -876,20 +947,38 @@ internal fun FullLyrics(lines: List<LyricLine>, position: LongState, offset: Lon
  */
 @Composable
 internal fun LyricFlow(lines: List<LyricLine>, index: Int, position: LongState, offset: Long, loading: Boolean, tone: Color, modifier: Modifier,
-                      size: androidx.compose.ui.unit.TextUnit, gap: androidx.compose.ui.unit.Dp, lead: Float) {
+                      size: androidx.compose.ui.unit.TextUnit, gap: androidx.compose.ui.unit.Dp, lead: Float,
+                      style: StageLyrics = StageLyrics.Left, playing: Boolean = true) {
+    val centered = style != StageLyrics.Left
+    val large = style == StageLyrics.Large
+    val air = style == StageLyrics.Air
+    val font = when { large -> size * 1.21f; air -> size * .91f; else -> size }
+    val spacing = when { large -> gap * 1.17f; air -> gap * .83f; else -> gap }
     BoxWithConstraints(modifier) {
         if (lines.isEmpty()) {
-            Text(if (loading) "歌词读取中…" else "这首歌没有同步歌词", Modifier.align(Alignment.CenterStart), color = Muted, fontSize = size * .72f)
+            Text(if (loading) "歌词读取中…" else "这首歌没有同步歌词", Modifier.align(if (centered) Alignment.Center else Alignment.CenterStart), color = Muted, fontSize = font * .72f)
             return@BoxWithConstraints
         }
-        val list = rememberLazyListState()
-        val top = maxHeight * lead
-        val tail = (maxHeight - top - 40.dp).coerceAtLeast(0.dp)
+        val list = androidx.compose.runtime.key(style) { rememberLazyListState(if (centered) index.coerceAtLeast(0) else 0) }
         val rest by remember(lines, position, offset, index) { derivedStateOf { restAt(lines, index, position.longValue + offset) } }
         // During an interlude the coming line takes the lit place, with its dots.
         val focus = rest?.next ?: index
+        // 折行和译文也计入当前句的实测高度；原来的左对齐继续用原锚点。
+        var activeHeight by remember { mutableIntStateOf(0) }
+        val room = with(LocalDensity.current) { activeHeight.toDp() }
+        val top = if (centered && activeHeight > 0) ((maxHeight - room) / 2).coerceAtLeast(0.dp) else maxHeight * lead
+        val tail = (maxHeight - top - if (centered) 0.dp else 40.dp).coerceAtLeast(0.dp)
         var jump by remember(lines) { mutableStateOf(LyricJump(0, 0f, 0, 0L)) }
-        LaunchedEffect(focus, lines) {
+        // 车机上手指能翻歌词，松手几秒后回到正在唱的那句；电视上一直是 false
+        val hands = LocalCarFrame.current != null
+        val dragged by list.interactionSource.collectIsDraggedAsState()
+        var browsing by remember(lines) { mutableStateOf(false) }
+        LaunchedEffect(dragged) {
+            if (!hands) return@LaunchedEffect
+            if (dragged) browsing = true else if (browsing) { delay(4_000); browsing = false }
+        }
+        LaunchedEffect(focus, lines, browsing, style) {
+            if (browsing) return@LaunchedEffect
             val to = focus.coerceAtLeast(0)
             val first = list.firstVisibleItemIndex
             val seen = list.layoutInfo.visibleItemsInfo
@@ -907,38 +996,44 @@ internal fun LyricFlow(lines: List<LyricLine>, index: Int, position: LongState, 
             list.scrollToItem(to)
         }
         val sung = remember(tone) { lerp(Color(0xFFFFD9B8), tone, .18f) }
+        val inset = if (centered) (top / maxHeight.coerceAtLeast(1.dp)).coerceIn(.05f, .30f) else .30f
+        // 换句时各行独立平移，字形也可能伸出行框。等整列画完再渐隐，避免按行裁掉笔画。
+        val fade = remember(inset) { Brush.verticalGradient(0f to Color.Transparent, inset to Color.Black, 1f - inset to Color.Black, 1f to Color.Transparent) }
         LazyColumn(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
             .drawWithContent {
                 drawContent()
-                drawRect(Brush.verticalGradient(0f to Color.Transparent, .30f to Color.Black, .70f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
+                drawRect(fade, blendMode = BlendMode.DstIn)
             },
-            state = list, userScrollEnabled = false,
+            state = list, userScrollEnabled = hands,
             contentPadding = PaddingValues(top = top, bottom = tail),
-            verticalArrangement = Arrangement.spacedBy(gap)) {
+            verticalArrangement = Arrangement.spacedBy(spacing)) {
             keyedItemsIndexed(lines, key = { i, _ -> i }) { i, line ->
                 val distance = kotlin.math.abs(i - focus.coerceAtLeast(0))
                 val lit = i == index && rest == null
                 val coming = rest?.next == i
-                val alpha by animateFloatAsState(when { lit -> 1f; coming -> .9f; distance == 1 -> .62f; distance == 2 -> .48f; distance == 3 -> .36f; else -> .26f }, tween(360), label = "lyric alpha")
-                val scale by animateFloatAsState(if (lit) 1f else .80f, tween(420), label = "lyric scale")
+                val alpha by animateFloatAsState(when { lit -> 1f; browsing -> .74f; coming -> .9f; distance == 1 -> if (air) .56f else .62f; distance == 2 -> .48f; distance == 3 -> .36f; else -> .26f }, tween(360), label = "lyric alpha")
+                val scale by animateFloatAsState(when { lit -> 1f; large -> .63f; air -> .89f; else -> .80f }, tween(420), label = "lyric scale")
                 // Further lines go soft; a layer effect, so only on Android 12 and later.
-                val blur by animateFloatAsState(if (lit || coming) 0f else minOf(distance, 3) * 1.1f, tween(480), label = "lyric blur")
+                val blur by animateFloatAsState(if (centered || lit || coming || browsing) 0f else minOf(distance, 3) * 1.1f, tween(480), label = "lyric blur")
                 val carry = remember(jump.seq) { Animatable(if (System.currentTimeMillis() - jump.at < 400) 1f else 0f) }
                 LaunchedEffect(jump.seq) {
                     if (carry.value == 0f) return@LaunchedEffect
                     delay((i - jump.to + 2).coerceIn(0, 9) * 42L)
                     carry.animateTo(0f, spring(dampingRatio = .8f, stiffness = 150f))
                 }
-                Column(Modifier.graphicsLayer {
+                val alignment = if (centered) Modifier.fillMaxWidth() else Modifier
+                val measure = if (centered && i == focus.coerceAtLeast(0)) Modifier.onSizeChanged { activeHeight = it.height } else Modifier
+                Column(alignment.then(measure).graphicsLayer {
                     translationY = jump.px * carry.value
                     if (Build.VERSION.SDK_INT >= 31 && blur > .3f) renderEffect = BlurEffect(blur, blur, TileMode.Decal)
-                }) {
-                if (coming) RestDots(rest!!, position, offset, size)
+                }, horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start) {
+                if (coming) RestDots(rest!!, position, offset, font, playing)
                 var sweep by remember { mutableStateOf<Pair<TextLayoutResult, List<SweepRow>>?>(null) }
-                Text(line.text, Modifier.graphicsLayer {
+                val ink = if (lit) remember(sung) { SweepInk(sung) } else null
+                Text(line.text, alignment.graphicsLayer {
                     this.alpha = alpha; scaleX = scale; scaleY = scale
-                    transformOrigin = TransformOrigin(0f, .5f)
-                }.then(if (!lit) Modifier else Modifier.drawWithContent {
+                    transformOrigin = TransformOrigin(if (centered) .5f else 0f, .5f)
+                }.then(if (ink == null) Modifier else Modifier.drawWithContent {
                     val (layout, rows) = sweep ?: return@drawWithContent
                     // The words light up as they are sung: warm behind the front, cool ahead of it,
                     // with a soft edge that moves with the music. Only this line, only a redraw.
@@ -946,9 +1041,11 @@ internal fun LyricFlow(lines: List<LyricLine>, index: Int, position: LongState, 
                     val behind = soft * 2.5f
                     val total = rows.minOfOrNull { it.total }?.coerceAtLeast(1f) ?: 1f
                     drawSweep(layout, rows, edgeProgress(progressOf(lines, i, position.longValue + offset), total, behind, soft),
-                        sung, Color(0xFFFFFBF6), Color(0xFFEAF1F3).copy(alpha = .55f), behind = behind, ahead = soft)
-                }), color = Ink, fontSize = size, lineHeight = size * 1.24f,
-                    fontWeight = if (lit) FontWeight.SemiBold else FontWeight.Medium,
+                        ink, behind, soft)
+                }), color = Ink, fontSize = font, lineHeight = font * 1.24f,
+                    textAlign = if (centered) TextAlign.Center else TextAlign.Unspecified,
+                    letterSpacing = when { large -> .026.em; air -> .008.em; else -> androidx.compose.ui.unit.TextUnit.Unspecified },
+                    fontWeight = when { air -> FontWeight.Normal; large && lit -> FontWeight.Bold; lit -> FontWeight.SemiBold; else -> FontWeight.Medium },
                     onTextLayout = { sweep = it to sweepRows(it) })
                 }
             }
@@ -956,6 +1053,13 @@ internal fun LyricFlow(lines: List<LyricLine>, index: Int, position: LongState, 
     }
 }
 
+
+// 逐字歌词需要 33ms 一次的位置，时间读数只在秒数变化时更新，避免整页跟着重组。
+@Composable
+private fun ElapsedTime(position: LongState, modifier: Modifier) {
+    val seconds by remember(position) { derivedStateOf { position.longValue / 1000 } }
+    Text(clock(seconds * 1000), modifier, color = Ink.copy(alpha = .66f), fontSize = 13.sp)
+}
 
 internal fun clock(ms: Long): String {
     val sec = ms / 1000
@@ -1010,15 +1114,15 @@ private fun TvLyricsSourcePanel(
 
     Column(modifier.fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Column {
+            Column(if (LocalCarFrame.current == null) Modifier else Modifier.weight(1f)) {
                 Text("选择歌词来源", color = Ink, fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
                 Text(
-                    text = if (selectedId != "auto" && trackId != null) "当前为手动指定 · 按遥控器确认键可随时切换" else "自动匹配模式 · 同时展示内置与在线多条候选",
+                    text = if (selectedId != "auto" && trackId != null) handText("当前为手动指定 · 按遥控器确认键可随时切换", "当前为手动指定 · 点一下可随时切换") else "自动匹配模式 · 同时展示内置与在线多条候选",
                     color = Muted,
                     fontSize = 13.sp,
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            CarRow(8.dp) {
                 TvButton("全部 ${all.size}", selected = filter == "all") { filter = "all" }
                 TvButton("内置 $builtinCount", selected = filter == "builtin") { filter = "builtin" }
                 TvButton("网络 $onlineCount", selected = filter == "online") { filter = "online" }
@@ -1133,13 +1237,12 @@ private data class LyricJump(val seq: Int, val px: Float, val to: Int, val at: L
 
 /** Three dots that fill while the interlude lasts and breathe with the music; they draw, nothing recomposes. */
 @Composable
-private fun RestDots(rest: LyricRest, position: LongState, offset: Long, size: androidx.compose.ui.unit.TextUnit) {
-    val breath by rememberInfiniteTransition(label = "rest").animateFloat(1f, 1.14f,
-        infiniteRepeatable(tween(1300), RepeatMode.Reverse), label = "rest breath")
+private fun RestDots(rest: LyricRest, position: LongState, offset: Long, size: androidx.compose.ui.unit.TextUnit, playing: Boolean) {
+    val elapsed = rememberClock(playing)
     val dot = with(LocalDensity.current) { (size * .42f).toDp() }
     Box(Modifier.padding(bottom = dot * .6f).width(dot * 4.2f).height(dot * 1.4f).drawBehind {
         val p = ((position.longValue + offset - rest.fromMs).toFloat() / (rest.toMs - rest.fromMs)).coerceIn(0f, 1f)
-        val r = dot.toPx() / 2 * breath
+        val r = dot.toPx() / 2 * (1f + .14f * reverseTween(elapsed.floatValue, 1.3f))
         for (n in 0..2) {
             val lit = (p * 3 - n).coerceIn(0f, 1f)
             drawCircle(Color.White.copy(alpha = .24f + .76f * lit), r, Offset(dot.toPx() * (.7f + n * 1.4f), this.size.height / 2))

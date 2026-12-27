@@ -11,6 +11,7 @@ import (
 
 // 从没有播放会话的旧库升级：原来的登录不受影响，马上能建会话，退出时一起清掉。
 func TestUpgradeAddsPlaySessions(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "old.db")
 	raw, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(ON)")
@@ -71,6 +72,7 @@ func TestUpgradeAddsPlaySessions(t *testing.T) {
 
 // 每天清理：很久没用的会话、已经没有会话的创建记录、很久以前删掉的歌都清掉，还用得着的留下。
 func TestPruneKeepsWhatIsStillNeeded(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s, err := Open(ctx, filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {

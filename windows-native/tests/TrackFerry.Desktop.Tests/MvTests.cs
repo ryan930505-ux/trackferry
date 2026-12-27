@@ -280,6 +280,7 @@ public sealed class MvTests
         public IMvEars Ears = null!;
         public MvItem? Playing;
         public int FarAsked;
+        public Task PlayerDelay = Task.CompletedTask;
         public Task Delay = Task.CompletedTask;
         public IMvDeck Deck => Songs;
         public async Task<IReadOnlyList<MvItem>> ItemsAsync(string track) { await Delay; return Items; }
@@ -289,13 +290,15 @@ public sealed class MvTests
             FarAsked++;
             return Unknown is null ? Task.FromResult<IMvFar?>(Device) : Task.FromException<IMvFar?>(Unknown);
         }
-        public Task<IMvPlayer> PlayerAsync(TrackItem track, MvItem item, double at, IMvEars ears)
+        public async Task<IMvPlayer> PlayerAsync(TrackItem track, MvItem item, double at, IMvEars ears)
         {
-            if (Refuses is not null) return Task.FromException<IMvPlayer>(Refuses);
+            if (Refuses is not null) throw Refuses;
             Ears = ears;
             Playing = item;
-            Players.Add(new Player { Position = at });
-            return Task.FromResult<IMvPlayer>(Players[^1]);
+            var player = new Player { Position = at };
+            Players.Add(player);
+            await PlayerDelay;
+            return player;
         }
         public void Tell(string text) => Said.Add(text);
     }
@@ -352,6 +355,63 @@ public sealed class MvTests
         Assert.Equal(["停", "放"], host.Songs.Calls);
         mv.Close();
         Assert.Equal(["停", "放"], host.Songs.Calls);
+    }
+
+    [Fact]
+    public void StopBeforeItemsArriveNeverStartsOrInterruptsAnything()
+    {
+        var wait = new TaskCompletionSource();
+        var (host, mv) = Opened(new Host { Delay = wait.Task });
+        mv.Stop();
+        wait.SetResult();
+        Assert.Null(mv.Show);
+        Assert.Empty(host.Songs.Calls);
+        Assert.Empty(host.Players);
+    }
+
+    [Fact]
+    public void StopWhileHushingDiscardsThePendingOpen()
+    {
+        var wait = new TaskCompletionSource();
+        var far = new Far { Stopping = wait.Task };
+        var (host, mv) = Opened(new Host { Device = far });
+        mv.Stop();
+        wait.SetResult();
+        Assert.Null(mv.Show);
+        Assert.Empty(host.Players);
+        Assert.Equal(["停"], far.Calls);
+    }
+
+    [Theory]
+    [InlineData("停止")]
+    [InlineData("切歌")]
+    [InlineData("关闭")]
+    [InlineData("换模式")]
+    public void LatePlayerCannotTakeOver(string reason)
+    {
+        var wait = new TaskCompletionSource();
+        var (host, mv) = Opened(new Host { PlayerDelay = wait.Task });
+        var old = Assert.Single(host.Players);
+        if (reason == "停止") mv.Stop();
+        else if (reason == "切歌") host.Songs.Next();
+        else if (reason == "关闭") mv.Close();
+        else mv.Abandon();
+        wait.SetResult();
+        Assert.True(old.Gone);
+        Assert.False(old.Playing);
+        Assert.Null(mv.Show);
+        Assert.Equal(reason == "关闭" ? ["停", "放"] : reason == "切歌" ? ["停", "下一首"] : new[] { "停" }, host.Songs.Calls);
+    }
+
+    [Fact]
+    public void StopWhileWatchingKeepsThePausedVideo()
+    {
+        var (host, mv) = Opened();
+        mv.Stop();
+        Assert.Equal(MvPhase.On, mv.Show!.Phase);
+        Assert.False(mv.Playing);
+        mv.Close();
+        Assert.Equal(["停"], host.Songs.Calls);
     }
 
     [Fact]

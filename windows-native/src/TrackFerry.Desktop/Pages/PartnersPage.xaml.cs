@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
+using TrackFerry.CoreBridge.Models;
 using TrackFerry.Desktop.Services;
 using global::Windows.UI;
 
@@ -21,7 +22,10 @@ public sealed partial class PartnersPage : Page
         int Rank,
         int Boarded,
         string TierName,
-        Color BadgeColor);
+        Color BadgeColor)
+    {
+        public string Tags => PartnerRecord.IsFounder(Boarded) ? $"{TierName} · 元老" : TierName;
+    }
 
     private static readonly Color[] AvatarColors =
     {
@@ -513,7 +517,7 @@ public sealed partial class PartnersPage : Page
 
             var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 3 };
             info.Children.Add(new TextBlock { Text = m.Name, FontSize = 14.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = new SolidColorBrush(p.Ink) });
-            var meta = $"{m.TierName} · 元老 · No.{m.Boarded:000} · {m.FirstAt} 上船" + (m.Count > 1 ? $" · 共 {m.Count} 笔" : "");
+            var meta = $"{m.Tags} · No.{m.Boarded:000} · {m.FirstAt} 上船" + (m.Count > 1 ? $" · 共 {m.Count} 笔" : "");
             info.Children.Add(new TextBlock { Text = meta, FontSize = 11.5, Foreground = new SolidColorBrush(p.Ink3) });
             if (!string.IsNullOrWhiteSpace(m.Message))
             {
@@ -549,9 +553,7 @@ public sealed partial class PartnersPage : Page
         PassAvatarCircle.Background = new SolidColorBrush(m.BadgeColor);
         PassAvatarInitial.Text = m.Name[..1];
         PassNameText.Text = m.Name;
-        PassTagsText.Text = m.Rank <= 3
-            ? $"{m.TierName} · 元老 · 心意榜第 {m.Rank}"
-            : $"{m.TierName} · 元老";
+        PassTagsText.Text = m.Rank <= 3 ? $"{m.Tags} · 心意榜第 {m.Rank}" : m.Tags;
         PassQuoteText.Text = string.IsNullOrWhiteSpace(m.Message) ? string.Empty : $"「{m.Message}」";
         PassQuoteText.Visibility = string.IsNullOrWhiteSpace(m.Message) ? Visibility.Collapsed : Visibility.Visible;
         PassAmountText.Text = FormatFen(m.AmountFen);

@@ -9,6 +9,7 @@ import (
 )
 
 func TestExperiencePolicyAndDevices(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	db, err := Open(ctx, filepath.Join(t.TempDir(), "modes.db"))
 	if err != nil {

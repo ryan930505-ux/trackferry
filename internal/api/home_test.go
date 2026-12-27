@@ -68,6 +68,7 @@ func call(h http.Handler, method, path, token, body string) *httptest.ResponseRe
 }
 
 func TestHomeEndpointIsOffAndHasItsOwnToken(t *testing.T) {
+	t.Parallel()
 	s, admin, _ := homeServer(t)
 	h := s.Handler()
 	if c := call(h, "GET", "/api/ha/state", admin, "").Code; c != 404 {
@@ -110,6 +111,7 @@ func TestHomeEndpointIsOffAndHasItsOwnToken(t *testing.T) {
 }
 
 func TestHomeEventsEndWhenSwitchedOff(t *testing.T) {
+	t.Parallel()
 	s, admin, _ := homeServer(t)
 	srv := httptest.NewServer(s.Handler())
 	defer srv.Close()
@@ -140,6 +142,7 @@ func TestHomeEventsEndWhenSwitchedOff(t *testing.T) {
 }
 
 func TestControl(t *testing.T) {
+	t.Parallel()
 	s, admin, sp := homeServer(t)
 	h := s.Handler()
 	press := func(id, body string, want int, kind string) {

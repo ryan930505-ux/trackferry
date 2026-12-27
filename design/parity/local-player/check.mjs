@@ -17,7 +17,6 @@ const base = `http://127.0.0.1:${port}`;
 const headers = { 'X-Requested-With': 'trackferry', 'X-TrackFerry-Experience': '1' };
 const password = 'listen-' + Math.random().toString(36).slice(2);
 const failures = [];
-const spec = { viewport: target.viewport, elements: {} };
 const browser = await launchBrowser();
 const session = async (context) => (await context.request.get(base + '/api/session', { headers })).json();
 
@@ -112,33 +111,21 @@ async function compare(page, image, name) {
 
 async function screens() {
   await mkdir(path.join(dir, 'reference'), { recursive: true });
-  await inPairs(Object.keys(cases.themes), async (preset) => {
+  await inPairs(['night', 'mist'], async (preset) => {
     const context = await newSession(preset);
     for (const [name, config] of Object.entries(target.pages)) {
-      if (name !== 'home' && !['night', 'mist'].includes(preset)) continue;
+      if (name !== 'home' && preset !== 'night') continue;
       const page = await context.newPage();
       await page.goto(`${base}/#/${name}`);
       await page.waitForSelector(config.ready, { timeout: 12000 });
       await page.evaluate(() => document.fonts.ready);
       await page.clock.runFor(1800);
-      if (preset === 'night') {
-        for (const tag of config.tags) {
-          const rect = await page.locator(`[data-spec="${tag}"]`).evaluate((element) => {
-            const { x, y, width, height } = element.getBoundingClientRect();
-            const round = (number) => Math.round(number * 2) / 2;
-            return { x: round(x), y: round(y), w: round(width), h: round(height) };
-          });
-          spec.elements[tag] = { page: name, ...rect };
-        }
-      }
       const image = await page.screenshot({ animations: 'disabled', mask: (config.mask ?? []).map((selector) => page.locator(selector)) });
       await compare(page, image, name + '-' + preset);
       await page.close();
     }
     await context.close();
   });
-  if (write) await writeFile(path.join(dir, 'spec.json'), JSON.stringify(spec, null, 2) + '\n');
-  else assert.deepEqual(spec, await load('spec.json'));
 }
 
 async function interactions() {

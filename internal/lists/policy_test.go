@@ -63,6 +63,7 @@ func (r *writableLibrary) CreatePlaylist(_ context.Context, name string, _ []byt
 }
 
 func TestCollectionsWithTwoLibraries(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := service(t, nil)
 	first := &writableLibrary{playlistLibrary: playlistLibrary{kind: library.KindFeiniu}}
@@ -130,6 +131,7 @@ func TestCollectionsWithTwoLibraries(t *testing.T) {
 }
 
 func TestExcludedPlaylistChangesRandomOnly(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := service(t, nil)
 	p, err := s.CreateLocal(ctx, "睡前故事")
@@ -168,6 +170,7 @@ func TestExcludedPlaylistChangesRandomOnly(t *testing.T) {
 }
 
 func TestPlaylistResumeAfterNaturalSortAndOldReport(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := service(t, nil)
 	p, err := s.CreateLocal(ctx, "睡前故事")
@@ -217,6 +220,7 @@ func TestPlaylistResumeAfterNaturalSortAndOldReport(t *testing.T) {
 }
 
 func TestSavedChartCopyCanBeDeletedWithServerDefaults(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := service(t, nil)
 	s.home = HomeServer
@@ -239,6 +243,7 @@ func TestSavedChartCopyCanBeDeletedWithServerDefaults(t *testing.T) {
 // A song shown in a server's playlist comes out of it by its ID there, whatever the lists'
 // home: also when the library shows another source's copy of it, or none.
 func TestRemoveFromServerPlaylist(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := service(t, nil)
 	first := &writableLibrary{playlistLibrary: playlistLibrary{kind: library.KindFeiniu}}
@@ -281,6 +286,7 @@ func (r *deletingLibrary) DeletePlaylist(_ context.Context, id string) error {
 }
 
 func TestDeleteServerPlaylist(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := service(t, nil)
 	first := &deletingLibrary{writableLibrary: writableLibrary{playlistLibrary: playlistLibrary{kind: library.KindFeiniu}}}
@@ -317,6 +323,7 @@ func TestDeleteServerPlaylist(t *testing.T) {
 // is first now; once the order changed after the playlist was opened, it must not delete the
 // other server's playlist.
 func TestDeleteBareIDRefusesWhenTwoServersShareIt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := service(t, nil)
 	s.home = HomeServer
@@ -335,6 +342,7 @@ func TestDeleteBareIDRefusesWhenTwoServersShareIt(t *testing.T) {
 }
 
 func TestListAliases(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := service(t, nil)
 	s.Lib.Servers = []library.Server{
@@ -357,6 +365,7 @@ func TestListAliases(t *testing.T) {
 }
 
 func TestUnfavoriteClearsLegacyServerAndOnlineEntries(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := service(t, sources{"kuwo": true})
 	emby := &writableLibrary{playlistLibrary: playlistLibrary{kind: library.KindEmby}}
@@ -416,6 +425,7 @@ func TestUnfavoriteClearsLegacyServerAndOnlineEntries(t *testing.T) {
 }
 
 func TestRemoteFavoriteShowsLitBeforeScanSync(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s := service(t, nil)
 	emby := &writableLibrary{playlistLibrary: playlistLibrary{kind: library.KindEmby}, starred: true}

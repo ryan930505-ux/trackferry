@@ -3,6 +3,7 @@ package intent
 import "testing"
 
 func TestLists(t *testing.T) {
+	t.Parallel()
 	fav := Intent{Kind: KindList, Control: ListFavorites}
 	named := func(n string) Intent { return Intent{Kind: KindList, Control: ListPlaylist, Title: n} }
 	alb := func(n, a string) Intent { return Intent{Kind: KindList, Control: ListAlbum, Title: n, Artist: a} }
@@ -34,6 +35,7 @@ func TestLists(t *testing.T) {
 }
 
 func TestCharts(t *testing.T) {
+	t.Parallel()
 	chart := func(c, name, platform string) Intent {
 		return Intent{Kind: KindList, Control: c, Title: name, Artist: platform}
 	}

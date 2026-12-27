@@ -20,6 +20,7 @@ import (
 )
 
 func TestProvidersUseExpectedProtocol(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct{ kind, path, response string }{
 		{"chat", "/chat/completions", `{"choices":[{"message":{"content":"回答"}}]}`},
 		{"responses", "/responses", `{"output":[{"type":"reasoning","content":[{"type":"output_text","text":"私有"}]},{"type":"message","content":[{"type":"output_text","text":"回答"}]}]}`},
@@ -50,6 +51,7 @@ func TestProvidersUseExpectedProtocol(t *testing.T) {
 }
 
 func TestModelsContinuation(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("pageToken") == "next" {
 			fmt.Fprint(w, `{"models":[{"name":"models/second","supportedGenerationMethods":["generateContent"]}]}`)
@@ -65,6 +67,7 @@ func TestModelsContinuation(t *testing.T) {
 }
 
 func TestMiMoTTS(t *testing.T) {
+	t.Parallel()
 	data := []byte("ID3TestSoundData")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/chat/completions" || r.Header.Get("api-key") != "key" {
@@ -90,6 +93,7 @@ func TestMiMoTTS(t *testing.T) {
 func mustJSON(data []byte) []byte { raw, _ := json.Marshal(data); return raw }
 
 func TestSecretOnlyRetainedForSameDestination(t *testing.T) {
+	t.Parallel()
 	p := filepath.Join(t.TempDir(), "voice.json")
 	s, err := New(p, nil, nil, nil)
 	if err != nil {
@@ -151,6 +155,7 @@ func (f *fakeSpeaker) PlayStatus(context.Context, string) (xiaomi.PlayStatus, er
 }
 
 func TestConversationReopensOnlyAfterPlaybackAndCanExit(t *testing.T) {
+	t.Parallel()
 	sp := &fakeSpeaker{speak: make(chan string, 2), wake: make(chan struct{}, 2)}
 	inputs := make(chan string, 2)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -226,6 +231,7 @@ func TestConversationReopensOnlyAfterPlaybackAndCanExit(t *testing.T) {
 }
 
 func TestSpokenAnswerRemovesUnsafeSpeechFormats(t *testing.T) {
+	t.Parallel()
 	raw := "# 先清洁唱片\n**用柔软的刷子。** [说明](https://example.com/docs)\n" +
 		"```python\nprint(\"do not speak\")\n```\n打印语句 `print(1)` 无需朗读。\n" +
 		"| 型号 | 转速 |\n$ curl https://private.example.com\nprint(\"plain code\")\nwww.example.com\n"
@@ -244,6 +250,7 @@ func TestSpokenAnswerRemovesUnsafeSpeechFormats(t *testing.T) {
 }
 
 func TestSlowReplyWaitsForCue(t *testing.T) {
+	t.Parallel()
 	sp := &fakeSpeaker{speak: make(chan string, 1)}
 	allow := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -289,6 +296,7 @@ func TestSlowReplyWaitsForCue(t *testing.T) {
 
 // The offline Kokoro voice is no longer offered: a saved choice of it turns into 小爱's own voice.
 func TestSavedKokoroBecomesXiaoai(t *testing.T) {
+	t.Parallel()
 	p := filepath.Join(t.TempDir(), "ai.json")
 	os.WriteFile(p, []byte(`{"phrase":"超级变化形态","speech":{"kind":"kokoro","voice":"3"},"fallback":"kokoro"}`), 0o600)
 	s, err := New(p, nil, nil, nil)
@@ -302,6 +310,7 @@ func TestSavedKokoroBecomesXiaoai(t *testing.T) {
 
 // The model is asked while 小爱's own reply is being stopped; the answer is spoken only after.
 func TestModelIsAskedWhileTheNativeReplyStops(t *testing.T) {
+	t.Parallel()
 	sp := &fakeSpeaker{speak: make(chan string, 2), wake: make(chan struct{}, 2)}
 	asked := make(chan struct{}, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

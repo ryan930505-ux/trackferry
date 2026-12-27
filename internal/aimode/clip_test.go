@@ -29,6 +29,7 @@ func (s *clipSpeaker) PlayerOp(_ context.Context, _ string, op string) error {
 }
 
 func TestSpeechCleanupStopsOnlyItsOwnClip(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		id       string
 		wantStop bool
@@ -64,6 +65,7 @@ func TestSpeechCleanupStopsOnlyItsOwnClip(t *testing.T) {
 }
 
 func TestSubmitSpeechStopsStuckOwnClip(t *testing.T) {
+	t.Parallel()
 	speaker := &clipSpeaker{id: "old-clip-1", stops: make(chan string, 1)}
 	spoken := make(chan string, 1)
 	speaker.fakeSpeaker = fakeSpeaker{speak: spoken, wake: make(chan struct{}, 1)}
@@ -98,6 +100,7 @@ func (s *statusSpeaker) PlayStatus(context.Context, string) (xiaomi.PlayStatus, 
 
 // #87 的日志：语音播完后音箱循环取了它几个小时。来取的那一刻它报的是暂停或空闲，以前因此从不去停。
 func TestLoopedClipIsStoppedBetweenRounds(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		status   xiaomi.PlayStatus
 		fetching bool
@@ -117,6 +120,7 @@ func TestLoopedClipIsStoppedBetweenRounds(t *testing.T) {
 }
 
 func TestPausedOnTheFinishedClipIsQuiet(t *testing.T) {
+	t.Parallel()
 	w := &speechWait{over: "clip"}
 	if !w.quiet(xiaomi.PlayStatus{Status: xiaomi.PlayPaused, AudioID: "clip", Duration: 2000}) {
 		t.Fatal("not quiet on its own finished clip")

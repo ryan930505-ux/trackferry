@@ -467,12 +467,7 @@ public sealed partial class ChartsPage : Page
                 playItem.Click += async (_, _) => await PlayFromEntryAsync(entry);
                 flyout.Items.Add(playItem);
 
-                if (entry.State == "library" && _services.MvTracks.Has(entry.Track.Id))
-                {
-                    var watchItem = new MenuFlyoutItem { Text = "看 MV" };
-                    watchItem.Click += (_, _) => _services.MainWindow?.OpenMv(entry.Track);
-                    flyout.Items.Add(watchItem);
-                }
+                if (entry.State == "library") Controls.MvMark.AddMenuItems(flyout, entry.Track, _services, moreBtn.XamlRoot);
 
                 var addItem = new MenuFlyoutItem { Text = "加入歌单…" };
                 addItem.Click += async (_, _) =>

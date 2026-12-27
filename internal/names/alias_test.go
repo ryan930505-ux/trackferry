@@ -6,6 +6,7 @@ import (
 )
 
 func TestArtistAliases(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		credit string
 		want   []ArtistAlias
@@ -47,6 +48,7 @@ func TestArtistAliases(t *testing.T) {
 }
 
 func TestArtistMatchTierAndSameArtist(t *testing.T) {
+	t.Parallel()
 	tierCases := []struct {
 		credit, want string
 		tier         MatchTier

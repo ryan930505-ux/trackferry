@@ -7,6 +7,7 @@ import (
 )
 
 func TestGroupSingers(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ in, want []string }{
 		{[]string{"周杰伦", "周杰伦/费玉清", "周杰伦"}, []string{"周杰伦"}},
 		{[]string{"邓紫棋", "G.E.M.邓紫棋"}, []string{"邓紫棋"}},

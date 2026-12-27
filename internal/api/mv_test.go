@@ -38,6 +38,7 @@ func newMV(t *testing.T) *mvFixture {
 	t.Helper()
 	ctx := t.Context()
 	s, admin := newServer(t)
+	setupAdminUser(t, s, "AdminPass123!")
 	f := &mvFixture{Server: s, admin: admin, member: "member-session", client: "client-token", screen: strings.Repeat("5a", 32), root: t.TempDir()}
 	for _, name := range []string{"歌手甲 - 远山.mp3", "歌手乙 - 夜路.mp3", "随手拍.mp4"} {
 		if err := os.WriteFile(filepath.Join(f.root, name), []byte("demo"), 0o600); err != nil {
@@ -139,6 +140,7 @@ func squeeze(w *httptest.ResponseRecorder) string {
 }
 
 func TestMVReading(t *testing.T) {
+	t.Parallel()
 	f := newMV(t)
 	h := f.Handler()
 	for _, d := range f.doors() {
@@ -214,6 +216,7 @@ func TestMVReading(t *testing.T) {
 }
 
 func TestMVFolderLogCount(t *testing.T) {
+	t.Parallel()
 	f := newMV(t)
 	var buf bytes.Buffer
 	f.Log = slog.New(slog.NewJSONHandler(&buf, nil))
@@ -247,6 +250,7 @@ func TestMVFolderLogCount(t *testing.T) {
 }
 
 func TestMVChanges(t *testing.T) {
+	t.Parallel()
 	f := newMV(t)
 	h := f.Handler()
 	admin := http.Header{"Authorization": {"Bearer " + f.admin}}
@@ -324,6 +328,79 @@ func TestMVChanges(t *testing.T) {
 		t.Fatal(got)
 	}
 	do("PUT", "/api/mv/folders", `{"folders":[]}`, 200)
+}
+
+// 原生端的管理接口：管理员设备令牌能用，普通成员 403，字段和网页一致。
+func TestMVClientAdminEndpoints(t *testing.T) {
+	t.Parallel()
+	f := newMV(t)
+	ctx := t.Context()
+	adminUser, err := f.Store.AdminUser(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const adminToken = "mv-admin-phone"
+	adminSum := sha256.Sum256([]byte(adminToken))
+	if err := f.Store.CreateClientDevice(ctx, store.ClientDevice{ID: "mv-admin-phone", UserID: adminUser.ID, Platform: store.PlatformPhone}, adminSum[:]); err != nil {
+		t.Fatal(err)
+	}
+	cred, err := clientAdminCredential()
+	if err != nil {
+		t.Fatal(err)
+	}
+	family, err := f.Store.CreateMemberWithPolicy(ctx, "mv-family", "家人", cred, store.Switchable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const familyToken = "mv-family-phone"
+	familySum := sha256.Sum256([]byte(familyToken))
+	if err := f.Store.CreateClientDevice(ctx, store.ClientDevice{ID: "mv-family-phone", UserID: family.ID, Platform: store.PlatformPhone}, familySum[:]); err != nil {
+		t.Fatal(err)
+	}
+
+	h := f.Handler()
+	folder := filepath.Join(t.TempDir(), "MV")
+	if err := os.Mkdir(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(map[string][]string{"folders": {folder}})
+	member := http.Header{"Authorization": {"Bearer " + familyToken}}
+	for _, c := range [][3]string{
+		{"PUT", fmt.Sprintf("%s/mv/%d", clientAPI, f.song), fmt.Sprintf(`{"video":%d}`, f.spare)},
+		{"GET", clientAPI + "/mv/pool", ""},
+		{"GET", clientAPI + "/mv/folders", ""},
+		{"PUT", clientAPI + "/mv/folders", string(body)},
+	} {
+		w := mvCall(h, c[0], c[1], member, c[2])
+		if w.Code != http.StatusForbidden || !strings.Contains(squeeze(w), `"error":"forbidden"`) {
+			t.Fatalf("成员 %s %s：%d %s", c[0], c[1], w.Code, w.Body)
+		}
+	}
+
+	admin := http.Header{"Authorization": {"Bearer " + adminToken}}
+	do := func(method, path, payload string, want int) string {
+		t.Helper()
+		w := mvCall(h, method, path, admin, payload)
+		if w.Code != want {
+			t.Fatalf("%s %s = %d，应是 %d：%s", method, path, w.Code, want, w.Body)
+		}
+		return squeeze(w)
+	}
+	if got := do("GET", clientAPI+"/mv/folders", "", 200); !strings.Contains(got, `"folders":[]`) || !strings.Contains(got, fmt.Sprintf(`"auto":[{"dir":"%s","videos":2}]`, f.root)) {
+		t.Fatal(got)
+	}
+	if got := do("GET", clientAPI+"/mv/pool?q=随手", "", 200); !strings.Contains(got, `"total":2`) || !strings.Contains(got, "随手拍") {
+		t.Fatal(got)
+	}
+	if got := do("PUT", fmt.Sprintf("%s/mv/%d", clientAPI, f.song), fmt.Sprintf(`{"video":%d}`, f.spare), 200); !strings.Contains(got, "随手拍") || !strings.Contains(got, `"auto":false`) {
+		t.Fatal(got)
+	}
+	if got := do("PUT", clientAPI+"/mv/folders", string(body), 200); !strings.Contains(got, `"folders":[{"dir":"`+folder+`"`) {
+		t.Fatal(got)
+	}
+	if got := do("GET", clientAPI+"/mv/folders", "", 200); !strings.Contains(got, `"folders":[{"dir":"`+folder+`"`) {
+		t.Fatal(got)
+	}
 }
 
 // 真连接、很短的读写超时：慢慢看不能断；边读边发，不整份进内存。
@@ -434,6 +511,7 @@ func TestMVKeepsToOneLogin(t *testing.T) {
 
 // 文件在扫描之后没了：说明白，不是 500。
 func TestMVFileGone(t *testing.T) {
+	t.Parallel()
 	f := newMV(t)
 	h, d := f.Handler(), f.doors()[0]
 	if err := os.Remove(filepath.Join(f.root, "歌手甲 - 远山.mp4")); err != nil {
@@ -446,6 +524,7 @@ func TestMVFileGone(t *testing.T) {
 
 // 很多人开着 MV、有的还暂停着，音箱照样马上取到歌：两边没有共用的名额和锁。
 func TestMVDoesNotHoldUpSpeakers(t *testing.T) {
+	t.Parallel()
 	f := newMV(t)
 	f.Stream = stream.New("http://nas", f.root)
 	srv := httptest.NewServer(f.Handler())
@@ -513,6 +592,7 @@ func (b *blockingMVServer) Rows(ctx context.Context, page, _ int) ([]library.Row
 
 // /api/mv/folders 的 scanning 字段：扫描中为 true，扫完（有视频、无视频）或中止后不再为 true。
 func TestMVFoldersScanning(t *testing.T) {
+	t.Parallel()
 	f := newMV(t)
 	srv := &blockingMVServer{}
 	f.Library.Servers = []library.Server{srv}
@@ -521,6 +601,7 @@ func TestMVFoldersScanning(t *testing.T) {
 	}
 	runCtx, cancelRun := context.WithCancel(t.Context())
 	runDone := make(chan struct{})
+	started, releaseStart := srv.hold()
 	go func() {
 		defer close(runDone)
 		f.Library.Run(runCtx)
@@ -529,6 +610,13 @@ func TestMVFoldersScanning(t *testing.T) {
 		cancelRun()
 		<-runDone
 	}()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		releaseStart()
+		t.Fatal("初始扫描未启动")
+	}
+	releaseStart()
 
 	h := f.Handler()
 	admin := http.Header{"Authorization": {"Bearer " + f.admin}}

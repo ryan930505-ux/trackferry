@@ -14,6 +14,7 @@ import (
 )
 
 func TestHookTelegramSettingsAndPreview(t *testing.T) {
+	t.Parallel()
 	server, token := newServer(t)
 	server.Hooks = &hooks.Service{File: filepath.Join(t.TempDir(), "hooks.json")}
 	server.Library, server.Router = &library.Library{}, &routing.Router{}

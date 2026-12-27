@@ -32,3 +32,4 @@ cast: true
 # 容器内的目录，一般不用改
 data_dir: /data
 music_dir: /music  # 音乐文件夹（TRACKFERRY_MUSIC_DIR），能和其他曲库同时开
+# mv_dir: /mv      # 可选：启动时指定的 MV 文件夹（TRACKFERRY_MV_DIR），和歌放在一起的不用设

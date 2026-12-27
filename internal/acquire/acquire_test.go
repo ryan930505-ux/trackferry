@@ -205,6 +205,7 @@ func (f fullMockServer) PlaylistSongs(_ context.Context, id string) ([]library.R
 }
 
 func TestAutoDownloadClosedLoopForFavoritePlaylistAndMissing(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	tmp := t.TempDir()
 	downloadDir := filepath.Join(tmp, "downloads")

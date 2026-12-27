@@ -1,5 +1,11 @@
 package com.trackferry.tv
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import android.graphics.Bitmap
 import android.os.SystemClock
 import android.view.SurfaceView
@@ -88,6 +94,7 @@ private const val REST_MS = 3_000L
 
 @Composable
 internal fun hasMv(track: Long): Boolean {
+    if (carOffline()) return false // 路上没网看不了，入口先收起来，连上再出现
     val all by MvIndex.tracks.collectAsState()
     return track > 0 && track in all
 }
@@ -109,6 +116,8 @@ private enum class MvAside { Swap, Talk }
 /** 全屏看 MV。单独一层窗口：底下那页的焦点原样留着，关掉就回到原处。 */
 @Composable
 internal fun TvMvScreen(show: MvShow, nas: NasConnection?) {
+    RetryMotion(show.item?.id ?: show.song.id)
+    if (LocalCarFrame.current != null) CarMvWatch(show)
     var aside by remember { mutableStateOf<MvAside?>(null) }
     var buttons by remember { mutableStateOf(false) }
     val mode = mvMode(show.phase, show.seen, buttons, aside != null)
@@ -128,7 +137,7 @@ internal fun TvMvScreen(show: MvShow, nas: NasConnection?) {
     // 正在挑另一个、看热评时停了下来：收起那一栏，说原因，焦点落到那里的按钮上
     LaunchedEffect(show.phase) { if (show.out) aside = null }
     fun back() { mvBack(mode, show.seen)?.let(::go) ?: show.close() }
-    Dialog(onDismissRequest = ::back, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    Dialog(onDismissRequest = ::back, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) { CarScaled {
         // 画面后面不要系统再压一层灰
         (LocalView.current.parent as? DialogWindowProvider)?.window?.let { window -> LaunchedEffect(window) { window.setDimAmount(0f) } }
         BackHandler { back() }
@@ -137,8 +146,9 @@ internal fun TvMvScreen(show: MvShow, nas: NasConnection?) {
         var aim by remember(video) { mutableStateOf<Long?>(null) }
         val jump = remember { MvJump() }
         var touched by remember { mutableIntStateOf(0) }
+        var holding by remember { mutableStateOf(false) }
         var awake by remember { mutableStateOf(true) }
-        val rests = mvRests(show.on, show.seen, mode)
+        val rests = mvRests(show.on, show.seen, mode, holding)
         LaunchedEffect(touched, rests) {
             awake = true
             if (!rests) return@LaunchedEffect
@@ -173,7 +183,34 @@ internal fun TvMvScreen(show: MvShow, nas: NasConnection?) {
         }
         val said = LocalTextStyle.current.copy(shadow = Shadow(Color.Black.copy(alpha = .5f), Offset(0f, 2f), 8f)) // 亮画面上也看得清
         CompositionLocalProvider(LocalTextStyle provides said) {
-            BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).onPreviewKeyEvent { e ->
+            val car = LocalCarFrame.current
+            // 车机：点画面打开、收起按钮；开着右边那一栏时，点画面收起它
+            val hands = if (car == null) Modifier else Modifier.carHands(null, directConfirm = true) {
+                // 只有画面时也让旋钮第一下有看得见的落点，不快进、不后退。
+                touched++
+                if (mode == MvMode.Stage) go(MvMode.Buttons)
+            }.pointerInput(Unit) {
+                // 子控件会消费拖动，先看所有手指是否都已松开，再从头计时。
+                try {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            if (event.type == PointerEventType.Press) touched++
+                            holding = event.changes.any { it.pressed }
+                        }
+                    }
+                } finally { holding = false }
+            }.pointerInput(mode, show.seen) {
+                detectTapGestures {
+                    when (mode) {
+                        MvMode.Stage -> go(MvMode.Buttons)
+                        MvMode.Buttons -> if (show.seen) go(MvMode.Stage)
+                        MvMode.Pick -> go(MvMode.Buttons)
+                        MvMode.Notice -> Unit
+                    }
+                }
+            }
+            BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).then(hands).onPreviewKeyEvent { e ->
                 val key = e.nativeKeyEvent
                 val down = key.action == android.view.KeyEvent.ACTION_DOWN
                 val act = mvKey(key.keyCode, if (show.out) MvMode.Notice else mode, down, key.repeatCount)
@@ -191,7 +228,6 @@ internal fun TvMvScreen(show: MvShow, nas: NasConnection?) {
                     MvDo.Show -> go(MvMode.Buttons)
                     MvDo.Hide -> go(MvMode.Stage)
                     MvDo.Next -> show.next()
-                    MvDo.Close -> show.close()
                     MvDo.SongToggle -> show.songHold(null)
                     MvDo.SongPlay -> show.songHold(true)
                     MvDo.SongPause -> show.songHold(false)
@@ -249,7 +285,7 @@ internal fun TvMvScreen(show: MvShow, nas: NasConnection?) {
                         if (show.items.size > 1) TvButton("换一个", Modifier.focusRequester(swap), glyph = TvGlyph.Swap) { open(MvAside.Swap) }
                         TvButton("从头放", glyph = TvGlyph.Previous) { show.seek(0); position.longValue = 0; show.hold(true) }
                     },
-                    firstButton, ::move,
+                    firstButton, ::move, { show.seek(show.clampTo(it)); position.longValue = it },
                 )
                 // 在上下渐暗的上面，不跟着变暗
                 // 右边那一栏开着时停住、隐去，不和栏里的字叠在一起，关上再接着飘
@@ -261,13 +297,13 @@ internal fun TvMvScreen(show: MvShow, nas: NasConnection?) {
                     Box(Modifier.align(Alignment.BottomStart).padding(start = Side, bottom = if (short) 14.dp else 26.dp).widthIn(max = maxWidth / 2)) { MvName(show, seed, art) }
                 }
                 when (aside) {
-                    MvAside.Swap -> MvSide(short) { MvPick(show, picked) { show.swap(it); go(MvMode.Stage) } }
-                    MvAside.Talk -> if (nas != null) MvSide(short) { CommentsPanel(nas, show.song.title, show.song.artist, null, talk, Modifier, top = picked) }
+                    MvAside.Swap -> MvSide(short, { go(MvMode.Buttons) }) { MvPick(show, picked) { show.swap(it); go(MvMode.Stage) } }
+                    MvAside.Talk -> if (nas != null) MvSide(short, { go(MvMode.Buttons) }) { CommentsPanel(nas, show.song.title, show.song.artist, null, talk, Modifier, top = picked) }
                     null -> Unit
                 }
             }
         }
-    }
+    } }
 }
 
 /** 还看不看得见；淡出的每一帧只重画图层，不重组。 */
@@ -328,7 +364,8 @@ private val TopFade = arrayOf(0f to Color.Black.copy(alpha = .44f), .36f to Colo
  */
 @Composable
 private fun BoxScope.MvControls(show: MvShow, mode: MvMode, position: LongState, moving: Boolean, short: Boolean, shown: State<Float>,
-                                name: @Composable () -> Unit, tools: @Composable () -> Unit, first: FocusRequester, move: (Long) -> Unit) {
+                                name: @Composable () -> Unit, tools: @Composable () -> Unit, first: FocusRequester, move: (Long) -> Unit, seek: (Long) -> Unit) {
+    val car = LocalCarFrame.current
     val close = remember { FocusRequester() }
     val rewind = remember { FocusRequester() }
     if (mode == MvMode.Buttons) Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(if (short) 96.dp else 124.dp).graphicsLayer { alpha = shown.value }.background(Brush.verticalGradient(*TopFade))) {
@@ -337,22 +374,22 @@ private fun BoxScope.MvControls(show: MvShow, mode: MvMode, position: LongState,
     }
     Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(if (short) 180.dp else 236.dp).graphicsLayer { alpha = shown.value }.background(Brush.verticalGradient(*DeckFade)), contentAlignment = Alignment.BottomCenter) {
         Column(Modifier.graphicsLayer { translationY = (1f - shown.value) * 14.dp.toPx() }.padding(start = Side, end = Side, bottom = if (short) 8.dp else 18.dp)) {
-            Row(Modifier.height(if (short) 34.dp else 40.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.height((if (short) 34.dp else 40.dp).forTouch(car)), verticalAlignment = Alignment.CenterVertically) {
                 MvClock(TextAlign.Start) { position.longValue }
                 FishSeekBar(position, show.duration, seekable = false, Modifier.weight(1f), { position.longValue }, {}, playing = show.on && !show.waiting,
-                    buffering = show.on && show.waiting, lit = moving)
+                    buffering = show.on && show.waiting, lit = moving, drag = seek, video = true)
                 MvClock(TextAlign.End) { show.duration }
             }
             Row(Modifier.fillMaxWidth().height(if (short) 54.dp else 60.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { name() }
+                if (car?.slim != true || mode != MvMode.Buttons) Box(Modifier.weight(1f)) { name() }
                 if (mode == MvMode.Buttons) {
                     Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
                         GlyphButton("退 10 秒", TvGlyph.Back10, Modifier.focusRequester(rewind).focusProperties { left = close }, size = 48.dp, icon = 28.dp) { move(-10_000) }
                         GlyphButton(if (show.on) "暂停" else "播放", if (show.on) TvGlyph.Pause else TvGlyph.Play, Modifier.focusRequester(first), size = 56.dp, main = true) { show.toggle() }
                         GlyphButton("进 10 秒", TvGlyph.Ahead10, size = 48.dp, icon = 28.dp) { move(10_000) }
                     }
-                    Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) { tools() }
-                } else Text("左右键跳 10 秒，上下键打开按钮", color = Ink.copy(alpha = .62f), fontSize = 14.sp)
+                    Row(Modifier.weight(1f).then(if (car == null) Modifier else Modifier.horizontalScroll(rememberScrollState())), horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) { tools() }
+                } else Text(handText("左右键跳 10 秒，上下键打开按钮", "点一下画面打开按钮"), color = Ink.copy(alpha = .62f), fontSize = 14.sp)
             }
         }
     }
@@ -392,9 +429,12 @@ private fun BoxScope.MvNotice(show: MvShow, first: FocusRequester, swap: FocusRe
 
 /** 靠右的一栏：没有框，只是右半边慢慢暗下去，画面还露着。 */
 @Composable
-private fun BoxScope.MvSide(short: Boolean, content: @Composable () -> Unit) {
+private fun BoxScope.MvSide(short: Boolean, back: () -> Unit, content: @Composable () -> Unit) {
     Box(Modifier.matchParentSize().background(Brush.horizontalGradient(0f to Color.Transparent, .3f to Color.Black.copy(alpha = .22f), .5f to Color.Black.copy(alpha = .72f), .62f to Color.Black.copy(alpha = .86f), 1f to Color.Black.copy(alpha = .92f))))
-    Box(Modifier.align(Alignment.CenterEnd).fillMaxWidth(.46f).fillMaxHeight().padding(top = if (short) 14.dp else 32.dp, end = Side - 8.dp)) { content() }
+    Box(Modifier.align(Alignment.CenterEnd).fillMaxWidth(if (LocalCarFrame.current?.slim == true) .8f else .46f).fillMaxHeight().carPanel().padding(top = if (short) 14.dp else 32.dp, end = Side - 8.dp)) {
+        if (LocalCarFrame.current == null) content()
+        else Column { CarBack(onClick = back); content() }
+    }
 }
 
 @Composable

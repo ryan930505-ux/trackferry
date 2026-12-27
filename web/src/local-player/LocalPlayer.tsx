@@ -141,7 +141,8 @@ function AboutPage({ build, back }: { build: Session['build']; back: () => void 
 export default function LocalPlayer({ session, logout, modeActions }: { session: Session; logout: () => Promise<void>; modeActions: ModeActions }) {
   const [place, setPlace] = useState(() => { resetSearch(playerScope()); return readMusicPlace(); });
   const [panels, setPanels] = useState<Panel[]>(() => place.page === 'account' ? ['account'] : []);
-  const positions = useRef(new Map<string, number>());
+  const positions = useRef(new Map<string, { top: number; folderRows?: number }>());
+  const saved = positions.current.get(musicHref(place));
   const panel = panels.at(-1);
   const show = (name: Panel) => setPanels((list) => [...list, name]);
   const close = () => setPanels((list) => list.slice(0, -1));
@@ -155,7 +156,7 @@ export default function LocalPlayer({ session, logout, modeActions }: { session:
     return () => { removeEventListener('popstate', pop); removeEventListener('trackferry:player-sheet', open); };
   }, []);
   useLayoutEffect(() => {
-    const top = positions.current.get(musicHref(place)) ?? 0;
+    const top = saved?.top ?? 0;
     scrollTo(0, top);
     if (scrollY >= top - 1) return;
     const observer = new ResizeObserver(() => {
@@ -171,7 +172,9 @@ export default function LocalPlayer({ session, logout, modeActions }: { session:
     return () => { stop(); clearTimeout(timeout); events.forEach((event) => removeEventListener(event, stop)); };
   }, [place]);
   const navigate = (next: Place) => {
-    positions.current.set(musicHref(place), scrollY);
+    // 返回长目录时一次恢复已经追加的歌曲，避免逐批滚动超过位置恢复的等待时间。
+    const folderRows = scrollY ? document.querySelector('.folders-page .tracks')?.childElementCount : undefined;
+    positions.current.set(musicHref(place), { top: scrollY, folderRows });
     const target: Place = allowedPlace(next) ? next : { page: 'home' };
     if (location.hash !== musicHref(target)) history.pushState(null, '', musicHref(target));
     setPanels([]);
@@ -189,7 +192,7 @@ export default function LocalPlayer({ session, logout, modeActions }: { session:
     <main className="content">
       {place.page === 'home' && <Home devices={devices} navigate={navigate} onRelink={() => navigate({ page: 'more' })} />}
       {place.page === 'search' && <Search devices={devices} navigate={navigate} />}
-      {place.page === 'library' && <Library place={place} devices={devices} navigate={navigate} />}
+      {place.page === 'library' && <Library place={place} devices={devices} navigate={navigate} folderRows={saved?.folderRows} />}
       {place.page === 'charts' && <Charts at={place.id} devices={devices} navigate={navigate} />}
       {place.page === 'partners' && <Partners navigate={() => navigate(about)} backLabel="关于" />}
       {place.page === 'more' && place.id === 'about' ? <AboutPage build={session.build} back={() => navigate({ page: 'more' })} />

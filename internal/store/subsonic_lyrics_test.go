@@ -7,6 +7,7 @@ import (
 
 // Subsonic songs looked up before their files' own lyrics were read are asked again once.
 func TestSubsonicLyricsAreAskedAgainAfterUpgrade(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s, err := Open(ctx, filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {

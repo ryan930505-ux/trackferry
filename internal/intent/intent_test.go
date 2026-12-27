@@ -3,6 +3,7 @@ package intent
 import "testing"
 
 func TestParse(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		in   string
 		want Intent

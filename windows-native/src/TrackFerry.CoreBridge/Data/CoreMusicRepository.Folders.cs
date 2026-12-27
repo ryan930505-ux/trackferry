@@ -140,6 +140,7 @@ public sealed partial class CoreMusicRepository
         var nodes = new List<FolderNodeItem>();
         if (root.TryGetProperty("nodes", out var arr) && arr.ValueKind == JsonValueKind.Array)
         {
+            nodes.Capacity = arr.GetArrayLength();
             foreach (var el in arr.EnumerateArray())
                 nodes.Add(ParseFolderNode(el));
         }
@@ -175,12 +176,14 @@ public sealed partial class CoreMusicRepository
         var children = new List<FolderNodeItem>();
         if (root.TryGetProperty("children", out var cArr) && cArr.ValueKind == JsonValueKind.Array)
         {
+            children.Capacity = cArr.GetArrayLength();
             foreach (var c in cArr.EnumerateArray())
                 children.Add(ParseFolderNode(c));
         }
         var tracks = new List<TrackItem>();
         if (root.TryGetProperty("tracks", out var tArr) && tArr.ValueKind == JsonValueKind.Array)
         {
+            tracks.Capacity = tArr.GetArrayLength();
             foreach (var t in tArr.EnumerateArray())
                 tracks.Add(ParseClientTrack(t));
         }

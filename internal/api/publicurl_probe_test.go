@@ -11,6 +11,7 @@ import (
 
 // 「试一下」只认自己发出的暗号：别人的请求、过期的暗号都是 404。
 func TestProbeAnswersOnlyItsOwnNonce(t *testing.T) {
+	t.Parallel()
 	s := &Server{}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /stream/_probe/{nonce}", s.probeServe)
@@ -41,6 +42,7 @@ func TestProbeAnswersOnlyItsOwnNonce(t *testing.T) {
 }
 
 func TestRelayAddressDetectionAndRejection(t *testing.T) {
+	t.Parallel()
 	relays := []struct {
 		raw  string
 		want string
@@ -80,6 +82,7 @@ func TestRelayAddressDetectionAndRejection(t *testing.T) {
 }
 
 func TestSuggestedLANURLsExcludesRelayAndLoopback(t *testing.T) {
+	t.Parallel()
 	s := &Server{DeployURL: "http://192.168.31.31:18561"}
 	got := s.suggestedLANURLs()
 	if len(got) != 1 || got[0] != "http://192.168.31.31:18561" {
@@ -95,6 +98,7 @@ func TestSuggestedLANURLsExcludesRelayAndLoopback(t *testing.T) {
 }
 
 func TestPrefillAwaySkipsRelayOrigin(t *testing.T) {
+	t.Parallel()
 	s := &Server{}
 	req := httptest.NewRequest(http.MethodGet, "https://office.app.5ddd.com:40117/api/network", nil)
 	req.Host = "office.app.5ddd.com:40117"
@@ -111,6 +115,7 @@ func TestPrefillAwaySkipsRelayOrigin(t *testing.T) {
 }
 
 func TestAddressPartsKeepEscapedPath(t *testing.T) {
+	t.Parallel()
 	const prefix = "/a%23b/c%3Fd/e%2Ff"
 	raw, err := normalisePublicURL("https://music.example.test" + prefix)
 	if err != nil {
@@ -122,6 +127,7 @@ func TestAddressPartsKeepEscapedPath(t *testing.T) {
 }
 
 func TestPublicURLPartsSurviveRelayOriginStrip(t *testing.T) {
+	t.Parallel()
 	s := &Server{DeployURL: "http://192.168.31.31:18561"}
 	body := s.publicURLBody(t.Context())
 	raw, err := json.Marshal(body)

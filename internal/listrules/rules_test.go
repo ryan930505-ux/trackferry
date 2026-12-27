@@ -6,6 +6,7 @@ import (
 )
 
 func TestUpcomingFollowsSharedCases(t *testing.T) {
+	t.Parallel()
 	for _, c := range Cases {
 		if got := Upcoming(c.Count, c.Pos, c.Mode); !slices.Equal(got, c.Want) {
 			t.Errorf("Upcoming(%d, %d, %q) = %v, want %v", c.Count, c.Pos, c.Mode, got, c.Want)
@@ -15,6 +16,7 @@ func TestUpcomingFollowsSharedCases(t *testing.T) {
 
 // Pages put together are the whole of what comes, wherever they are cut.
 func TestUpcomingPagesMakeTheWhole(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"loop", "order", "one", "shuffle"} {
 		for count := range 9 {
 			for pos := -1; pos <= count; pos++ {

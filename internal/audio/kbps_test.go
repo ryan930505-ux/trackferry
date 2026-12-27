@@ -4,6 +4,7 @@ import "testing"
 
 // MPEG-1 Layer III frames at 128 kbps, 44.1 kHz: the rate comes from the frames themselves.
 func TestMP3Kbps(t *testing.T) {
+	t.Parallel()
 	frame := make([]byte, 417)
 	copy(frame, []byte{0xff, 0xfb, 0x90, 0x00})
 	var b []byte

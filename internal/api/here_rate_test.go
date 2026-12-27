@@ -17,6 +17,7 @@ import (
 // The web player's 音质: a lossless song comes as a smaller MP3, and the badge says so; without
 // a way to convert it, the original plays rather than nothing.
 func TestHereAudioAtALowerRate(t *testing.T) {
+	t.Parallel()
 	s, tok := newServer(t)
 	ctx := context.Background()
 	music := t.TempDir()

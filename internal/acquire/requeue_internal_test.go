@@ -4,6 +4,7 @@ import "testing"
 
 // 同一首没下成的歌再被加进来（自动收藏、补缺歌会反复加）：重新排队那一条，删掉它的重复失败记录，别的歌不动。
 func TestRequeueFailedReusesRowAndDropsTwins(t *testing.T) {
+	t.Parallel()
 	s := &Service{byID: map[string]*Task{}}
 	add := func(id, key, title, artist, status string) {
 		task := &Task{ID: id, Key: key, Title: title, Artist: artist, Status: status, Message: "没找到", WantFavorites: []string{"a"}}
@@ -50,6 +51,7 @@ func joinIDs(ids []string) string {
 }
 
 func TestDynamicMusicPlace(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	s := &Service{Places: []Place{{ID: "music", CurrentRoot: func() string { return root }, Default: true}}}
 	before := s.place("music")

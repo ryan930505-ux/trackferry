@@ -26,9 +26,8 @@ CHECKS = {
     'page': ('网页实测：设计基准、纯听模式、流转连线、文件夹', 'go node npm', f'web {DESIGN} cmd/demo'),
     'design': ('各端一致：令牌、列表规则、写死数值', 'node',
                f'{DESIGN} web/src internal android-native/app/src android-tv/app/src windows-native/src native-core/crates'),
-    'native': ('跨端契约：Go、Rust、JNI、P/Invoke', 'go node rustc cargo java dotnet',
-               'go.mod internal native-core web/package.json web/src web/tests docs/openapi-client-v1.yaml '
-               'VERSION android-native android-tv windows-native scripts/check-native.py scripts/check-native.sh'),
+    'native': ('跨端契约：Rust、JNI、P/Invoke', 'rustc cargo java dotnet',
+               'native-core VERSION android-native android-tv windows-native scripts/check-native.py scripts/check-native.sh'),
     'android': ('安卓手机单元测试', 'java', f'VERSION android-native native-core {DESIGN}'),
     'tv': ('电视单元测试', 'java', f'VERSION android-tv native-core/testdata {DESIGN}'),
     'windows': ('Windows 单元测试', 'dotnet', 'windows-native native-core/testdata'),

@@ -1,5 +1,6 @@
 package com.trackferry.tv
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.animation.core.animateFloatAsState
@@ -71,6 +72,14 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -138,6 +147,14 @@ internal class TvBrowseState {
         spotColor = color
     }
 
+    /** 车机盖在首页上的页，最上面的在最后。电视上总是空的。 */
+    var carPages by mutableStateOf(emptyList<CarPage>())
+    /** 下次打开设置要直接落在车机的哪一行。 */
+    var spot by mutableStateOf<CarSpot?>(null)
+    /** 「车里的歌」滚到哪了。 */
+    var carIndex = 0
+    var carOffset = 0
+
     fun closeCollection() {
         collection = null
         tracks = null
@@ -173,11 +190,14 @@ internal fun TvLibraryScreen(
     val selected = state.collection
     val section = state.section
     val discover = state.discover
-    val atHome = selected == null && discover == null && section == TvSection.Home
+    val carPage = state.carPages.lastOrNull()
+    val atHome = selected == null && discover == null && carPage == null && section == TvSection.Home
     val navFocus = remember { FocusRequester() }
     fun land(to: TvSection) {
-        if (section == to && selected == null && discover == null) return
+        if (section == to && selected == null && discover == null && carPage == null) return
+        state.spot = null
         state.closeCollection()
+        state.carPages = emptyList()
         state.discover = null
         state.section = to
         state.spotlight()
@@ -204,7 +224,7 @@ internal fun TvLibraryScreen(
                 val queue = withContext(Dispatchers.IO) { nas.listeningQueue(item) }
                 if (queue.tracks.isEmpty()) error = "「${item.title}」里没有能放的歌" else play(queue.tracks, queue.resumeIndex.coerceAtLeast(0), listening = queue, position = queue.resumePosition.takeIf { queue.resumeIndex >= 0 } ?: 0)
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { if (e is TvHttpError && e.status == 401) revoked() else error = e.tvMessage("暂时放不了「${item.title}」") }
+            catch (e: Exception) { if (!e.handedOver(revoked)) error = e.tvMessage("暂时放不了「${item.title}」") }
             finally { starting = null }
         }
     }
@@ -215,12 +235,29 @@ internal fun TvLibraryScreen(
         if (kind == Discover.Albums) state.albumTurn++ else state.artistTurn++
         playList(next, kind.name)
     }
+    fun openCar(page: CarPage) {
+        if (page == CarPage.Songs) { state.carIndex = 0; state.carOffset = 0 }
+        state.carPages = state.carPages.filter { it != page } + page
+    }
+    fun closeCar() { state.carPages = state.carPages.dropLast(1) }
+    fun playInCar(tracks: List<NasTrack>, index: Int, listening: ListeningQueue?, position: Long) = play(tracks, index, listening = listening, position = position)
+    fun openKeep() { state.carPages = listOf(CarPage.Keep) }
+    // 车机没网：上面一行字说明，首页改列存在本机的歌；连上后自己恢复
+    val offline = carOffline()
+    val wasOffline = remember { booleanArrayOf(offline) }
+    LaunchedEffect(offline) {
+        if (offline == wasOffline[0]) return@LaunchedEffect
+        wasOffline[0] = offline
+        error = ""
+        if (!offline && (state.shelf == null || selected != null && state.tracks == null)) refresh++
+    }
     val batch = state.batch
     val revision = state.listRevision
     LaunchedEffect(nas, selected, section, refresh, batch, revision) {
         error = ""
         busy = false
         if (if (selected != null) state.tracks != null else state.shelf != null && state.shelfBatch == batch && state.loadedListRevision == revision) return@LaunchedEffect
+        if (selected == null && CarMode.on.value && CarNet.offline.value) return@LaunchedEffect
         busy = true
         try {
             if (selected != null) {
@@ -237,28 +274,40 @@ internal fun TvLibraryScreen(
             }
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
-            if (e is TvHttpError && e.status == 401) revoked()
-            else if (selected != null || section != TvSection.Search) error = e.tvMessage("读不到曲库，请检查服务器连接")
+            if (!e.handedOver(revoked) && (selected != null || section != TvSection.Search)) error = e.tvMessage("读不到曲库，请检查服务器连接")
         } finally { busy = false }
     }
     BackHandler(!atHome) {
         when {
             selected != null -> state.closeCollection()
             discover != null -> state.discover = null
+            carPage != null -> state.carPages = state.carPages.dropLast(1)
             else -> land(TvSection.Home)
         }
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val gutter = maxWidth * .048f
+        val car = LocalCarFrame.current
+        val gutter = gutterOf(maxWidth, .048f, car)
         val short = maxHeight < 450.dp
+        val innerEnd = maxWidth - gutter
         val art = rememberArtwork(nas, selected?.cover.orEmpty(), large = true)
         LibraryAmbientBackdrop(nas, player, state, selected, section, art)
+        val context = LocalContext.current
+        if (car != null) LaunchedEffect(Unit) { KeepAlerts.watch(context.applicationContext) }
+        val fresh by KeepAlerts.hint.collectAsState()
+        val hint = fresh.takeIf { car != null && !offline && atHome }
+        // 导航右边空着多宽，存歌的提醒只用这一块
+        var navEnd by remember { mutableIntStateOf(0) }
+        val head = remember { arrayOfNulls<LayoutCoordinates>(1) }
         Column(Modifier.fillMaxSize()) {
+            Box(if (car == null) Modifier else Modifier.onPlaced { head[0] = it }, contentAlignment = Alignment.CenterEnd) {
             Row(Modifier.fillMaxWidth().padding(horizontal = gutter, vertical = if (short) 9.dp else 14.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                FerryBrand()
+                if (car?.slim != true) FerryBrand()
                 // 焦点请求器跟着当前页签走；从内容往上进来先落在当前页签，不按位置就近跳到别的页签
                 fun at(tab: TvSection) = if (section == tab) Modifier.focusRequester(navFocus) else Modifier
-                Row(Modifier.focusProperties { onEnter = { if (requestedFocusDirection == FocusDirection.Up) navFocus.requestFocus() } }.focusGroup(),
+                Row(Modifier.then(if (car == null) Modifier else Modifier.onGloballyPositioned { nav -> head[0]?.let { navEnd = it.localPositionOf(nav, Offset(nav.size.width.toFloat(), 0f)).x.toInt() } })
+                    .then(if (car?.slim == true) Modifier.weight(1f, fill = false).horizontalScroll(rememberScrollState()) else Modifier)
+                    .focusProperties { onEnter = { if (requestedFocusDirection == FocusDirection.Up) navFocus.requestFocus() } }.focusGroup(),
                     horizontalArrangement = Arrangement.spacedBy(if (short) 4.dp else 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     StageNav("首页", TvGlyph.Home, at(TvSection.Home), selected = section == TvSection.Home) { land(TvSection.Home) }
                     if (state.shelf?.foldersEnabled == true && state.shelf?.foldersAvailable == true) {
@@ -269,8 +318,16 @@ internal fun TvLibraryScreen(
                     StageNav("跟随", TvGlyph.Speaker, onClick = follow)
                     StageNav("设置", TvGlyph.Settings, at(TvSection.Mine), selected = section == TvSection.Mine) { land(TvSection.Mine) }
                 }
-                StageClock()
+                // 提醒占着时钟的位置。时钟仍在原处排版，导航不会跟着挪
+                if (hint == null) StageClock()
+                else Box(Modifier.widthIn(min = if (car?.slim == true) TouchMin else 0.dp).alpha(0f).clearAndSetSemantics { }) { StageClock() }
             }
+            if (car != null) CarKeepHint(hint, innerEnd - with(LocalDensity.current) { navEnd.toDp() },
+                Modifier.padding(end = gutter), left = { if (atHome) navFocus.take() }, open = ::openKeep)
+            }
+            // 矮屏上车机的几页把这句并进页头，省出一行给列表
+            val merged = short && selected == null && discover == null && (carPage != null || section == TvSection.Home && state.shelf == null)
+            if (offline && !merged) CarOfflineLine(gutter, if (!atHome || state.shelf == null) "" else "看存下的歌") { openCar(CarPage.Songs) }
             if (error.isNotBlank()) {
                 Row(Modifier.padding(horizontal = gutter, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(error, color = Accent, fontSize = 15.sp)
@@ -278,7 +335,11 @@ internal fun TvLibraryScreen(
                     TvButton("重试") { navFocus.take(); error = ""; refresh++ }
                 }
             }
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            // 列表铺到屏幕底，到胶囊上沿淡完；首页没有胶囊，不用让。设置页整个停在胶囊上面，不用淡
+            val settings = selected == null && discover == null && carPage == null && section == TvSection.Mine
+            val dock = remember { DockRoom() }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+            CompositionLocalProvider(LocalDock provides dock) { BoxWithConstraints(Modifier.fillMaxSize().then(if (settings) Modifier else Modifier.dockClear(dock))) {
                 when {
                     selected != null -> TrackBrowser(nas, player, selected, state, busy, art, gutter) { tracks, index, at -> play(tracks, index, listening = state.listening, position = at) }
                     discover != null -> DiscoverPage(nas, state, discover, busy, starting, gutter, short, player,
@@ -301,15 +362,20 @@ internal fun TvLibraryScreen(
                         play = { list, i -> play(list, i) },
                         look = { text -> state.search.lookOnline(text); land(TvSection.Search) },
                         saved = state::listsChanged)
-                    section == TvSection.Mine -> TvMineScreen(nas, state.shelf, busy, gutter, short, ::open, reconnect)
+                    carPage == CarPage.Keep -> CarKeepScreen(nas, state.shelf, busy, gutter, short, songs = { openCar(CarPage.Songs) }, clean = { land(TvSection.Mine); state.spot = CarSpot.Space }, back = ::closeCar)
+                    carPage == CarPage.Songs || offline && atHome && state.shelf == null -> CarSongs(nas, player, state, gutter, short, now, ::playInCar, ::openCar, if (carPage == null) null else ::closeCar)
+                    carPage != null -> CarGroup(nas, player, carPage, gutter, short, ::playInCar, ::closeCar)
+                    section == TvSection.Mine -> Box(Modifier.aboveDock(dock)) { TvMineScreen(nas, state.shelf, busy, gutter, short, ::open, reconnect, state.spot, { state.spot = null }) { openKeep(); state.spot = CarSpot.Keep } }
                     else -> Catalog(nas, state, gutter, short, maxHeight, busy, starting, player, now, navFocus,
                         playEntry = ::playEntry, more = { state.discoverFocus = 0; state.discover = it }, open = ::open,
                         startPicks = { playEntry(Discover.Picks) }, playPick = { i -> state.shelf?.picks?.let { play(it, i, drift = true) } },
                         search = { land(TvSection.Search) }, playSongs = { list, i -> play(list, i) },
                         playRandom = { playList(Collection("曲库随机播放", "library_random"), "library_random") })
                 }
+            } }
+            if (!atHome) NowCapsule(player, nas, gutter, dock, Modifier.align(Alignment.BottomCenter), now)
+            if (car != null) CarPickHost(Modifier.align(Alignment.BottomCenter).aboveDock(dock).padding(bottom = 12.dp))
             }
-            if (!atHome) NowCapsule(player, nas, gutter, now)
         }
     }
 }
@@ -347,6 +413,7 @@ private fun LibraryAmbientBackdrop(
     }
     val spotArt = rememberArtwork(nas, if (selected == null && section == TvSection.Home) spotCover else "", large = false)
     val heard = rememberPlayback(player, withItems = false)
+    RetryMotion(heard.mediaId, heard.itemIndex)
     val playingArt = rememberSongArt(nas, heard.cover, heard.title, heard.artist, heard.album, large = false, quick = false)
     // 柔光模糊底层只跟歌单详情或正在播放的歌走，避免首页切卡时频繁重算 64×64 模糊图
     val coverBackdrop = when {
@@ -421,6 +488,7 @@ private fun Catalog(
         finally { loadingPage = false }
     }
     DisposableEffect(Unit) { onDispose { state.homeIndex = column.firstVisibleItemIndex; state.homeOffset = column.firstVisibleItemScrollOffset } }
+    val touching = carTouching()
     LaunchedEffect(shelf != null) {
         withFrameNanos {}
         val to = when {
@@ -431,11 +499,14 @@ private fun Catalog(
             target.rail.startsWith("entry:") -> entryFocus[runCatching { Discover.valueOf(target.rail.removePrefix("entry:")) }.getOrNull()]
             else -> nowFocus
         } ?: nowFocus
-        if (!to.take()) { column.scrollToItem(0); withFrameNanos {}; focusFirst(nowFocus, navFocus) }
+        if (!to.take() && !touching) { column.scrollToItem(0); withFrameNanos {}; focusFirst(nowFocus, navFocus) }
     }
     // 首屏给「主卡 + 发现行」留足呼吸余量，且 top padding >= verticalPadPx，首屏内左右/上下切换垂直滚动严格为 0，绝不抖屏。
     // 「发现」与「我的歌单」严格共用同一卡片净高（shelfCardHeight）与圆角（14.dp），保持品牌视觉秩序。
-    val hero = (height * if (short) .55f else .56f).coerceAtLeast(216.dp)
+    val car = LocalCarFrame.current
+    val slim = car?.slim == true
+    val hero = if (car == null) (height * if (short) .55f else .56f).coerceAtLeast(216.dp)
+        else (height * if (car.tall) .3f else .62f).coerceIn(if (short) 216.dp else 240.dp, 330.dp)
     val shelfCardHeight = if (short) 96.dp else 116.dp
     val heading = if (short) 15.sp else 19.sp
     val sectionGap = if (short) 14.dp else 20.dp
@@ -496,8 +567,8 @@ private fun Catalog(
                         },
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    ShelfHeading("发现", "按确认键就放，往右到「更多」看全部", heading)
-                    Row(Modifier.fillMaxWidth().height(shelfCardHeight), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    ShelfHeading("发现", handText("按确认键就放，往右到「更多」看全部", "点一下就放，点「更多」看全部"), heading)
+                    Row(Modifier.fillMaxWidth().then(if (slim) Modifier.horizontalScroll(rememberScrollState()) else Modifier).height(shelfCardHeight), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                         Discover.entries.forEach { kind ->
                             val next = state.nextOf(kind)
                             val covers = when (kind) {
@@ -515,7 +586,7 @@ private fun Catalog(
                             EntryTile(
                                 nas, kind, line, covers,
                                 enabled = shelf != null && (kind == Discover.Picks && picks.isNotEmpty() || next != null),
-                                Modifier.weight(1f).fillMaxHeight(), entryFocus.getValue(kind), short,
+                                (if (slim) Modifier.width(220.dp) else Modifier.weight(1f)).fillMaxHeight(), entryFocus.getValue(kind), short,
                                 onFocus = {
                                     state.focus = CatalogFocus("entry:${kind.name}")
                                     state.spotlight(cover = covers.firstOrNull { it.isNotBlank() }.orEmpty(), seed = next?.title ?: kind.title, color = entryTones[kind])
@@ -583,6 +654,7 @@ private fun Catalog(
                                                 }
                                             }
                                         },
+                                    hold = { actingSong = track },
                                 ) { playPick(i) }
                             }
                         }
@@ -613,7 +685,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.allSongsRows(
                 failed.isNotBlank() -> failed
                 data == null -> "正在读取…"
                 else -> "%,d 首 · 第 %d / %d 页".format(data.total, data.page, data.pages)
-            }, heading, Modifier.weight(1f))
+            }, heading, if (LocalCarFrame.current?.slim == true && failed.isBlank()) Modifier else Modifier.weight(1f))
             Row(Modifier.weight(2.5f).focusBleed().horizontalScroll(rememberScrollState()).padding(horizontal = FocusBleed), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (failed.isNotBlank()) TvButton("重试", onClick = retry)
                 TvButton("最近收录", selected = state.allSort != "name", glyph = TvGlyph.Sort) { if (state.allSort == "name") { state.allSort = "added"; state.allPage = 1 } }
@@ -639,7 +711,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.allSongsRows(
         }
     }
     if (data.pages > 1 || data.items.size > 8) item("all-pager") {
-        Row(Modifier.fillMaxWidth().padding(horizontal = gutter, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+        Row(Modifier.fillMaxWidth().padding(horizontal = gutter, vertical = 12.dp).then(if (LocalCarFrame.current == null) Modifier else Modifier.horizontalScroll(rememberScrollState())),
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically) {
             if (failed.isNotBlank()) TvButton("读取失败，重试", onClick = retry)
             if (loading) Text("正在翻页…", color = Muted, fontSize = 14.sp)
@@ -667,8 +740,9 @@ private fun ShelfHeading(title: String, note: String, size: androidx.compose.ui.
 @Composable
 private fun HeroProgressBar(position: LongState, duration: Long, playing: Boolean, short: Boolean, modifier: Modifier = Modifier) {
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        val seconds by remember(position) { derivedStateOf { position.longValue / 1000 } }
         Text(
-            clock(position.longValue),
+            clock(seconds * 1000),
             color = Ink.copy(alpha = .66f),
             fontSize = if (short) 11.5.sp else 13.sp,
             fontFamily = FontFamily.Monospace,
@@ -790,25 +864,11 @@ private fun HeroLyricsStrip(
         // 当前句按文字真实宽度居中包裹（不填满空边），扫字进度 0..1 严格贴合首字到末字
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             val sweepMod = if (activeLine != null && currText.isNotEmpty()) {
-                Modifier
-                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                val ink = remember(sungTint, unsungTint) { HeroInk(sungTint, unsungTint) }
+                Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                     .drawWithContent {
                         drawContent()
-                        val w = size.width
-                        if (w <= 0f) return@drawWithContent
-                        val p = progressOf(lines, activeIdx, position.longValue + offset)
-                        val front = w * p
-                        val soft = w * 0.08f + 22f
-                        drawRect(
-                            Brush.horizontalGradient(
-                                0f to sungTint,
-                                ((front - soft * 2.2f) / w).coerceIn(0f, 1f) to sungTint,
-                                (front / w).coerceIn(0f, 1f) to Color.White,
-                                ((front + soft) / w).coerceIn(0f, 1f) to unsungTint,
-                                1f to unsungTint,
-                            ),
-                            blendMode = BlendMode.SrcIn,
-                        )
+                        ink.draw(this, progressOf(lines, activeIdx, position.longValue + offset))
                     }
             } else {
                 Modifier
@@ -868,16 +928,18 @@ private fun HomeHero(player: Player, nas: NasConnection, picks: List<NasTrack>, 
     val tone = remember(bitmap, seed) { coverTone(bitmap, seed) }
     val playing = playback.wantsPlay && playback.state != Player.STATE_ENDED
     BoxWithConstraints(modifier) {
+        val car = LocalCarFrame.current
+        val slim = car?.slim == true
         val side = (maxHeight * .92f).coerceAtMost(maxWidth * .30f)
         Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(if (short) 24.dp else 38.dp), verticalAlignment = Alignment.CenterVertically) {
-            var focused by remember { mutableStateOf(false) }
+            val (focused, light) = rememberFocusLight()
             val breath = rememberBreath(playback.playing)
             val heroShape = RoundedCornerShape(16.dp)
             Surface(onClick = if (active) open else startPicks, enabled = active || picks.isNotEmpty(),
                 modifier = Modifier.tapToClick(enabled = active || picks.isNotEmpty(), onClick = if (active) open else startPicks).size(side)
                     .graphicsLayer { val b = breath.floatValue; scaleX = b; scaleY = b }
                     .coverFocus(focused, heroShape, scaleTarget = 1.03f)
-                    .focusRequester(focus).onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocus() },
+                    .focusRequester(focus).onFocusChanged { light(it.isFocused); if (it.isFocused) onFocus() },
                 shape = ClickableSurfaceDefaults.shape(heroShape),
                 colors = clearSurfaceColors(),
                 border = clearSurfaceBorder(),
@@ -996,7 +1058,7 @@ private fun HomeHero(player: Player, nas: NasConnection, picks: List<NasTrack>, 
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 BassDot(Modifier.size(10.dp), playback.playing)
-                                Text(
+                                if (!slim) Text(
                                     when {
                                         playback.failed -> "播放出错"
                                         playback.state == Player.STATE_BUFFERING -> "缓冲中"
@@ -1012,7 +1074,7 @@ private fun HomeHero(player: Player, nas: NasConnection, picks: List<NasTrack>, 
                             }
                             Row(
                                 Modifier.align(Alignment.Center),
-                                horizontalArrangement = Arrangement.spacedBy(if (short) 14.dp else 20.dp),
+                                horizontalArrangement = Arrangement.spacedBy(if (car?.narrow == true) 6.dp else if (short) 14.dp else 20.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 GlyphButton(
@@ -1027,12 +1089,7 @@ private fun HomeHero(player: Player, nas: NasConnection, picks: List<NasTrack>, 
                                     size = if (short) 48.dp else 54.dp,
                                     main = true,
                                 ) {
-                                    when {
-                                        playback.failed || playback.state == Player.STATE_IDLE -> { player.prepare(); player.play() }
-                                        playback.state == Player.STATE_ENDED -> { player.seekToDefaultPosition(0); player.play() }
-                                        playing -> player.pause()
-                                        else -> player.play()
-                                    }
+                                    player.togglePlayback(playback, car != null)
                                 }
                                 GlyphButton(
                                     label = "下一首",
@@ -1042,7 +1099,8 @@ private fun HomeHero(player: Player, nas: NasConnection, picks: List<NasTrack>, 
                                 ) { TvOrder.next(player) }
                             }
                             Box(Modifier.align(Alignment.CenterEnd)) {
-                                TvButton("进入播放页", glyph = TvGlyph.Lyrics, trailing = "›", onClick = open)
+                                if (slim) GlyphButton("进入播放页", TvGlyph.Lyrics, onClick = open)
+                                else TvButton("进入播放页", glyph = TvGlyph.Lyrics, trailing = "›", onClick = open)
                             }
                         }
                     }
@@ -1061,7 +1119,7 @@ private fun HomeHero(player: Player, nas: NasConnection, picks: List<NasTrack>, 
                         letterSpacing = (-.5).sp,
                     )
                     FitText(
-                        "按一下封面，随手挑十二首；或直接搜索想听的歌",
+                        handText("按一下封面，随手挑十二首；或直接搜索想听的歌", "点一下封面，随手挑十二首；或直接搜索想听的歌"),
                         Modifier.padding(top = 6.dp).widthIn(max = 580.dp),
                         color = Ink.copy(alpha = .68f),
                         fontSize = if (short) 13.5.sp else 16.sp,
@@ -1094,12 +1152,13 @@ private fun PickMosaic(nas: NasConnection, picks: List<NasTrack>, modifier: Modi
 
 /** One of today's picks: its cover, and the song below it. */
 @Composable
-private fun PickCard(nas: NasConnection, track: NasTrack, side: Dp, modifier: Modifier, play: () -> Unit) {
+private fun PickCard(nas: NasConnection, track: NasTrack, side: Dp, modifier: Modifier, hold: () -> Unit, play: () -> Unit) {
+    val car = LocalCarFrame.current != null
     val bitmap = rememberSongArt(nas, track.cover, track.title, track.artist, track.album)
-    var focused by remember { mutableStateOf(false) }
+    val (focused, light) = rememberFocusLight()
     val shape = RoundedCornerShape(14.dp)
-    Column(Modifier.width(side), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Surface(onClick = play, modifier = modifier.tapToClick(onClick = play).size(side).coverFocus(focused, shape).onFocusChanged { focused = it.isFocused },
+    Column(Modifier.width(side).tapToClick(enabled = car, onLongClick = hold, onClick = play), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Surface(onClick = play, modifier = modifier.tapToClick(enabled = !car, onClick = play).size(side).coverFocus(focused, shape).onFocusChanged { light(it.isFocused) },
             shape = ClickableSurfaceDefaults.shape(shape),
             colors = clearSurfaceColors(),
             border = clearSurfaceBorder(),
@@ -1137,8 +1196,8 @@ private val EntryFade = Brush.horizontalGradient(0f to Color.Transparent, .2f to
 @Composable
 private fun EntryTile(nas: NasConnection, kind: Discover, line: String, covers: List<String>, enabled: Boolean, modifier: Modifier,
                       focus: FocusRequester, short: Boolean, onFocus: () -> Unit, play: () -> Unit, more: () -> Unit) {
-    var focused by remember { mutableStateOf(false) }
-    var moreFocused by remember { mutableStateOf(false) }
+    val (focused, light) = rememberFocusLight()
+    val (moreFocused, moreLight) = rememberFocusLight()
     val near = animateFloatAsState(if (focused) 1.06f else 1f, tween(500), label = "entry cover")
     val lead = covers.firstOrNull { it.isNotBlank() }
     val bitmap = rememberArtwork(nas, lead.orEmpty(), large = false)
@@ -1174,7 +1233,7 @@ private fun EntryTile(nas: NasConnection, kind: Discover, line: String, covers: 
                     .weight(1f)
                     .fillMaxHeight()
                     .focusRequester(focus)
-                    .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocus() }
+                    .onFocusChanged { light(it.isFocused); if (it.isFocused) onFocus() }
                     .lightMark(focused, axis = LightAxis.Beside, enabled = enabled),
                 shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(14.dp)),
                 colors = clearSurfaceColors(),
@@ -1203,7 +1262,7 @@ private fun EntryTile(nas: NasConnection, kind: Discover, line: String, covers: 
                     .tapToClick(enabled = enabled, onClick = more)
                     .width(if (short) 48.dp else 54.dp)
                     .fillMaxHeight()
-                    .onFocusChanged { moreFocused = it.isFocused; if (it.isFocused) onFocus() }
+                    .onFocusChanged { moreLight(it.isFocused); if (it.isFocused) onFocus() }
                     .lightMark(moreFocused, enabled = enabled, inset = 8.dp),
                 shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(14.dp)),
                 colors = clearSurfaceColors(),
@@ -1242,7 +1301,8 @@ private fun PlaylistShelf(nas: NasConnection, lists: List<Collection>, loading: 
             val at = restore?.coerceIn(lists.indices) ?: 0
             val innerWidth = maxWidth - gutter * 2
             val half = innerWidth * .5f
-            if (lists.size <= 4) {
+            val car = LocalCarFrame.current
+            if (lists.size <= 4 && car?.slim != true) {
                 Row(
                     Modifier.fillMaxSize().padding(horizontal = gutter, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(gap),
@@ -1266,7 +1326,7 @@ private fun PlaylistShelf(nas: NasConnection, lists: List<Collection>, loading: 
                 val row = rememberLazyListState(initialFirstVisibleItemIndex = at)
                 val rowScope = rememberCoroutineScope()
                 var listsHasFocus by remember { mutableStateOf(false) }
-                val width = (innerWidth - gap * 5) / 5.4f
+                val width = ((innerWidth - gap * 5) / 5.4f).let { if (car == null) it else it.coerceIn(cardHeight, cardHeight * 1.5f) }
                 TvAnchorScrolling(keepInViewOnly = true, paddingPx = 8f) {
                     LazyRow(
                         Modifier.fillMaxSize().onFocusChanged { st ->
@@ -1307,7 +1367,7 @@ private fun ListCard(nas: NasConnection, item: Collection, index: Int, wide: Boo
     val favorite = item.source == "favorites"
     val bitmap = rememberArtwork(nas, item.cover)
     val count = if (item.count > 0) "${item.count} 首" else ""
-    var focused by remember { mutableStateOf(false) }
+    val (focused, light) = rememberFocusLight()
     val shape = RoundedCornerShape(if (wide) 10.dp else 14.dp)
     @Composable
     fun Art(modifier: Modifier) {
@@ -1322,7 +1382,7 @@ private fun ListCard(nas: NasConnection, item: Collection, index: Int, wide: Boo
         onClick = open,
         modifier = modifier
             .tapToClick(onClick = open)
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged { light(it.isFocused) }
             .then(if (wide) Modifier else Modifier.coverFocus(focused, shape)),
         shape = ClickableSurfaceDefaults.shape(if (wide) OpenShape else shape),
         colors = clearSurfaceColors(),
@@ -1386,6 +1446,7 @@ private fun DiscoverPage(
                 Text(kind.title, color = Ink, fontFamily = FontFamily.SansSerif, fontSize = if (short) 26.sp else 34.sp, fontWeight = FontWeight.SemiBold)
                 Text(if (busy && shelf == null) "正在换…" else kind.note, color = Muted, fontSize = 14.sp)
             }
+            CarTools(12.dp) {
             TvButton(
                 when (kind) { Discover.Picks -> "全部播放"; Discover.Albums -> if (starting == kind.name) "正在取歌…" else "随机放一张"; Discover.Artists -> if (starting == kind.name) "正在取歌…" else "随机放一位" },
                 Modifier.focusRequester(playFocus),
@@ -1395,27 +1456,29 @@ private fun DiscoverPage(
             )
             TvButton(if (busy) "正在换…" else "换一批", enabled = !busy, glyph = TvGlyph.Shuffle) { shuffled = true; shuffle() }
             TvButton("返回首页", glyph = TvGlyph.Back, onClick = back)
+            }
         }
         val padPx = with(androidx.compose.ui.platform.LocalDensity.current) { 8.dp.toPx() }
-        TvAnchorScrolling(keepInViewOnly = true, paddingPx = padPx) {
+        val car = LocalCarFrame.current
+        TvAnchorScrolling(keepInViewOnly = true, paddingPx = padPx, dock = LocalDock.current) {
         if (kind == Discover.Picks) {
-            LazyVerticalGrid(GridCells.Fixed(2), Modifier.fillMaxSize().focusRestorer(), state = grid,
-                contentPadding = PaddingValues(vertical = 4.dp, horizontal = 2.dp),
+            LazyVerticalGrid(GridCells.Fixed(if (car?.slim == true) 1 else 2), Modifier.fillMaxSize().focusRequester(LocalDock.current.list).focusRestorer(), state = grid,
+                contentPadding = dockPadding(vertical = 4.dp, horizontal = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
                 keyedItemsIndexed(picks, key = { i, t -> "${t.id}/$i" }, contentType = { _, _ -> "pick_row" }) { i, track ->
                     val here = mediaRef(current.mediaId) == track.identity
                     TvTrackRow(nas, track, Modifier.then(if (i == restore) Modifier.focusRequester(first) else Modifier)
                         .onFocusChanged { if (it.isFocused) state.discoverFocus = i },
-                        index = i + 1, current = here, playing = here && current.playing, onMore = { actingPick = track }) { play(picks, i) }
+                        index = i + 1, current = here, playing = here && current.playing, onMore = { actingPick = track }) { if (car != null) state.discoverFocus = i; play(picks, i) }
                 }
             }
         } else {
-            LazyVerticalGrid(GridCells.Fixed(6), Modifier.fillMaxSize().focusRestorer(), state = grid,
-                contentPadding = PaddingValues(vertical = 4.dp, horizontal = 2.dp),
+            LazyVerticalGrid(GridCells.Fixed(if (car == null) 6 else ((car.width - gutter * 2) / 140.dp).toInt().coerceIn(3, 9)), Modifier.fillMaxSize().focusRequester(LocalDock.current.list).focusRestorer(), state = grid,
+                contentPadding = dockPadding(vertical = 4.dp, horizontal = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 keyedItemsIndexed(items, key = { i, c -> "${c.id}/${c.name}/$i" }, contentType = { _, _ -> "cover_card" }) { i, item ->
                     CoverCard(nas, item, round = kind == Discover.Artists, Modifier.then(if (i == restore) Modifier.focusRequester(first) else Modifier)
-                        .onFocusChanged { if (it.isFocused) state.discoverFocus = i }) { open(item) }
+                        .onFocusChanged { if (it.isFocused) state.discoverFocus = i }) { if (car != null) state.discoverFocus = i; open(item) }
                 }
             }
         }
@@ -1426,9 +1489,9 @@ private fun DiscoverPage(
 @Composable
 private fun CoverCard(nas: NasConnection, item: Collection, round: Boolean, modifier: Modifier, open: () -> Unit) {
     val bitmap = rememberArtwork(nas, item.cover)
-    var focused by remember { mutableStateOf(false) }
+    val (focused, light) = rememberFocusLight()
     val artShape = if (round) CircleShape else RoundedCornerShape(10.dp)
-    Surface(onClick = open, modifier = modifier.tapToClick(onClick = open).onFocusChanged { focused = it.isFocused },
+    Surface(onClick = open, modifier = modifier.tapToClick(onClick = open).onFocusChanged { light(it.isFocused) },
         shape = ClickableSurfaceDefaults.shape(OpenShape),
         colors = clearSurfaceColors(),
         border = clearSurfaceBorder(),
@@ -1447,15 +1510,15 @@ private fun CoverCard(nas: NasConnection, item: Collection, round: Boolean, modi
 // ——— The capsule at the bottom of the other pages ———
 
 @Composable
-private fun NowCapsule(player: Player, nas: NasConnection, gutter: Dp, open: () -> Unit) {
+private fun NowCapsule(player: Player, nas: NasConnection, gutter: Dp, dock: DockRoom, modifier: Modifier, open: () -> Unit) {
     val playback = rememberPlayback(player, withItems = false)
     if (playback.mediaId == null) return
     val position = rememberPosition(player, playback, 500)
     val bitmap = rememberSongArt(nas, playback.cover, playback.title, playback.artist, playback.album, quick = false)
-    val tone = remember(bitmap, playback.title) { coverTone(bitmap, playback.album.ifBlank { playback.title }) }
     val active = playback.wantsPlay && playback.state != Player.STATE_ENDED
+    DisposableEffect(dock) { onDispose { dock.gone() } }
     val shape = RoundedCornerShape(30.dp)
-    var focused by remember { mutableStateOf(false) }
+    val (focused, light) = rememberFocusLight()
     var modeTip by remember { mutableStateOf("") }
     LaunchedEffect(modeTip) { if (modeTip.isNotEmpty()) { delay(2_200); modeTip = "" } }
     val mode = playback.mode
@@ -1465,9 +1528,8 @@ private fun NowCapsule(player: Player, nas: NasConnection, gutter: Dp, open: () 
         "order" -> TvGlyph.Order
         else -> TvGlyph.Repeat
     }
-    Box(Modifier.fillMaxWidth().padding(horizontal = gutter, vertical = 8.dp), contentAlignment = Alignment.Center) {
-        Row(Modifier.widthIn(max = 800.dp).fillMaxWidth(.76f).clip(shape)
-            .background(Brush.horizontalGradient(listOf(lerp(Backdrop, tone, .45f).copy(alpha = .94f), Color(0xEE0D151B))))
+    Box(modifier.fillMaxWidth().dockBar(dock).glassAppear().padding(horizontal = gutter, vertical = DockEdge), contentAlignment = Alignment.Center) {
+        Row(Modifier.widthIn(max = 800.dp).fillMaxWidth(if (LocalCarFrame.current?.slim == true) 1f else .76f).glass(shape, Glass.Dock).clip(shape).carPanel()
             .drawWithContent {
                 drawContent()
                 val f = if (playback.duration > 0) (position.longValue.toFloat() / playback.duration).coerceIn(0f, 1f) else 0f
@@ -1478,7 +1540,7 @@ private fun NowCapsule(player: Player, nas: NasConnection, gutter: Dp, open: () 
                 drawLine(Brush.horizontalGradient(listOf(FishLow, FishHigh), inset, inset + w), Offset(inset, y), Offset(inset + w * f, y), 2.dp.toPx())
             }
             .padding(horizontal = 6.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Surface(onClick = open, modifier = Modifier.tapToClick(onClick = open).weight(1f).onFocusChanged { focused = it.isFocused }.lightMark(focused, axis = LightAxis.Beside),
+            Surface(onClick = open, modifier = Modifier.tapToClick(onClick = open).weight(1f).onFocusChanged { light(it.isFocused) }.lightMark(focused, axis = LightAxis.Beside),
                 shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(26.dp)),
                 colors = clearSurfaceColors(),
                 border = clearSurfaceBorder(),
@@ -1642,7 +1704,7 @@ private fun TrackBrowser(
             FerryCover(selected.title, art, Modifier.size(86.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 FitText(selected.title, color = Ink, fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
-                FitText(listOf(selected.artist, tracks?.let { "${it.size} 首" }.orEmpty(), if (!tracks.isNullOrEmpty()) "菜单键或行尾 ⋯ 可收藏/加歌单/转存" else "")
+                FitText(listOf(selected.artist, tracks?.let { "${it.size} 首" }.orEmpty(), if (!tracks.isNullOrEmpty()) handText("菜单键或行尾 ⋯ 可收藏/加歌单/转存", "长按或点行尾 ⋯ 可收藏/加歌单/转存") else "")
                     .filter { it.isNotBlank() }.joinToString("  ·  "), color = Muted, fontSize = 15.sp)
                 about?.let { Text(it.summary, color = Muted, fontSize = 14.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
             }
@@ -1657,6 +1719,7 @@ private fun TrackBrowser(
                 if (saved != null) TvButton("从第 ${saved.resumeIndex + 1} 首继续", glyph = TvGlyph.Play) { start(tracks.orEmpty(), saved.resumeIndex, saved.resumePosition) }
                 TvButton(if (saved == null) "全部播放" else "从头播放", enabled = !tracks.isNullOrEmpty(), glyph = TvGlyph.Play) { start(tracks.orEmpty(), 0, 0) }
                 if (selected.source == "album" || selected.source == "artist") TvBatchAction(nas, tracks.orEmpty()) { state.listsChanged() }
+                if (LocalCarFrame.current != null) CarKeepButton(selected, tracks)
                 if (canAcquireAll) TvButton(if (batchAcquiring) "加入中…" else "全部转存", enabled = !batchAcquiring, glyph = TvGlyph.Download, onClick = ::downloadAllOnline)
                 if (!about?.points.isNullOrEmpty()) TvButton(if (aboutOpen) "收起" else "怎么来的") { aboutOpen = !aboutOpen }
             }
@@ -1665,14 +1728,10 @@ private fun TrackBrowser(
         if (batchNote.isNotEmpty()) Text(batchNote, color = Teal, fontSize = 14.sp, maxLines = 2)
         if (busy) Text("正在读取…", color = Muted, fontSize = 17.sp)
         if (tracks?.isEmpty() == true && !busy) Text("没有可播放的歌曲", color = Muted, fontSize = 17.sp)
-        TvAnchorScrolling(keepInViewOnly = true, paddingPx = padPx) {
-            LazyColumn(state = list, modifier = Modifier.focusRestorer(), contentPadding = PaddingValues(vertical = 4.dp, horizontal = 2.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+        TvAnchorScrolling(keepInViewOnly = true, paddingPx = padPx, dock = LocalDock.current) {
+            LazyColumn(state = list, modifier = Modifier.focusRequester(LocalDock.current.list).focusRestorer(), contentPadding = dockPadding(vertical = 4.dp, horizontal = 2.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
                 val listTracks = tracks.orEmpty()
-                keyedItemsIndexed(
-                    listTracks,
-                    key = { i, track -> "${track.id}/${track.online}/$i" },
-                    contentType = { _, _ -> "track_row" },
-                ) { i, track ->
+                keyedItemsIndexed(listTracks, "track_row", NasTrack::identity) { i, track ->
                     val canGet = track.id <= 0 && acquire?.let { it.on && it.ready } == true
                     val task = if (track.id <= 0) taskOf(track) else null
                     val missKey = track.online.ifBlank { "${track.title}\u0000${track.artist}" }
@@ -1700,6 +1759,7 @@ internal fun TvTrackRow(nas: NasConnection, track: NasTrack, modifier: Modifier 
                         download: String? = null, onDownload: () -> Unit = {},
                         onMore: (() -> Unit)? = null, onClick: () -> Unit) {
     val bitmap = rememberSongArt(nas, track.cover, track.title, track.artist, track.album)
+    val narrow = LocalCarFrame.current?.narrow == true
     val rowContent: @Composable (Modifier) -> Unit = { tileMod ->
         FerryTile(tileMod, onClick = onClick, onLongClick = onMore, selected = current) {
             Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1713,8 +1773,10 @@ internal fun TvTrackRow(nas: NasConnection, track: NasTrack, modifier: Modifier 
                 }
                 MvTag(track.id)
                 // 在线歌标出自哪家；混着放的列表里曲库歌也标一下
-                TrackOrigin(track, Modifier.widthIn(max = 160.dp), mixed = mixed)
-                if (track.duration > 0) Text(clock(track.duration), color = Muted, fontSize = 13.sp)
+                if (!narrow) {
+                    TrackOrigin(track, Modifier.widthIn(max = 160.dp), mixed = mixed)
+                    if (track.duration > 0) Text(clock(track.duration), color = Muted, fontSize = 13.sp)
+                }
                 if (index == null) StageIcon(TvGlyph.Play, Modifier.size(14.dp), Teal)
             }
         }

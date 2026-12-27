@@ -314,10 +314,12 @@ internal fun TvFoldersScreen(
     changed: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var detail by remember { mutableStateOf<TvFolderDetail?>(null) }
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf("") }
     var reload by remember { mutableIntStateOf(0) }
+    // 每次进入独立持有状态。即使立即返回同一目录，旧任务的 finally 也不会结束新任务的预览。
+    val target = state.activeId
+    var detail by remember(nas, target, reload) { mutableStateOf<TvFolderDetail?>(null) }
+    var loading by remember(nas, target, reload) { mutableStateOf(true) }
+    var error by remember(nas, target, reload) { mutableStateOf("") }
     val crumbListState = rememberLazyListState()
     val listState = rememberLazyListState()
 
@@ -355,29 +357,30 @@ internal fun TvFoldersScreen(
         }
     }
 
-    LaunchedEffect(state.activeId, reload) {
+    LaunchedEffect(nas, target, reload) {
         playbackJob?.cancel()
-        detail = null
-        loading = true
-        error = ""
         playError = ""
         try {
-            detail = withContext(Dispatchers.IO) { nas.folderDetail(state.activeId) }
+            detail = nas.folderDetail(target, onPreview = { first ->
+                launch {
+                    // 根目录请求用空串，返回定位按响应的实际目录编号记录。
+                    if (loading && state.track[first.folder.id] == null) detail = first
+                }
+            })
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: TvHttpError) {
-            if (e.status == 401) {
-                revoked()
-                return@LaunchedEffect
-            }
+            if (e.handedOver(revoked)) return@LaunchedEffect
             error = e.message ?: "读取文件夹失败"
         } catch (e: Exception) {
-            error = e.message ?: "读取文件夹失败"
+            detail = null
+            error = e.tvMessage("读取文件夹失败，请重试")
         } finally {
             loading = false
         }
     }
 
+    val touching = carTouching()
     LaunchedEffect(detail?.folder?.id, error) {
         val d = detail
         withFrameNanos {}
@@ -392,7 +395,7 @@ internal fun TvFoldersScreen(
             val rows = if (d.children.isEmpty()) 0 else 1 + (d.children.size + cols - 1) / cols
             listState.scrollToItem(2 + rows + songIdx)
             withFrameNanos {}
-            if (returnTrackFocus.take()) return@LaunchedEffect
+            if (returnTrackFocus.take() || touching) return@LaunchedEffect
         }
         val backIdx = state.child[d.folder.id]?.let { id -> d.children.indexOfFirst { it.id == id } } ?: -1
         if (backIdx >= 0) {
@@ -400,7 +403,7 @@ internal fun TvFoldersScreen(
             val targetItem = 2 + backIdx / cols
             listState.scrollToItem(targetItem)
             withFrameNanos {}
-            if (returnChildFocus.take()) return@LaunchedEffect
+            if (returnChildFocus.take() || touching) return@LaunchedEffect
         }
         listState.scrollToItem(0)
         withFrameNanos {}
@@ -438,7 +441,7 @@ internal fun TvFoldersScreen(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: TvHttpError) {
-                if (e.status == 401) revoked() else playError = e.message ?: "播放失败"
+                if (!e.handedOver(revoked)) playError = e.message ?: "播放失败"
             } catch (e: Exception) {
                 playError = e.message ?: "播放失败"
             }
@@ -479,7 +482,9 @@ internal fun TvFoldersScreen(
                         }
                     }
                 }
-                Text("按返回键回到上一级", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(start = 12.dp))
+                if (LocalCarFrame.current != null) {
+                    if (parentId.isNotBlank()) TvButton("上一级", glyph = TvGlyph.Back) { detail?.folder?.id?.let { state.track -= it }; state.activeId = parentId }
+                } else Text("按返回键回到上一级", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(start = 12.dp))
             }
         }
 
@@ -502,7 +507,7 @@ internal fun TvFoldersScreen(
 
         val d = detail
         if (loading && d == null) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize().aboveDock(LocalDock.current), contentAlignment = Alignment.Center) {
                 Text("正在读取文件夹…", color = Muted, fontSize = 16.sp)
             }
             return
@@ -514,7 +519,9 @@ internal fun TvFoldersScreen(
         val isMixed = folder.directTracks > 0 && folder.childCount > 0
 
         BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            val car = LocalCarFrame.current
             val cols = when {
+                car != null -> (maxWidth / 165.dp).toInt().coerceIn(3, 8)
                 short -> if (maxWidth >= 700.dp) 5 else 4
                 maxWidth >= 820.dp -> 5
                 else -> 4
@@ -532,11 +539,11 @@ internal fun TvFoldersScreen(
     var actingTrack by remember { mutableStateOf<NasTrack?>(null) }
     actingTrack?.let { t -> TvSongActions(nas, t, onDismiss = { actingTrack = null }, changed = changed) }
 
-            TvAnchorScrolling(keepInViewOnly = true, paddingPx = padPx) {
+            TvAnchorScrolling(keepInViewOnly = true, paddingPx = padPx, dock = LocalDock.current) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize().focusRestorer(),
-                contentPadding = PaddingValues(top = 4.dp, bottom = 22.dp),
+                modifier = Modifier.fillMaxSize().focusRequester(LocalDock.current.list).focusRestorer(),
+                contentPadding = dockPadding(vertical = 4.dp, bottom = 22.dp),
             ) {
                 // Hero 纳入 LazyColumn 随内容向上滚出，首屏就能完整看到一整行子文件夹，不再被底部裁切。
                 item(key = "tv_folder_hero", contentType = "hero") {
@@ -592,6 +599,8 @@ internal fun TvFoldersScreen(
                                 if (claimed) base else base.focusRequester(heroFocus).also { claimed = true }
                             }
                             // 全部改为干净无底 SVG + 文字；「含子目录」用层叠目录图标 + 竖分隔线 + 青色调数字明确区分范围
+                            // 这一行是左右滚的，不能带上给胶囊让的高度
+                            TvAnchorScrolling(keepInViewOnly = true, paddingPx = padPx) {
                             Row(Modifier.hang().focusBleed().horizontalScroll(rememberScrollState()).padding(horizontal = FocusBleed), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 if (d.remember && d.resumeIndex >= 0 && folder.totalTracks > 0) {
                                     TvButton("继续第 ${d.resumeIndex + 1} 首", heroBtnModifier(), glyph = TvGlyph.Play) {
@@ -629,6 +638,7 @@ internal fun TvFoldersScreen(
                                     }
                                 }
                                 TvBatchAction(nas, d.tracks, folder = folder, changed = changed)
+                            }
                             }
                         }
                     }
@@ -704,18 +714,14 @@ internal fun TvFoldersScreen(
                 if (d.tracks.isNotEmpty()) {
                     item(key = "tv_tracks_head", contentType = "head") {
                         Text(
-                            "本层歌曲（${d.tracks.size}）",
+                            "本层歌曲（${maxOf(folder.directTracks, d.tracks.size)}）",
                             color = Ink,
                             fontSize = 15.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(start = 6.dp, top = if (childRows.isNotEmpty()) 12.dp else 2.dp, bottom = 6.dp),
                         )
                     }
-                    keyedItemsIndexed(
-                        d.tracks,
-                        key = { _, t -> "tv_tr_${t.id}" },
-                        contentType = { _, _ -> "folder_track" },
-                    ) { idx, track ->
+                    keyedItemsIndexed(d.tracks, "folder_track", NasTrack::identity) { idx, track ->
                         if (idx == 0) {
                             DisposableEffect(folder.id, track.id) {
                                 firstTrackReady = true
@@ -798,18 +804,18 @@ private fun TvFolderCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    var focused by remember { mutableStateOf(false) }
+    val (focused, light) = rememberFocusLight()
     val shape = RoundedCornerShape(14.dp)
 
     Column(
-        modifier = Modifier.width(side),
+        modifier = Modifier.width(side).tapToClick(enabled = LocalCarFrame.current != null, onClick = onClick),
         verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         Surface(
             onClick = onClick,
             modifier = modifier
                 .width(side)
-                .onFocusChanged { focused = it.isFocused },
+                .onFocusChanged { light(it.isFocused) },
             shape = ClickableSurfaceDefaults.shape(OpenShape),
             colors = clearSurfaceColors(),
             border = clearSurfaceBorder(),

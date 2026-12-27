@@ -37,6 +37,7 @@ func doJSON(t *testing.T, h http.Handler, method, path, token string, payload an
 }
 
 func TestStereoPairsAPIValidationAndCRUD(t *testing.T) {
+	t.Parallel()
 	s, tok := newServer(t)
 	s.Config.TakeoverSpeakers = []string{"*"}
 	h := s.Handler()

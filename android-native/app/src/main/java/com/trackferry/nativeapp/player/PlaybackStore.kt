@@ -3,6 +3,7 @@ package com.trackferry.nativeapp.player
 import com.trackferry.nativeapp.core.TfCoreBridge
 import androidx.compose.runtime.Immutable
 import com.trackferry.nativeapp.model.PlayMode
+import com.trackferry.nativeapp.model.PlaybackNotice
 import com.trackferry.nativeapp.model.PlaybackSnapshot
 import com.trackferry.nativeapp.model.QualityTier
 import com.trackferry.nativeapp.model.Track
@@ -79,8 +80,9 @@ class PlaybackStore(
     private fun queueCommand(op: String, args: JSONObject.() -> Unit = {}): TfCoreBridge.QueueChange? =
         if (queueHandle == 0L) null else TfCoreBridge.clientQueueCall(queueHandle, op, args)
 
-    private fun resetNativeQueue(tracks: List<Track>, index: Int): Int =
+    private fun resetNativeQueue(tracks: List<Track>, index: Int, ranks: List<Int> = emptyList()): Int =
         queueCommand("reset") {
+            if (ranks.isNotEmpty()) put("ranks", JSONArray(ranks))
             put("ids", JSONArray(tracks.map(Track::id)))
             put("index", index)
             put("seed", kotlin.random.Random.nextLong())
@@ -121,19 +123,22 @@ class PlaybackStore(
         )
     }
 
-    fun setQueue(tracks: List<Track>, startIndex: Int = 0, autoPlay: Boolean = true) = synchronized(queueLock) {
+    fun setQueue(
+        tracks: List<Track>, startIndex: Int = 0, autoPlay: Boolean = true, originalRanks: List<Int> = emptyList(),
+    ) = synchronized(queueLock) {
         if (tracks.isEmpty()) return@synchronized
-        val safeIdx = resetNativeQueue(tracks, startIndex.coerceAtLeast(0)).coerceAtMost(tracks.lastIndex)
+        val safeIdx = resetNativeQueue(tracks, startIndex.coerceAtLeast(0), originalRanks).coerceAtMost(tracks.lastIndex)
         _state.update { s ->
             s.copy(
                 queue = tracks,
+                originalRanks = originalRanks,
                 currentIndex = safeIdx,
                 isPlaying = autoPlay,
                 positionMs = 0L,
                 durationMs = tracks[safeIdx].durationMs,
                 pendingSeekTargetMs = null,
                 isScrubbing = false,
-                errorMessage = null,
+                notice = null,
             )
         }
         syncClockAnchor(0L, tracks[safeIdx].durationMs, autoPlay)
@@ -145,6 +150,7 @@ class PlaybackStore(
         _state.update { s ->
             s.copy(
                 queue = emptyList(),
+                originalRanks = emptyList(),
                 currentIndex = 0,
                 isPlaying = false,
                 isBuffering = false,
@@ -153,31 +159,44 @@ class PlaybackStore(
                 outputTargetId = "local",
                 pendingSeekTargetMs = null,
                 isScrubbing = false,
-                errorMessage = null,
+                notice = null,
             )
         }
         syncClockAnchor(0L, 0L, false)
     }
 
-    private var savedLocal: Pair<List<Track>, Int>? = null
+    internal data class LocalSession(val state: PlaybackSnapshot, val playlist: String?, val sessionMs: Long)
+    private var savedLocal: LocalSession? = null
 
-    /** 从本机切去查看音箱/电视前记下本机的列表，切回来时放回去，不被远端的歌顶掉。 */
-    fun saveLocalSession() = synchronized(queueLock) {
+    /** 低频界面快照的位置可能早已过时，保存播放时钟，忽略拖动中的预览点。 */
+    internal fun saveLocalSession(playlist: String? = null, sessionMs: Long = 0L) = synchronized(queueLock) {
         val s = _state.value
-        savedLocal = if (s.queue.isEmpty()) null else s.queue to s.currentIndex
+        val position = s.pendingSeekTargetMs ?: _clock.value.positionAt(clockMs())
+        savedLocal = LocalSession(s.copy(positionMs = position), playlist, sessionMs)
     }
 
-    /** 切回本机查看：放回切走前的本机列表。返回是否放回了。 */
-    fun restoreLocalSession(): Boolean = synchronized(queueLock) {
-        val (tracks, idx) = savedLocal ?: return@synchronized false
+    /** 切回本机查看。保留当前音质等全局设置，只还原切走前暂停的播放会话。 */
+    internal fun restoreLocalSession(): LocalSession? = synchronized(queueLock) {
+        val saved = savedLocal ?: return@synchronized null
         savedLocal = null
-        val safeIdx = resetNativeQueue(tracks, idx.coerceAtLeast(0)).coerceIn(0, tracks.lastIndex)
-        _state.update { it.copy(queue = tracks, currentIndex = safeIdx, durationMs = tracks[safeIdx].durationMs, pendingSeekTargetMs = null, isScrubbing = false) }
-        true
+        val s = saved.state
+        resetNativeQueue(s.queue, if (s.queue.isEmpty()) -1 else s.currentIndex, s.originalRanks)
+        syncClockAnchor(s.positionMs, s.durationMs, false)
+        _state.update {
+            it.copy(queue = s.queue, originalRanks = s.originalRanks, currentIndex = s.currentIndex,
+                playMode = s.playMode, isPlaying = false,
+                positionMs = s.positionMs, durationMs = s.durationMs, pendingSeekTargetMs = null, isScrubbing = false)
+        }
+        saved
     }
 
     /** 已经从远端接回本机在放：不再放回旧的本机列表。 */
-    fun dropLocalSession() = synchronized(queueLock) { savedLocal = null }
+    internal fun dropLocalSession(): LocalSession? = synchronized(queueLock) { savedLocal.also { savedLocal = null } }
+
+    /** 和本机清空列表一样，仍沿用本机的播放方式。 */
+    internal fun clearSavedLocalQueue() = synchronized(queueLock) {
+        savedLocal = savedLocal?.let { LocalSession(PlaybackSnapshot(playMode = it.state.playMode), null, 0L) }
+    }
 
     /** 查看的音箱/电视没在放：歌、进度、列表都清掉，显示「没在放」，不留上一台的残影。 */
     fun showRemoteIdle() = synchronized(queueLock) {
@@ -185,6 +204,7 @@ class PlaybackStore(
         _state.update { s ->
             s.copy(
                 queue = emptyList(),
+                originalRanks = emptyList(),
                 currentIndex = 0,
                 isPlaying = false,
                 isBuffering = false,
@@ -209,7 +229,7 @@ class PlaybackStore(
                 durationMs = s.queue[selected].durationMs,
                 pendingSeekTargetMs = null,
                 isScrubbing = false,
-                errorMessage = null,
+                notice = null,
             )
         }
         syncClockAnchor(0L, _state.value.queue[selected].durationMs, autoPlay)
@@ -227,9 +247,19 @@ class PlaybackStore(
             if (fresh.isEmpty()) return@update s
             s.copy(
                 queue = s.queue + fresh,
+                originalRanks = ranksAfterEdit(s),
                 remoteQueueListName = listName.ifBlank { s.remoteQueueListName },
             )
         }
+    }
+
+    // 只有随机时编辑列表才需问核心。插歌的原始位置、拖动只改这一轮等规则都由它决定。
+    private fun ranksAfterEdit(s: PlaybackSnapshot): List<Int> {
+        if (s.originalRanks.isEmpty()) return emptyList()
+        val order = queueCommand("original_order")?.order ?: return emptyList()
+        val ranks = MutableList(order.size) { 0 }
+        order.forEachIndexed { rank, index -> ranks[index] = rank }
+        return ranks
     }
 
     fun playOrAddTrack(track: Track) = synchronized(queueLock) {
@@ -241,12 +271,13 @@ class PlaybackStore(
             }
             s.copy(
                 queue = updatedQueue,
+                originalRanks = ranksAfterEdit(s),
                 currentIndex = selected,
                 isPlaying = true,
                 positionMs = 0L,
                 durationMs = track.durationMs,
                 pendingSeekTargetMs = null,
-                errorMessage = null,
+                notice = null,
             )
         }
         syncClockAnchor(0L, track.durationMs, true)
@@ -269,8 +300,15 @@ class PlaybackStore(
                 if (next) (s.currentIndex + 1).coerceIn(0, s.queue.size) else s.queue.size
             }
             val mutable = s.queue.toMutableList().apply { add(insertAt, track) }
-            s.copy(queue = mutable)
+            s.copy(queue = mutable, originalRanks = ranksAfterEdit(s))
         }
+    }
+
+    fun keepCurrentOnly() = synchronized(queueLock) {
+        val track = _state.value.currentTrack ?: return@synchronized
+        val queue = listOf(track)
+        resetNativeQueue(queue, 0)
+        _state.update { it.copy(queue = queue, currentIndex = 0, originalRanks = emptyList()) }
     }
 
     fun removeFromQueue(index: Int) = synchronized(queueLock) {
@@ -290,6 +328,7 @@ class PlaybackStore(
             s.copy(
                 queue = mutable,
                 currentIndex = nextIdx,
+                originalRanks = ranksAfterEdit(s),
                 durationMs = mutable[nextIdx].durationMs,
             )
         }
@@ -312,7 +351,7 @@ class PlaybackStore(
                 fromIndex > s.currentIndex && toIndex <= s.currentIndex -> s.currentIndex + 1
                 else -> s.currentIndex
             }
-            s.copy(queue = mutable, currentIndex = nextCurrent)
+            s.copy(queue = mutable, currentIndex = nextCurrent, originalRanks = ranksAfterEdit(s))
         }
     }
 
@@ -441,14 +480,7 @@ class PlaybackStore(
     fun cyclePlayMode(): PlayMode {
         var next = PlayMode.Sequential
         _state.update { s ->
-            next = TfCoreBridge.queueRule(5, 0, 0, s.playMode.coreValue)?.let { value ->
-                PlayMode.entries.first { it.coreValue == value }
-            } ?: when (s.playMode) {
-                PlayMode.Sequential -> PlayMode.Loop
-                PlayMode.Loop -> PlayMode.Shuffle
-                PlayMode.Shuffle -> PlayMode.RepeatOne
-                PlayMode.RepeatOne -> PlayMode.Sequential
-            }
+            next = nextPlayMode(s.playMode)
             s.copy(playMode = next)
         }
         return next
@@ -459,26 +491,34 @@ class PlaybackStore(
      * 「接下来」看到的就是真正要放的顺序。
      */
     fun arrange(shuffle: Boolean) = synchronized(queueLock) {
-        queueCommand("arrange") { put("shuffle", shuffle) }?.let(::applyOrder)
+        queueCommand("arrange") { put("shuffle", shuffle) }?.let { applyOrder(it, shuffle) }
     }
 
-    private fun applyOrder(change: TfCoreBridge.QueueChange) {
+    private fun applyOrder(change: TfCoreBridge.QueueChange, shuffle: Boolean) {
         if (change.order.isEmpty()) return
         _state.update { s ->
             if (change.order.size != s.queue.size) return@update s
-            s.copy(queue = change.order.map(s.queue::get), currentIndex = change.current.coerceIn(0, s.queue.lastIndex))
+            val ranks = when {
+                !shuffle -> emptyList()
+                s.originalRanks.isEmpty() -> change.order
+                else -> change.order.map(s.originalRanks::get) // 新一轮仍沿用第一轮打乱前的顺序
+            }
+            s.copy(queue = change.order.map(s.queue::get), originalRanks = ranks,
+                currentIndex = change.current.coerceIn(0, s.queue.lastIndex))
         }
     }
 
     fun computeNextIndex(autoAdvance: Boolean = false): Int = synchronized(queueLock) {
         val s = _state.value
         if (s.queue.isEmpty()) return@synchronized -1
+        // 网页 next：只剩一首时只有单曲循环自动重播，手动下一首仍走原规则。
+        if (autoAdvance && s.queue.size == 1 && s.playMode != PlayMode.RepeatOne) return@synchronized -1
         val policy = if (autoAdvance) 0 else 1
         queueCommand("navigate") {
             put("previous", false)
             put("mode", s.playMode.coreValue)
             put("flags", policy)
-        }?.let { applyOrder(it); return@synchronized it.position }
+        }?.let { applyOrder(it, shuffle = true); return@synchronized it.position }
         when (s.playMode) {
             PlayMode.RepeatOne -> if (autoAdvance) s.currentIndex else (s.currentIndex + 1) % s.queue.size
             PlayMode.Shuffle -> (s.currentIndex + 1) % s.queue.size // 列表已真打乱，按列表往下
@@ -530,11 +570,19 @@ class PlaybackStore(
     }
 
     fun setErrorMessage(message: String?) {
-        // 所有弹给用户的报错都进诊断日志
-        if (!message.isNullOrBlank() && message != _state.value.errorMessage) {
+        if (!message.isNullOrBlank() && message != _state.value.notice?.text) {
             com.trackferry.nativeapp.core.DiagLog.w("提示", message)
         }
-        _state.update { it.copy(errorMessage = message) }
+        val notice = message?.takeIf(String::isNotBlank)?.let { PlaybackNotice(it, failed = true) }
+        _state.update { it.copy(notice = notice) }
+    }
+
+    fun showSuccess(text: String, action: PlaybackNotice.Action? = null) {
+        _state.update { it.copy(notice = PlaybackNotice(text, failed = false, action)) }
+    }
+
+    fun dismissNotice(notice: PlaybackNotice) {
+        _state.update { if (it.notice === notice) it.copy(notice = null) else it }
     }
 
     fun replaceCurrentTrack(track: Track) = synchronized(queueLock) {
@@ -576,11 +624,23 @@ class PlaybackStore(
         _spectrum.value = frame
     }
 
-    private val PlayMode.coreValue: Int
-        get() = when (this) {
-            PlayMode.Sequential -> 0
-            PlayMode.Shuffle -> 1
-            PlayMode.RepeatOne -> 2
-            PlayMode.Loop -> 3
-        }
+}
+
+private val PlayMode.coreValue: Int
+    get() = when (this) {
+        PlayMode.Sequential -> 0
+        PlayMode.Shuffle -> 1
+        PlayMode.RepeatOne -> 2
+        PlayMode.Loop -> 3
+    }
+
+/**
+ * 点一下播放方式会换成哪一种；按钮的读屏名称也用它，说的和做的是同一件事。
+ * 先后同网页 `playlistMode.ts`：顺序、循环、单曲、随机。共用核心里的先后 Windows 还在用，这里不问它。
+ */
+internal fun nextPlayMode(mode: PlayMode): PlayMode = when (mode) {
+    PlayMode.Sequential -> PlayMode.Loop
+    PlayMode.Loop -> PlayMode.RepeatOne
+    PlayMode.RepeatOne -> PlayMode.Shuffle
+    PlayMode.Shuffle -> PlayMode.Sequential
 }

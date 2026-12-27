@@ -16,6 +16,7 @@ import (
 
 // 米家命令优先；确定没出声才退回原接口，可能已经出声就不再说第二遍。
 func TestSpeakToPrefersMiHomeAndNeverRepeats(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, hardware, did, home string
 		status                    int
@@ -76,6 +77,7 @@ func TestSpeakToPrefersMiHomeAndNeverRepeats(t *testing.T) {
 
 // 米家登录失败后歇一阵，不让每句话都先等它。
 func TestSpeakToRestsAfterMiHomeLoginFailed(t *testing.T) {
+	t.Parallel()
 	var logins atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/remote/ubus" {
@@ -103,6 +105,7 @@ func TestSpeakToRestsAfterMiHomeLoginFailed(t *testing.T) {
 }
 
 func TestUnansweredTellsAMissingReceiptFromARefusal(t *testing.T) {
+	t.Parallel()
 	reply := ""
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(reply)) }))
 	defer srv.Close()

@@ -39,6 +39,7 @@ func yielding(t *testing.T) (*Service, *stalePauseSpeaker, *syncBuffer) {
 // #87：放着 TrackFerry 的歌喊口令，播报一直被拒，模式直接结束。
 // 音箱用 L05B 的样子：歌停了以后仍一直报“暂停、有曲目”。
 func TestEnteringOverOurSongEndsItAndAnnounces(t *testing.T) {
+	t.Parallel()
 	s, sp, _ := yielding(t)
 	var songs atomic.Int32
 	songs.Store(1)
@@ -63,6 +64,7 @@ func TestEnteringOverOurSongEndsItAndAnnounces(t *testing.T) {
 }
 
 func TestRunLogNamesWhyAnAnnouncementFailed(t *testing.T) {
+	t.Parallel()
 	s, _, logs := yielding(t)
 	s.Idle = func(string, func() error) error { return takeover.ErrOccupied }
 	if !s.Accept(t.Context(), "play", xiaomi.Record{Query: s.View().Config.Phrase, Time: time.Now().UnixMilli()}) {
@@ -79,6 +81,7 @@ func TestRunLogNamesWhyAnAnnouncementFailed(t *testing.T) {
 }
 
 func TestFailureKindKeepsDetailsOut(t *testing.T) {
+	t.Parallel()
 	for want, err := range map[string]error{
 		"语音合成：服务返回 HTTP 500": errors.Join(errSynthesis, &providerHTTPError{500}),
 		"语音合成：超时":            errors.Join(errSynthesis, context.DeadlineExceeded),
@@ -96,6 +99,7 @@ func TestFailureKindKeepsDetailsOut(t *testing.T) {
 
 // 喊了没进入时，日志要能分出“没对上口令”和“根本没听到”，但不留说话内容。
 func TestRunLogTellsAMissedPhraseWithoutTheWords(t *testing.T) {
+	t.Parallel()
 	s, _, logs := yielding(t)
 	now := time.Now()
 	say := func(id, query string, at time.Time) {

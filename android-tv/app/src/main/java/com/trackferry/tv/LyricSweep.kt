@@ -1,6 +1,12 @@
 package com.trackferry.tv
 
+import android.graphics.LinearGradient
+import android.graphics.Matrix
+import android.graphics.Shader
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -63,22 +69,64 @@ internal fun chainRows(rows: List<SweepRow>, breaksAfter: (Int) -> Boolean): Lis
     return chained
 }
 
+/** 软边宽度比固定。每个高亮句只做一支画笔，用矩阵移动、缩放和反转，折行也能复用。 */
+internal class SweepInk(sung: Color) {
+    private val waiting = Color(0xFFEAF1F3).copy(alpha = .55f)
+    val unsung = SolidColor(waiting)
+    private val matrix = Matrix()
+    private val shader = LinearGradient(0f, 0f, 1f, 0f,
+        intArrayOf(sung.toArgb(), Color(0xFFFFFBF6).toArgb(), waiting.toArgb()),
+        floatArrayOf(0f, 2.5f / 3.5f, 1f), Shader.TileMode.CLAMP)
+    private val gradient = ShaderBrush(shader)
+
+    fun at(start: Float, end: Float): Brush {
+        matrix.setScale(end - start, 1f)
+        matrix.postTranslate(start, 0f)
+        shader.setLocalMatrix(matrix)
+        return gradient
+    }
+}
+
+/** 首页单行扫色。前沿贴近首尾时，两侧过渡带各自收窄到文字边界。 */
+internal class HeroInk(sung: Color, waiting: Color) {
+    private val left = LinearGradient(0f, 0f, 1f, 0f, sung.toArgb(), Color.White.toArgb(), Shader.TileMode.CLAMP)
+    private val right = LinearGradient(0f, 0f, 1f, 0f, Color.White.toArgb(), waiting.toArgb(), Shader.TileMode.CLAMP)
+    private val past = ShaderBrush(left)
+    private val next = ShaderBrush(right)
+    private val matrix = Matrix()
+
+    fun draw(scope: DrawScope, progress: Float) = with(scope) {
+        val w = size.width
+        val front = w * progress.coerceIn(0f, 1f)
+        val soft = w * .08f + 22f
+        if (front > 0f) {
+            val span = minOf(front, soft * 2.2f)
+            matrix.setScale(span, 1f)
+            matrix.postTranslate(front - span, 0f)
+            left.setLocalMatrix(matrix)
+            clipRect(right = front) { drawRect(past, blendMode = BlendMode.SrcIn) }
+        }
+        if (front < w) {
+            matrix.setScale(minOf(w - front, soft), 1f)
+            matrix.postTranslate(front, 0f)
+            right.setLocalMatrix(matrix)
+            clipRect(left = front) { drawRect(next, blendMode = BlendMode.SrcIn) }
+        }
+    }
+}
+
 /**
  * 按进度给文字上色。只重画，不重新排版；用渐变画笔写字，表情保留原来的颜色。
  * [behind]、[ahead] 是前沿后面和前面的过渡宽度。
  */
 internal fun DrawScope.drawSweep(
     layout: TextLayoutResult, rows: List<SweepRow>, progress: Float,
-    sung: Color, front: Color, unsung: Color, behind: Float, ahead: Float,
+    ink: SweepInk, behind: Float, ahead: Float,
 ) {
     rows.forEachIndexed { i, row ->
         val way = if (row.rtl) -1f else 1f
         val at = row.frontAt(progress)
-        val brush = if (!row.hasStarted(progress)) SolidColor(unsung)
-        else Brush.horizontalGradient(
-            0f to sung, behind / (behind + ahead) to front, 1f to unsung,
-            startX = at - way * behind, endX = at + way * ahead,
-        )
+        val brush = if (!row.hasStarted(progress)) ink.unsung else ink.at(at - way * behind, at + way * ahead)
         // 首尾两行放宽到文字框外，伸出行高的笔画不会被切掉
         clipRect(
             left = -size.width, right = size.width * 2,

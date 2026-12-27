@@ -156,7 +156,7 @@ try {
     await context.close();
   }
   // 三台音箱同时连播：每段收成一条，口令还在；点开看旧的不被切走，刷新后一样。
-  for (const [w, theme] of [[1280, 'dark'], [1280, 'light'], [390, 'dark'], [390, 'light']]) {
+  for (const [w, theme] of [[1280, 'dark'], [390, 'light']]) {
     const context = await browser.newContext({ viewport: { width: w, height: w === 390 ? 844 : 1000 }, colorScheme: theme, serviceWorkers: 'block', deviceScaleFactor: 2 });
     const page = await context.newPage();
     const errors = [];

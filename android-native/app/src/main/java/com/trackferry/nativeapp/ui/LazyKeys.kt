@@ -52,3 +52,15 @@ fun <T> LazyListScope.keyedItemsIndexed(
         itemContent(it, items[it])
     }
 }
+
+/** 曲目允许重复出现。位置也属于行的标识时，直接按需生成唯一键，不扫描整张长列表。 */
+internal fun <T> LazyListScope.keyedItemsIndexed(
+    items: List<T>,
+    prefix: String,
+    id: (T) -> String,
+    itemContent: @Composable LazyItemScope.(index: Int, item: T) -> Unit,
+) {
+    items(count = items.size, key = { "$prefix:$it:${id(items[it])}" }, contentType = { prefix }) {
+        itemContent(it, items[it])
+    }
+}

@@ -11,6 +11,7 @@ import (
 )
 
 func TestPlaylistBatchPreservesOrder(t *testing.T) {
+	t.Parallel()
 	for _, platform := range []string{"emby", "jellyfin", "navidrome"} {
 		t.Run(platform, func(t *testing.T) {
 			var mu sync.Mutex

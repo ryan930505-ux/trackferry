@@ -13,6 +13,7 @@ import (
 )
 
 func TestSignedAndRetried(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	var got []byte
 	var sig string
@@ -53,6 +54,7 @@ func TestSignedAndRetried(t *testing.T) {
 }
 
 func TestGivesUpAfterThreeMore(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -68,6 +70,7 @@ func TestGivesUpAfterThreeMore(t *testing.T) {
 }
 
 func TestKeptAndChecked(t *testing.T) {
+	t.Parallel()
 	f := filepath.Join(t.TempDir(), "hooks.json")
 	s := &Service{File: f}
 	if _, err := s.Put(Hook{URL: "ftp://x"}); err == nil {
@@ -92,6 +95,7 @@ func TestKeptAndChecked(t *testing.T) {
 
 // One address that answers slowly does not hold up the others.
 func TestSlowAddressHoldsUpOnlyItself(t *testing.T) {
+	t.Parallel()
 	release := make(chan struct{})
 	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-release }))
 	defer slow.Close()

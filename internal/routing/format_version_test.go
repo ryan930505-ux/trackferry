@@ -12,6 +12,7 @@ import (
 )
 
 func TestVersionAndSungByRecognition(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {

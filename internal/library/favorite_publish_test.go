@@ -11,6 +11,7 @@ import (
 // Saves finishing together may publish their versions out of order; none may be lost, or
 // the clients' sync stays on an old version.
 func TestFavoritesPublishedOutOfOrder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	l, _ := newLib(t, map[string][]byte{"A/晴天.flac": flac("晴天", "周杰伦", 269)})
 	if err := l.Scan(ctx); err != nil {
@@ -34,6 +35,7 @@ func TestFavoritesPublishedOutOfOrder(t *testing.T) {
 
 // An online favourite that is a song of the library lights its heart; the sync must hear it.
 func TestMarkTellsTheSync(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	l, _ := newLib(t, map[string][]byte{"A/晴天.flac": flac("晴天", "周杰伦", 269)})
 	if err := l.Scan(ctx); err != nil {

@@ -80,7 +80,7 @@ internal fun TvChartsScreen(nas: NasConnection, player: Player, state: TvChartsS
     val list = rememberLazyListState()
 
     fun fail(e: Exception, what: String) {
-        if (e is TvHttpError && e.status == 401) revoked() else error = e.tvMessage(what)
+        if (!e.handedOver(revoked)) error = e.tvMessage(what)
     }
     LaunchedEffect(nas, retry) {
         if (state.platforms != null) return@LaunchedEffect
@@ -244,7 +244,7 @@ internal fun TvChartsScreen(nas: NasConnection, player: Player, state: TvChartsS
                     }
                 }
                 if (page != null) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CarRow(6.dp) {
                         val nextShow = ChartShow.entries[(state.show.ordinal + 1) % ChartShow.entries.size]
                         TvButton(state.show.label, selected = state.show != ChartShow.All, glyph = TvGlyph.Filter) {
                             state.show = nextShow
@@ -293,6 +293,7 @@ internal fun TvChartsScreen(nas: NasConnection, player: Player, state: TvChartsS
             }
             page == null -> Text(if (platforms == null) "正在读榜单…" else "正在读${p?.name.orEmpty()}$title…", color = Muted, fontSize = 16.sp)
             else -> {
+                val more = handText("菜单键或行尾 ⋯ 可收藏/加歌单/转存", "长按或点行尾 ⋯ 可收藏/加歌单/转存")
                 val summary = buildString {
                     append("共 ${page.total} 首 · 曲库有 ${page.library} 首")
                     val named = page.entries.count { it.state == "online" && it.byName }
@@ -302,7 +303,7 @@ internal fun TvChartsScreen(nas: NasConnection, player: Player, state: TvChartsS
                     val extra = listOfNotNull(
                         if (p?.plays == false) "QQ 音乐按歌名找" else null,
                         ago(page.synced),
-                        "菜单键或行尾 ⋯ 可收藏/加歌单/转存",
+                        more,
                     )
                     if (extra.isNotEmpty()) append("  ·  ").append(extra.joinToString(" · "))
                 }
@@ -310,11 +311,11 @@ internal fun TvChartsScreen(nas: NasConnection, player: Player, state: TvChartsS
                 else FitText(summary, color = Muted, fontSize = 12.sp)
                 if (rows.isEmpty()) Text(if (state.show == ChartShow.Library) "这张榜上的歌，曲库里一首都还没有。" else "没有。", color = Muted, fontSize = 16.sp)
                 val padPx = with(androidx.compose.ui.platform.LocalDensity.current) { 8.dp.toPx() }
-                TvAnchorScrolling(keepInViewOnly = true, paddingPx = padPx) {
+                TvAnchorScrolling(keepInViewOnly = true, paddingPx = padPx, dock = LocalDock.current) {
                     LazyColumn(
                         state = list,
-                        modifier = Modifier.fillMaxSize().focusRestorer(),
-                        contentPadding = PaddingValues(vertical = 2.dp),
+                        modifier = Modifier.fillMaxSize().focusRequester(LocalDock.current.list).focusRestorer(),
+                        contentPadding = dockPadding(vertical = 2.dp),
                         verticalArrangement = Arrangement.spacedBy(0.dp),
                     ) {
                         keyedItemsIndexed(
@@ -370,6 +371,7 @@ private fun ChartRow(nas: NasConnection, e: ChartEntry, short: Boolean, current:
                      download: String? = null, onDownload: () -> Unit = {}, onMore: () -> Unit, open: () -> Unit) {
     val bitmap = rememberSongArt(nas, e.track?.cover?.ifBlank { null } ?: e.cover, e.title, e.artist, e.album)
     val top = e.rank <= 3
+    val narrow = LocalCarFrame.current?.narrow == true
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         FerryTile(modifier.weight(1f), onLongClick = onMore, selected = current, onClick = open) {
             Row(
@@ -396,11 +398,13 @@ private fun ChartRow(nas: NasConnection, e: ChartEntry, short: Boolean, current:
                 }
                 val playable = e.playable
                 when {
-                    playable != null -> TrackOrigin(playable, Modifier.widthIn(max = 150.dp))
-                    else -> Text("放不了", color = Muted, fontSize = 12.sp)
+                    playable == null -> Text("放不了", color = Muted, fontSize = 12.sp)
+                    !narrow -> TrackOrigin(playable, Modifier.widthIn(max = 150.dp))
                 }
-                val d = e.track?.duration?.takeIf { it > 0 } ?: e.duration
-                Text(if (d > 0) clock(d) else "", Modifier.width(44.dp), color = Muted, fontSize = 12.sp, textAlign = TextAlign.End)
+                if (!narrow) {
+                    val d = e.track?.duration?.takeIf { it > 0 } ?: e.duration
+                    Text(if (d > 0) clock(d) else "", Modifier.width(44.dp), color = Muted, fontSize = 12.sp, textAlign = TextAlign.End)
+                }
                 StageIcon(if (e.playable == null) TvGlyph.Search else TvGlyph.Play, Modifier.size(14.dp), if (e.playable == null) Muted else Teal)
             }
         }

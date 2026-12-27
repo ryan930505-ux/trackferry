@@ -12,6 +12,7 @@ import (
 // 从多用户之前（第 21 号迁移）的旧库升级：管理员凭据、旧网页会话、旧原生端设备都要归到 id=1 的管理员，
 // 歌单没有管理者，闹钟授权为空。
 func TestUpgradeFromSingleAdminKeepsEverythingOnAdmin(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "old.db")
 

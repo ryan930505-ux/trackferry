@@ -13,6 +13,7 @@ import (
 )
 
 func TestIsHomeAddressAndMask(t *testing.T) {
+	t.Parallel()
 	home := []string{
 		"http://192.168.1.10:18561",
 		"http://10.0.0.5:18561",
@@ -47,6 +48,7 @@ func TestIsHomeAddressAndMask(t *testing.T) {
 }
 
 func TestNetworkDualCheckVerifyAndClientSync(t *testing.T) {
+	t.Parallel()
 	s, tok, _ := setupClientTestServer(t)
 	s.Live = live.New()
 	s.Stream = stream.New("", t.TempDir())
@@ -197,6 +199,7 @@ func TestNetworkDualCheckVerifyAndClientSync(t *testing.T) {
 }
 
 func TestLegacyPublicURLCompatibility(t *testing.T) {
+	t.Parallel()
 	s, _ := newServer(t)
 	ctx := context.Background()
 	// 旧公网取歌地址：自动归类为 away 且只给音箱用，不下发给手机和电脑
@@ -222,6 +225,7 @@ func awayPut(t *testing.T, h http.Handler, tok, body string, want int) {
 
 // 点「改用在家地址」后，旧的公网取歌地址仍留给外地音箱。
 func TestSaveHomeKeepsLegacyAway(t *testing.T) {
+	t.Parallel()
 	s, tok, _ := setupClientTestServer(t)
 	s.Stream = stream.New("", t.TempDir())
 	h := s.Handler()
@@ -241,6 +245,7 @@ func TestSaveHomeKeepsLegacyAway(t *testing.T) {
 
 // 还没验证的新地址不会顶掉正在用的旧地址；从新地址连上后才换过去。
 func TestUnverifiedAwayKeepsOldInUse(t *testing.T) {
+	t.Parallel()
 	s, tok, _ := setupClientTestServer(t)
 	s.Stream = stream.New("", t.TempDir())
 	h := s.Handler()
@@ -265,6 +270,7 @@ func TestUnverifiedAwayKeepsOldInUse(t *testing.T) {
 
 // 一个网址的手机验证不能拿去给另一个网址用。
 func TestVerifyBoundToURL(t *testing.T) {
+	t.Parallel()
 	s, tok, _ := setupClientTestServer(t)
 	s.Stream = stream.New("", t.TempDir())
 	h := s.Handler()
@@ -285,6 +291,7 @@ func TestVerifyBoundToURL(t *testing.T) {
 
 // 客户端只按「删除过的地址」清除，没设置过时不会清掉用户自己填的。
 func TestAwayRemovedIsExplicit(t *testing.T) {
+	t.Parallel()
 	s, tok, _ := setupClientTestServer(t)
 	s.Stream = stream.New("", t.TempDir())
 	h := s.Handler()
@@ -305,6 +312,7 @@ func TestAwayRemovedIsExplicit(t *testing.T) {
 
 // 调整在外地址不改变部署时指定的取歌地址，也不能把已删除的地址推断回来。
 func TestDeployURLIndependentOfAwayChanges(t *testing.T) {
+	t.Parallel()
 	s, tok, _ := setupClientTestServer(t)
 	s.Stream = stream.New("", t.TempDir())
 	s.DeployURL = "https://old.example.com"
@@ -340,6 +348,7 @@ func TestDeployURLIndependentOfAwayChanges(t *testing.T) {
 
 // #03：同域名更换端口强制保存时，旧端口发来的请求不能误把新端口标为已验证，也必须保留旧地址用于回退。
 func TestPortChangeNotFalselyVerifiedByOldPort(t *testing.T) {
+	t.Parallel()
 	s, tok, _ := setupClientTestServer(t)
 	s.Stream = stream.New("", t.TempDir())
 	h := s.Handler()

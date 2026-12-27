@@ -387,14 +387,37 @@ func (s *Service) markLocal(ctx context.Context) error {
 func (s *Service) resolve(it store.ListItem) Entry {
 	e := Entry{Ref: it.Ref, Title: it.Title, Artist: it.Artist, Album: it.Album, DurationMS: it.DurationMS, State: StateMissing, saved: it.Song}
 	if p, ok := strings.CutPrefix(it.Ref, refLibrary); ok {
-		if t, ok := s.Lib.ByListPath(p); ok {
+		target, recovered := s.Lib.FeiniuListRef(p)
+		if t, ok := s.Lib.ByListPath(target); ok {
+			if recovered {
+				e.Title, e.Artist, e.Album, e.DurationMS = t.Title, t.Artist, t.Album, t.DurationMS
+			}
 			e.State, e.Track = StateLibrary, &t
+			return e
+		}
+		if recovered {
 			return e
 		}
 		// A previous root may contain a different recording with identical tags.
 		// Preserve the original entry instead of silently choosing a namesake.
 		if s.Lib.OtherMusicRoot(p) {
 			e.Why = "来自移除或换掉的音乐文件夹，加回来后可播放"
+			return e
+		}
+		// Nothing but its file told this song apart: only the same recording
+		// replaces it, and of two nobody can say which.
+		if strings.HasPrefix(p, store.FeiniuFilePrefix) {
+			same := map[int64]store.TrackRow{}
+			s.Lib.Candidates(it.Title, it.Artist, func(t store.TrackRow) bool {
+				if sameRecording(t, it) {
+					same[t.ID] = t
+					e.State, e.Track = StateLibrary, &t
+				}
+				return true
+			})
+			if len(same) > 1 {
+				e.State, e.Track = StateMissing, nil
+			}
 			return e
 		}
 	}
@@ -450,8 +473,15 @@ func (s *Service) notDead(e Entry) Entry {
 func (s *Service) fromRemote(r library.Server, f library.RemoteSong) Entry {
 	p := r.Prefix() + f.GUID
 	e := Entry{Ref: refLibrary + p, Title: f.Title, Artist: f.Artist, Album: f.Album, DurationMS: f.DurationMS, State: StateMissing}
+	var recovered bool
+	if r.Kind() == library.KindFeiniu {
+		p, recovered = s.Lib.FeiniuListRef(p)
+	}
 	if t, ok := s.Lib.ByPath(p); ok {
 		e.State, e.Track = StateLibrary, &t
+		if recovered {
+			e.Album, e.DurationMS = t.Album, t.DurationMS
+		}
 		e.Title, e.Artist = t.Title, t.Artist
 	}
 	return e
@@ -1205,6 +1235,8 @@ func (s *Service) copyFrom(ctx context.Context, r library.Server, c *Copied) err
 			e := s.fromRemote(r, f)
 			if e.Track != nil {
 				e.Ref = refLibrary + e.Track.ListPath() // the copy shown: a song two servers hold is kept once
+			} else if p, cut := s.Lib.FeiniuListRef(r.Prefix() + f.GUID); cut && p != "" {
+				e.Ref = refLibrary + p
 			}
 			out = append(out, store.ListItem{Ref: e.Ref, Title: e.Title, Artist: e.Artist, Album: e.Album, DurationMS: e.DurationMS})
 		}
@@ -1368,6 +1400,9 @@ func (s *Service) Remove(ctx context.Context, id, ref, title, artist string) (re
 	// A song the list shows from this server is named by its ID there already, even when the
 	// library shows another source's copy of it or has none.
 	if guid, ok := strings.CutPrefix(p, r.Prefix()); ok && guid != "" && id != "favorites" {
+		if r.Kind() == library.KindFeiniu && strings.Contains(guid, ":") {
+			return false, library.ErrNotRemote
+		}
 		return s.putRemote(ctx, r, raw, guid, false)
 	}
 	shown, ok := s.Lib.ByListPath(p)

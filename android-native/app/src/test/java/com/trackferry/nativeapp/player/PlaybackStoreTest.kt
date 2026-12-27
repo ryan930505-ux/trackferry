@@ -19,6 +19,22 @@ class PlaybackStoreTest {
     )
 
     @Test
+    fun onlyRepeatOneRestartsALoneSongUnlessMoreSongsArrive() {
+        val tracks = sampleTracks()
+        val store = PlaybackStore(tracks.take(1))
+        for (mode in PlayMode.entries) {
+            store.setPlayMode(mode)
+            assertEquals(mode.name, if (mode == PlayMode.RepeatOne) 0 else -1, store.computeNextIndex(autoAdvance = true))
+            assertEquals(mode.name, if (mode == PlayMode.Sequential) -1 else 0, store.computeNextIndex())
+        }
+        store.setPlayMode(PlayMode.Loop)
+        store.appendDriftTracks(tracks, "续接")
+        assertEquals(1, store.computeNextIndex(autoAdvance = true))
+        store.selectTrackAt(tracks.lastIndex)
+        assertEquals(0, store.computeNextIndex(autoAdvance = true))
+    }
+
+    @Test
     fun seekLocksDisplayPositionWithin300msAndReconcilesOnMatchOrTimeout() {
         var now = 1_000L
         val store = PlaybackStore(initialQueue = sampleTracks(), clockMs = { now }, seekConfirmationTimeoutMs = 300L)
@@ -97,8 +113,8 @@ class PlaybackStoreTest {
         val store = PlaybackStore(initialQueue = sampleTracks())
         assertEquals(PlayMode.Sequential, store.state.value.playMode)
         assertEquals(PlayMode.Loop, store.cyclePlayMode())
-        assertEquals(PlayMode.Shuffle, store.cyclePlayMode())
         assertEquals(PlayMode.RepeatOne, store.cyclePlayMode())
+        assertEquals(PlayMode.Shuffle, store.cyclePlayMode())
         assertEquals(PlayMode.Sequential, store.cyclePlayMode())
     }
 
@@ -130,6 +146,7 @@ class PlaybackStoreTest {
             qualityKey = "320",
             atMs = 10_000L,
             requestId = 5L,
+            wasPlaying = true,
         )
         // 原曲、原请求、仍在播放意图且 60 秒内 → 允许续播
         assertTrue(shouldResumeAfterRoute(cut, 5L, "t-1", "local", isPlayingIntent = true, nowMs = 25_000L))
@@ -144,4 +161,18 @@ class PlaybackStoreTest {
         assertFalse(shouldResumeAfterRoute(cut, 5L, "t-1", "local", isPlayingIntent = true, nowMs = 71_000L))
     }
 
+    @Test
+    fun takingOverRemoteQueueKeepsItWhenLocalSessionWasDropped() {
+        val local = sampleTracks().take(1)
+        val remote = sampleTracks().drop(1)
+        val store = PlaybackStore(initialQueue = local)
+        store.saveLocalSession()
+        store.setOutputTarget("tv-1")
+        store.setQueue(remote, startIndex = 1)
+        store.setOutputTarget("local")
+        store.dropLocalSession()
+        assertNull(store.restoreLocalSession())
+        assertEquals(remote, store.state.value.queue)
+        assertEquals(1, store.state.value.currentIndex)
+    }
 }

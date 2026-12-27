@@ -179,6 +179,9 @@ func (l *Library) Groups() ([]Album, []Artist) {
 func (l *Library) ByPath(p string) (store.TrackRow, bool) {
 	x := l.index()
 	i, ok := x.byPath[p]
+	if !ok && len(x.cuePaths[p]) > 0 {
+		i, ok = x.cuePaths[p][0], true
+	}
 	if !ok {
 		return store.TrackRow{}, false
 	}
@@ -279,7 +282,11 @@ func (l *Library) SetFavorite(ctx context.Context, id int64, on bool) (store.Tra
 	var written []int64
 	var failed error
 	for _, c := range l.Copies(t.ID) {
-		if c.GUID != "" {
+		if c.Remote() {
+			if c.GUID == "" {
+				failed = ErrNotRemote
+				continue
+			}
 			f := l.ServerOf(c.Path)
 			if f == nil {
 				f = l.ServerKind(KindFeiniu) // songs kept before paths carried their server

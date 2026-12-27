@@ -71,6 +71,7 @@ func do(t *testing.T, h http.Handler, path, token string) (*httptest.ResponseRec
 }
 
 func TestLiveNeedsNoAuth(t *testing.T) {
+	t.Parallel()
 	s, _ := newServer(t)
 	if rec, _ := do(t, s.Handler(), "/healthz/live", ""); rec.Code != http.StatusOK {
 		t.Fatalf("code %d", rec.Code)
@@ -78,6 +79,7 @@ func TestLiveNeedsNoAuth(t *testing.T) {
 }
 
 func TestReadyReflectsInitAndWritableMusic(t *testing.T) {
+	t.Parallel()
 	s, _ := newServer(t)
 	h := s.Handler()
 	rec, _ := do(t, h, "/healthz/ready", "")
@@ -93,6 +95,7 @@ func TestReadyReflectsInitAndWritableMusic(t *testing.T) {
 }
 
 func TestAPIRequiresToken(t *testing.T) {
+	t.Parallel()
 	s, tok := newServer(t)
 	h := s.Handler()
 	for _, bad := range []string{"", "wrong", tok + "x"} {
@@ -114,6 +117,7 @@ func TestAPIRequiresToken(t *testing.T) {
 }
 
 func TestTokenPersistsWithPrivatePermissions(t *testing.T) {
+	t.Parallel()
 	p := filepath.Join(t.TempDir(), "private", "admin_token")
 	a, err := LoadOrCreateToken(p)
 	if err != nil {
@@ -163,6 +167,7 @@ func (b *browser) call(method, path, body string, csrf bool) (*httptest.Response
 }
 
 func TestSetupLoginAndDeviceModes(t *testing.T) {
+	t.Parallel()
 	s, _ := newServer(t)
 	b := &browser{t: t, h: s.Handler()}
 
@@ -238,6 +243,7 @@ func TestSetupLoginAndDeviceModes(t *testing.T) {
 }
 
 func TestLoginThrottled(t *testing.T) {
+	t.Parallel()
 	s, _ := newServer(t)
 	b := &browser{t: t, h: s.Handler()}
 	b.call("POST", "/api/setup", `{"setup_code":"ABCD2345","password":"longenough"}`, true)
@@ -251,6 +257,7 @@ func TestLoginThrottled(t *testing.T) {
 }
 
 func TestWebUIMountedBesideAPI(t *testing.T) {
+	t.Parallel()
 	s, _ := newServer(t)
 	s.Web = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ui")) })
 	h := s.Handler()
@@ -274,6 +281,7 @@ func TestWebUIMountedBesideAPI(t *testing.T) {
 }
 
 func TestCommandsAndPasswordEndpoints(t *testing.T) {
+	t.Parallel()
 	s, _ := newServer(t)
 	b := &browser{t: t, h: s.Handler()}
 	if rec, _ := b.call("POST", "/api/setup", `{"setup_code":"ABCD2345","password":"longenough"}`, true); rec.Code != http.StatusOK {
@@ -310,6 +318,7 @@ func TestCommandsAndPasswordEndpoints(t *testing.T) {
 }
 
 func TestTakeoverEndpoints(t *testing.T) {
+	t.Parallel()
 	s, _ := newServer(t)
 	s.Stream = stream.New("", s.Config.MusicDir)
 	s.Engine = takeover.New(s.Xiaomi, s.Store, s.Log, takeover.DefaultTiming)

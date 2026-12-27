@@ -65,6 +65,7 @@ func tagged(title, artist, album, by string, pic []byte) []byte {
 }
 
 func TestFolderAlbumsAndCovers(t *testing.T) {
+	t.Parallel()
 	big := picture(1400, 1400)
 	l, dir := newLib(t, map[string][]byte{
 		"A/叶惠美/01.mp3":    tagged("晴天", "周杰伦", "叶惠美", "周杰伦", big),
@@ -131,6 +132,7 @@ func TestFolderAlbumsAndCovers(t *testing.T) {
 
 // Rows indexed before albums and covers existed are read again once.
 func TestOldRowsAreReread(t *testing.T) {
+	t.Parallel()
 	l, _ := newLib(t, map[string][]byte{"B/1.mp3": tagged("歌", "人", "专辑", "", nil)})
 	ctx := context.Background()
 	if err := l.Scan(ctx); err != nil {
@@ -158,6 +160,7 @@ func TestOldRowsAreReread(t *testing.T) {
 }
 
 func TestEmbeddedLyrics(t *testing.T) {
+	t.Parallel()
 	song := tagged("歌", "人", "专辑", "", nil)
 	// Splice a USLT frame into the tag: encoding UTF-8, language, empty description.
 	body := append([]byte{3, 'c', 'h', 'i', 0}, []byte("[00:01.00]第一句\n[00:02.00]第二句")...)

@@ -157,6 +157,8 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
         _serverOrigin = ServerAuthGuard.TryParseOrigin(BaseUrl);
         _bearerToken = string.IsNullOrWhiteSpace(bearerToken) ? null : bearerToken.Trim();
         Interlocked.Exchange(ref _revocationNotified, 0);
+        _mvAdminSupported = null;
+        _mvAdminCheckedAt = DateTimeOffset.MinValue;
     }
 
     /// <summary>
@@ -199,26 +201,28 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
     private async Task<JsonDocument?> GetJsonAsync(string path, CancellationToken ct, bool experience = false)
     {
         if (!AllowsRequest(path)) return null;
+        // 目录整层返回，读取和解析大响应不能排回界面线程。
+        var folder = path.StartsWith("/api/client/v1/folders/", StringComparison.Ordinal);
         try
         {
             var (req, sentToken) = CreateRequest(HttpMethod.Get, Url(path));
             if (experience) req.Headers.Add("X-TrackFerry-Experience", "1");
             using (req)
-            using (var resp = await _http.SendAsync(req, ct))
+            using (var resp = await _http.SendAsync(req, ct).ConfigureAwait(!folder))
             {
                 CheckTokenRejection(resp, sentToken);
                 if (!resp.IsSuccessStatusCode)
                 {
-                    if (resp.StatusCode == HttpStatusCode.Forbidden) CheckMode(resp, await resp.Content.ReadAsStringAsync(ct));
-                    if (path.StartsWith("/api/client/v1/folders/", StringComparison.Ordinal))
+                    if (resp.StatusCode == HttpStatusCode.Forbidden) CheckMode(resp, await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(!folder));
+                    if (folder)
                         resp.EnsureSuccessStatusCode();
                     return null;
                 }
-                var text = await resp.Content.ReadAsStringAsync(ct);
+                var text = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(!folder);
                 return string.IsNullOrWhiteSpace(text) ? null : JsonDocument.Parse(text);
             }
         }
-        catch (HttpRequestException e) when (e.StatusCode != null && path.StartsWith("/api/client/v1/folders/", StringComparison.Ordinal))
+        catch (HttpRequestException e) when (e.StatusCode != null && folder)
         {
             throw;
         }
@@ -817,6 +821,22 @@ public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
 
         var res = await UpdateAlarmAsync(alarmId, draft, ct);
         return res.Ok ? new ApiActionResult(true, enabled ? "闹钟已开启。" : "闹钟已关闭。") : res;
+    }
+
+    public async Task<ApiActionResult> PrepareAlarmAsync(string sourceRef, CancellationToken ct = default)
+    {
+        // 服务器核验和缓存最多需要 45 秒，超过普通请求的超时。
+        var (ok, doc, error) = await SendJsonWithBodyAsync(HttpMethod.Post, "/api/alarms/prepare",
+            new { source_kind = "online", source_ref = sourceRef }, ct, TimeSpan.FromSeconds(50));
+        using (doc)
+        {
+            if (!ok) return new(false, error);
+            if (doc is null || doc.RootElement.ValueKind != JsonValueKind.Object)
+                return new(false, "服务器没有返回音源准备结果");
+            var root = doc.RootElement;
+            var ready = GetBool(root, "ok") && GetString(root, "state") is "cached" or "verified" or "ready";
+            return new(ready, GetString(root, "detail") ?? (ready ? "音源已就绪" : "音源尚未准备好"));
+        }
     }
 
     public Task<ApiActionResult> CreateAlarmAsync(string name, string deviceId, int hour, int minute, string repeatKind, string sourceLabel, int volume, CancellationToken ct = default, int weekdaysMask = 0b0111110, string sourceKind = "favorites", bool shuffle = true, string endMode = "duration", int endValue = 30, bool restoreVolume = true, bool fallbackTone = true, string conflictMode = "interrupt", string sourceRef = "")

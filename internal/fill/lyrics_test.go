@@ -27,6 +27,7 @@ func (s lyricSource) Lyrics(context.Context, online.Candidate) (string, error) {
 }
 
 func TestLookLyrics(t *testing.T) {
+	t.Parallel()
 	const timed = "[0:1,25]风"
 	for _, tc := range []struct{ name, first, second, want, from string }{
 		{"同步在前", timed, "云", timed, "甲"},
@@ -53,6 +54,7 @@ func TestLookLyrics(t *testing.T) {
 }
 
 func TestFillerLyricsTimeoutPlainNotStored(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {

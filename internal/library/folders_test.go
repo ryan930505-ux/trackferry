@@ -11,6 +11,7 @@ import (
 )
 
 func TestFolderIDAndPathCleaning(t *testing.T) {
+	t.Parallel()
 	if got := FolderID("", ""); got != FolderRootAll {
 		t.Fatalf("root all = %q", got)
 	}
@@ -33,6 +34,7 @@ func TestFolderIDAndPathCleaning(t *testing.T) {
 }
 
 func TestFolderTreeSingleRemoteSourceStripsCommonPrefixAndSorts(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	l, _ := newLib(t, nil)
 	s1 := song(1, "第10集", "演播", "/vol1/1000/音乐/有声书/三体/10_第10集.flac")
@@ -113,6 +115,7 @@ func TestFolderTreeSingleRemoteSourceStripsCommonPrefixAndSorts(t *testing.T) {
 }
 
 func TestFolderTreeMultiSourceAndTwins(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	l, _ := newLib(t, map[string][]byte{
 		"现场/晴天.mp3": id3("晴天", "周杰伦"),
@@ -167,6 +170,7 @@ func TestFolderTreeMultiSourceAndTwins(t *testing.T) {
 }
 
 func TestFolderPathPrivacy(t *testing.T) {
+	t.Parallel()
 	for path, want := range map[string]string{
 		"/home/demo/Music/Home/录音/01.mp3":         "Home/录音/01.mp3",
 		"/vol1/demo/Books/A/a.mp3":                "A/a.mp3",
@@ -185,6 +189,7 @@ func TestFolderPathPrivacy(t *testing.T) {
 
 // Without a known music folder, an album's own songs and its disc subfolder share one root.
 func TestUnknownLayoutKeepsOneRoot(t *testing.T) {
+	t.Parallel()
 	r1, rel1 := remoteFolderPath("/home/demo/Custom/Artist/Record/a.mp3")
 	r2, rel2 := remoteFolderPath("/home/demo/Custom/Artist/Record/CD1/b.mp3")
 	if r1 == "" || r1 != r2 || rel1 != "Artist/Record/a.mp3" || rel2 != "Artist/Record/CD1/b.mp3" {
@@ -197,6 +202,7 @@ func TestUnknownLayoutKeepsOneRoot(t *testing.T) {
 }
 
 func TestFolderMountIdentity(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	l, _ := newLib(t, nil)
 	fn := &fakeRemote{linked: true, songs: []feiniu.Song{song(1, "第一章", "演播", "/vol1/demo-private/Books/A/1.mp3")}, total: 1}
@@ -245,6 +251,7 @@ func TestFolderMountIdentity(t *testing.T) {
 }
 
 func TestValidateFolderDir(t *testing.T) {
+	t.Parallel()
 	for _, bad := range []string{"relative/path", "/", "/etc", "/proc/1", "/sys/kernel", "/usr"} {
 		if _, err := ValidateFolderDir(bad); err == nil {
 			t.Errorf("expected error for %q", bad)
@@ -258,6 +265,7 @@ func TestValidateFolderDir(t *testing.T) {
 }
 
 func TestFolderDistinctNames(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	for _, paths := range [][]string{
 		{"/mnt/demo/Custom/Artist A/Record/1.mp3", "/mnt/demo/Custom/Artist B/Record/2.mp3", "/mnt/demo/Custom/Artist C/Record/3.mp3"},

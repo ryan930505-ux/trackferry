@@ -8,6 +8,7 @@ import (
 )
 
 func TestMissing(t *testing.T) {
+	t.Parallel()
 	l, _ := newLib(t, map[string][]byte{"a.mp3": id3("晴天", "周杰伦")})
 	if err := l.Scan(context.Background()); err != nil {
 		t.Fatal(err)

@@ -61,7 +61,7 @@ internal object ConnectionSetupDraftStore {
 
 /** 管理员设置在家、在外地址：填网址 → 检测 → 连不上时用手机流量验证 → 看各设备是否就绪。 */
 @Composable
-internal fun ConnectionSetup(app: TrackFerryApp, homeDraft: String, onHomeDraft: (String) -> Unit, onDiscover: () -> Unit) {
+internal fun ConnectionSetup(app: TrackFerryApp, picked: String?, onPicked: () -> Unit, onDiscover: () -> Unit) {
     val palette = LocalPalette.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -78,6 +78,8 @@ internal fun ConnectionSetup(app: TrackFerryApp, homeDraft: String, onHomeDraft:
     var verify by remember(serverKey) { mutableStateOf(initialDraft.verify) }
     var phoneOk by remember(serverKey) { mutableStateOf(initialDraft.phoneOk) }
     var httpOk by remember(serverKey) { mutableStateOf(initialDraft.httpOk) }
+    var homeOpen by remember(serverKey) { mutableStateOf(false) }
+    var homeDraft by remember(serverKey) { mutableStateOf("") }
     var deleting by remember(serverKey) { mutableStateOf(false) }
     var busy by remember(serverKey) { mutableStateOf(false) }
     var notice by remember(serverKey) { mutableStateOf(initialDraft.notice) }
@@ -119,8 +121,18 @@ internal fun ConnectionSetup(app: TrackFerryApp, homeDraft: String, onHomeDraft:
         phoneOk = false
         httpOk = false
         editing = false
+        homeOpen = false
         notice = message
         app.refreshCurrentMe()
+    }
+
+    // 点了发现的实例：填进去，直接打开“修改”
+    LaunchedEffect(picked) {
+        if (picked != null) {
+            homeDraft = picked
+            homeOpen = true
+            onPicked()
+        }
     }
 
     // 在线时定期拉取网络状态与各设备就绪清单；离线切回在线时自动继续
@@ -160,8 +172,8 @@ internal fun ConnectionSetup(app: TrackFerryApp, homeDraft: String, onHomeDraft:
     suspend fun save(force: Boolean) {
         val c = check ?: return
         val body = JSONObject().put("url", c.optString("url"))
-            .put("client_ok", c.optBoolean("client_ok")).put("stream_ok", c.optBoolean("stream_ok"))
-            .put("verified", c.optBoolean("can_save")).put("allow_http", httpOk).put("force_unverified", force)
+            .put("client_ok", phoneOk || c.optBoolean("client_ok")).put("stream_ok", c.optBoolean("stream_ok"))
+            .put("verified", phoneOk || c.optBoolean("can_save")).put("allow_http", httpOk).put("force_unverified", force)
         if (phoneOk) body.put("verify_id", verify?.optString("id").orEmpty())
         AdminApiHelper.requestJson(app, "PUT", "/api/network/away", body)
             .onSuccess {
@@ -191,7 +203,25 @@ internal fun ConnectionSetup(app: TrackFerryApp, homeDraft: String, onHomeDraft:
         if (isOffline) {
             note("当前已断开家里网络：若正在用手机流量验证，打开下方「用流量打开」看到「能打开」后，连回 Wi-Fi 即可自动继续。", palette.stone)
         }
-        SubAddressField(label = if (away.isBlank()) "地址" else "在家", value = homeDraft, onValueChange = onHomeDraft)
+        val canEdit = net?.optBoolean("can_edit", true) != false
+        val home = net?.optString("home_url").orEmpty().ifBlank { serverConfig.lanUrl }
+        note((if (away.isBlank()) "地址　" else "在家　") + home.ifBlank { "还没有设置" }, palette.ink)
+        if (canEdit) actions {
+            SubActionPill("修改", enabled = !busy) { homeDraft = home; homeOpen = true }
+            SubActionPill("查找家里服务器") { onDiscover() }
+        }
+        if (canEdit) for ((field, action) in listOf("suggest_home_url" to "使用", "ip_changed_url" to "更新")) {
+            val next = net?.optString(field).orEmpty()
+            if (next.isNotEmpty()) {
+                note(if (field == "suggest_home_url") "建议把在家地址设为 $next" else "在家地址似乎已不是本机当前 IP，建议改用 $next")
+                SubActionPill(action, enabled = !busy && !isOffline) { run {
+                    AdminApiHelper.requestJson(app, "PUT", "/api/network/home", JSONObject().put("url", next))
+                        .onSuccess { saved(it, "已保存") }.onFailure { notice = it.message }
+                } }
+            }
+        }
+        if (homeOpen) UpdateDialog("在家地址", { if (!busy) homeOpen = false }) {
+        SubAddressField(label = "填家里局域网里打开 TrackFerry 的地址", value = homeDraft, onValueChange = { homeDraft = it })
         actions {
             SubActionPill("保存", enabled = !busy && !isOffline) {
                 run {
@@ -200,15 +230,20 @@ internal fun ConnectionSetup(app: TrackFerryApp, homeDraft: String, onHomeDraft:
                         .onFailure { notice = it.message ?: "保存失败" }
                 }
             }
-            SubActionPill("查找家里服务器") { onDiscover() }
+        }
+        notice?.let { note(it) }
         }
 
-        if (!editing && net != null) {
+        if (!editing && net != null && canEdit) {
             if (away.isBlank()) {
                 actions { SubActionPill("在外面也想听？", enabled = !isOffline) { awayDraft = net?.optString("prefill_away").orEmpty(); editing = true } }
             } else {
                 note("在外　" + away.substringAfter("://"), palette.ink)
-                if (!awayVerified) note("还没验证", palette.teal)
+                if (!awayVerified) {
+                    note("还没验证", palette.teal)
+                    net?.optString("away_in_use")?.takeIf { it.isNotBlank() }?.let { note("新网址还没验证，各设备先继续用 $it") }
+                    SubActionPill("去验证", enabled = !isOffline) { awayDraft = away; editing = true }
+                }
                 else if (!awayClientOk) note("这个网址只开放了取歌，手机和电脑还用不了", palette.teal)
                 // 服务端只在 IPv4 上监听、在外地址只能走 IPv6 时，服务端给出打开办法和风险。
                 net?.optString("ipv6_hint")?.takeIf { it.isNotBlank() }?.let { note(it, palette.bad) }
@@ -233,7 +268,10 @@ internal fun ConnectionSetup(app: TrackFerryApp, homeDraft: String, onHomeDraft:
             }
         }
 
-        if (editing) {
+        if (editing) UpdateDialog("在外面也想听", {
+            if (!busy) { editing = false; check = null; verify = null; phoneOk = false; httpOk = false }
+        }) {
+            if (check == null) {
             SubAddressField(label = "在外面用哪个网址打开 TrackFerry？例如 https://music.example.com", value = awayDraft) {
                 awayDraft = it
                 check = null
@@ -242,7 +280,7 @@ internal fun ConnectionSetup(app: TrackFerryApp, homeDraft: String, onHomeDraft:
                 httpOk = false
             }
             actions {
-                SubActionPill(if (busy) "请稍候…" else "检测", accent = check == null, enabled = !busy && !isOffline && awayDraft.isNotBlank()) {
+                SubActionPill(if (busy) "正在检测…" else "检测并继续", accent = check == null, enabled = !busy && !isOffline && awayDraft.isNotBlank()) {
                     run {
                         check = null
                         verify = null
@@ -270,6 +308,7 @@ internal fun ConnectionSetup(app: TrackFerryApp, homeDraft: String, onHomeDraft:
             note(if (phoneOk) "手机已经打开，可以用" else c.optString("message"), if (usable) palette.ok else palette.ink)
             c.optString("ipv6_hint").takeIf { it.isNotBlank() && !phoneOk }?.let { note(it, palette.bad) }
             verify?.takeIf { !phoneOk }?.let { v ->
+                v.optString("verify_url").takeIf { it.isNotBlank() }?.let { LocalQr(it, "手机流量验证二维码") }
                 note("关掉手机 Wi-Fi，点「用流量打开」，看到「能打开」后连回 Wi-Fi 回到这里。")
                 actions {
                     SubActionPill("用流量打开", accent = true) {
@@ -285,6 +324,15 @@ internal fun ConnectionSetup(app: TrackFerryApp, homeDraft: String, onHomeDraft:
                     else -> SubActionPill("仍然保存", enabled = !busy && !isOffline) { run { save(true) } }
                 }
             }
+            if (verify == null && !phoneOk && c.optString("status") != "other_service") {
+                PwaButton("用手机流量再验证一次", enabled = !busy && !isOffline, onClick = { run {
+                    AdminApiHelper.requestJson(app, "POST", "/api/network/verify/start", JSONObject().put("url", c.optString("url")))
+                        .onSuccess { verify = it }.onFailure { notice = it.message }
+                } })
+            }
+            SubActionPill("换个网址", enabled = !busy) { check = null; verify = null; phoneOk = false; httpOk = false }
+        }
+        notice?.let { note(it) }
         }
 
         val devices = net?.optJSONArray("devices")

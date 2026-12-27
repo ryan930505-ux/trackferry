@@ -18,7 +18,8 @@ const bundled = await build({
       import * as pb from './playback';
       import * as ho from './handoff';
       import * as st from './local-player/storage';
-      Object.assign(window, h, { playOn: pb.playOn, take: ho.take, give: ho.give, storage: st });
+      import { leave } from './mv';
+      Object.assign(window, h, { playOn: pb.playOn, take: ho.take, give: ho.give, storage: st, leave });
     `),
   }],
 });
@@ -603,6 +604,109 @@ await check('播放错误区分：网络抖动和登录过期停下说明，解�
   });
   assert.deepEqual(r10c, { seen: [1, 2, 3, 4, 5, 5], finalOn: 5, playing: false });
 });
+
+await check('一家音源连不上时跳过这首接着放，连着 5 首才停；TrackFerry 自己的问题仍立刻停', async (w) => {
+  const cut = '暂时连不上音源，请稍后再试';
+  for (let n = 0; n < 7; n++) w.nas.names[`test:${n}`] = { title: `歌${n + 1}`, artist: '甲', duration_ms: 90000 };
+  let reply = (route) => route.fulfill({ status: 503, json: { error: 'source_unavailable', message: cut } });
+  w.setAudioHandler((route, q, u) => (u.searchParams.has('online') ? reply(route) : route.fulfill({ status: 206, contentType: 'audio/mpeg', body: Buffer.alloc(16) })));
+  const play = async (kinds, code = 4) => {
+    const t = await w.openTab({ listen: false });
+    const r = await t.evaluate(async ({ kinds, code }) => {
+      playSongsHere('混放', [...kinds].map((k, n) => ({ key: `k${n}`, ...(k === '线' ? { online: `test:${n}` } : { track_id: n + 1 }), title: `歌${n + 1}`, artist: '甲', duration_ms: 90000 })), 0);
+      const seen = [];
+      for (let k = 0; k < 12 && hereNow().on; k++) {
+        const x = hereNow().songs[hereNow().i];
+        seen.push(x.title);
+        if (!x.online) { ready(); break; }
+        a.error = { code };
+        emit('error');
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      return { seen, playing: hereNow().on, said: hereNow().said?.text };
+    }, { kinds, code });
+    await t.close();
+    return r;
+  };
+  assert.deepEqual(await play('线线本'), { seen: ['歌1', '歌2', '歌3'], playing: true, said: `《歌2》${cut}` });
+  assert.deepEqual(await play('线线线线线线线'), { seen: ['歌1', '歌2', '歌3', '歌4', '歌5'], playing: false, said: `《歌5》${cut}` });
+  assert.deepEqual(await play('线线线'), { seen: ['歌1', '歌2', '歌3'], playing: false, said: `《歌3》${cut}` });
+  for (const [fail, why] of [
+    [(route) => route.fulfill({ status: 503, json: { error: 'busy', message: '服务正忙' } }), '服务正忙'],
+    [(route) => route.fulfill({ status: 429, json: { error: 'too_many', message: '太频繁了' } }), '太频繁了'],
+    [(route) => route.fulfill({ status: 503, body: '<html>网关</html>' }), '连不上 TrackFerry'],
+    [(route) => route.abort('failed'), '连不上 TrackFerry'],
+  ]) {
+    reply = fail;
+    assert.deepEqual(await play('线本', 2), { seen: ['歌1'], playing: false, said: `《歌1》${why}` });
+  }
+});
+
+const unavailable = (route) => route.fulfill({ status: 503, json: { error: 'source_unavailable', message: '音源断开' } });
+
+await check('音源断开时单曲循环留在本首，仍能手动切下一首', async (w) => {
+  w.setAudioHandler(unavailable);
+  const t = await w.openTab();
+  await t.evaluate(() => {
+    here.mode('one');
+    playSongsHere('混放', [
+      { key: 'test:1', online: 'test:1', title: '线上', artist: '甲', duration_ms: 90000 },
+      { key: 't2', track_id: 2, title: '本地', artist: '甲', duration_ms: 90000 },
+    ]);
+    a.error = { code: 4 };
+    emit('error');
+  });
+  await t.waitForFunction(() => (hereNow().said && !hereNow().waiting) || hereNow().i !== 0);
+  assert.deepEqual(await t.evaluate(() => [hereSong(hereNow()).online, hereNow().on, __audio.srcs.length]), ['test:1', false, 1]);
+  await t.evaluate(() => here.next());
+  assert.equal(await t.evaluate(() => hereSong(hereNow()).track_id), 2);
+});
+
+for (const listen of [false, true]) {
+  await check('换版本失败保留最后选的进度和播放状态（' + (listen ? '纯听' : '家庭') + '）', async (w) => {
+    w.setAudioHandler(unavailable);
+    const t = await w.openTab({ listen });
+    await t.evaluate(() => {
+      playSongsHere('两首', [1, 2].map((id) => ({ key: 't' + id, track_id: id, title: '歌' + id, artist: '甲', duration_ms: 90000 })));
+      ready();
+    });
+    await t.waitForFunction(() => hereSong(hereNow()).slot !== undefined);
+    for (const [action, initial, playing, seconds] of [
+      ['播放中', true, true, 17], ['已暂停', false, false, 17],
+      ['暂停后拖动', true, false, 42], ['继续后拖动', false, true, 42],
+      ['新版较短', true, true, 42],
+      ['打开 MV', true, false, 17], ['睡眠到点', true, false, 17],
+      ['暂停时已就绪', true, false, 17],
+    ]) {
+      await t.evaluate(({ initial, action }) => {
+        tick(17);
+        if (hereNow().on !== initial) here.toggle();
+        here.swap({ key: 'test:3', online: 'test:3', title: '另一个版本', artist: '甲', duration_ms: 90000 });
+        if (action === '打开 MV') {
+          leave(2, { ...here, song: () => ({ ...hereSong(hereNow()), on: hereNow().on }) }, null, () => {});
+        } else if (action === '睡眠到点') sleepAfter(1 / 60000);
+        else if (action === '暂停时已就绪') { here.toggle(); ready(); done(); }
+        else if (action === '新版较短') { here.seek(42000); a.duration = 30; range([[0, 30]]); done(); }
+        else if (action.endsWith('拖动')) { here.toggle(); here.seek(42000); }
+      }, { initial, action });
+      await t.waitForFunction((on) => hereNow().on === on && JSON.parse(sessionStorage.getItem('trackferry.play'))?.line.ops.length === 0, playing);
+      assert.equal(w.nas.playing(), 'test:3');
+      const said = await t.evaluate(() => {
+        const n = hereNow().said?.n ?? 0;
+        a.error = { code: 4 }; emit('error');
+        return n;
+      });
+      await t.waitForFunction((n) => hereNow().said?.n > n && JSON.parse(sessionStorage.getItem('trackferry.play'))?.line.ops.length === 0, said);
+      const id = action === '暂停时已就绪' ? 'test:3' : 1;
+      assert.deepEqual(await t.evaluate(() => {
+        const song = hereSong(hereNow());
+        if (!song.online) { ready(); done(); }
+        return [song.online ?? song.track_id, a.currentTime, hereNow().on, a.paused];
+      }), [id, seconds, playing, !playing], action);
+      assert.deepEqual(w.nas.ids(), [id, 2], action);
+    }
+  });
+}
 
 await check('未播放直接切模式：写入 localStorage，新开页保留新模式', async (w) => {
   const t1 = await w.openTab({ listen: false });

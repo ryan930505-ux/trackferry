@@ -35,7 +35,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -43,6 +45,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -232,6 +235,7 @@ internal fun MvDriftOverlay(
     onOpenAllComments: (at: String?) -> Unit,
     onLitChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    totalCount: Long = comments.size.toLong(),
     reducedMotion: Boolean = !ValueAnimator.areAnimatorsEnabled(),
     dismissSignal: Int = 0,
 ) {
@@ -258,7 +262,7 @@ internal fun MvDriftOverlay(
             .padding(start = startSafeDp, end = endSafeDp)
             .clipToBounds()
             .testTag("mv.drift")
-            .semantics { contentDescription = "网易云热评弹幕" },
+            .semantics { contentDescription = "网易云热评" },
     ) {
         val viewWpx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val viewHpx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
@@ -329,12 +333,19 @@ internal fun MvDriftOverlay(
             )
         }
 
-        // 弹幕底 rgb(9 15 18) 38%，无描边（18:50 最终规格）
+        // 弹幕底 rgb(9 15 18) 38%，无描边，文字带轻阴影
         val pillBg = DesignTokens.NightPalette.bg.copy(alpha = 0.38f)
-        val pillInk = DesignTokens.NightPalette.ink.copy(alpha = 0.95f)
-        val likesInk = DesignTokens.NightPalette.ink.copy(alpha = 0.62f)
+        val pillInk = DesignTokens.NightPalette.ink.copy(alpha = 0.97f)
+        val likesInk = DesignTokens.NightPalette.ink.copy(alpha = 0.80f)
         val padH = if (short) DesignTokens.Layout.spaceXlDp else DesignTokens.Layout.space2xlDp
         val textSize = if (short) DesignTokens.TypeSize.folderBody else DesignTokens.TypeSize.folderTitle
+        val driftShadow = remember(density) {
+            Shadow(
+                color = Color.Black.copy(alpha = 0.60f),
+                offset = Offset(0f, with(density) { DesignTokens.Layout.hairlineDp.toPx() }),
+                blurRadius = with(density) { DesignTokens.Layout.folderBarDp.toPx() },
+            )
+        }
 
         activeItems.forEach { item ->
             val isThisLit = litKey == item.key
@@ -378,7 +389,7 @@ internal fun MvDriftOverlay(
                 Text(
                     text = item.text,
                     color = pillInk,
-                    fontSize = textSize,
+                    style = TextStyle(fontSize = textSize, shadow = driftShadow),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
@@ -415,7 +426,7 @@ internal fun MvDriftOverlay(
 
             LitCommentCard(
                 comment = litItem.comment,
-                totalCount = comments.size,
+                totalCount = totalCount,
                 onDismiss = { litKey = null },
                 onOpenAll = {
                     val id = litItem.comment.id

@@ -3,7 +3,7 @@ import { api, ApiError, type Device, type MusicServer, type Quality } from '../a
 import { deviceTitle } from '../copy';
 import { here, hereRates, useHere } from '../here';
 import { useSession } from '../session';
-import { NotesIcon, openSetting, Setting } from './Setting';
+import { NotesIcon, goToSetting, Setting } from './Setting';
 import { SourceIcon } from './SourceIcon';
 
 /** 谁能把歌转小：有 ffmpeg 都能；没有时只有曲库服务器（飞牛、Navidrome、Jellyfin、Emby）能转自己的歌；都没有就只能放原文件。 */
@@ -40,7 +40,6 @@ export function QualityCard() {
     setDevices((ds) => ds && ds.map((x) => x.device_id === next.device_id ? next : x));
   });
   const serverPrefs = (s: MusicServer, prefs: { mp3?: boolean; cast_mp3?: boolean }) => run(s.id, async () => setServers((await api.keepServer(s.id, prefs)).servers));
-  const go = (id: string) => { openSetting(id); requestAnimationFrame(() => document.getElementById(`set-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })); };
 
   // 和音箱卡片里一样：开着的音箱，且转得了、或已经打开、或型号放不了无损，才出现开关。
   const noFLAC = (d: Device) => d.notes?.some((n) => n.kind === 'flac') ?? false;
@@ -106,10 +105,10 @@ export function QualityCard() {
 
       {servers && (
         <section className="q-tile">
-          <header><b>音乐服务器</b>{servers.length > 0 && <button type="button" className="link" onClick={() => go('servers')}>管理服务器</button>}</header>
+          <header><b>音乐服务器</b>{servers.length > 0 && <button type="button" className="link" onClick={() => goToSetting('servers')}>管理服务器</button>}</header>
           {servers.length === 0 && (
             <Row title="还没加服务器" hint="加了之后，投屏和存到本机的格式在这里选">
-              <button type="button" className="link" onClick={() => go('servers')}>去添加</button>
+              <button type="button" className="link" onClick={() => goToSetting('servers')}>去添加</button>
             </Row>
           )}
           {servers.map((s) => (
@@ -126,7 +125,7 @@ export function QualityCard() {
                       options={[{ value: false, label: '原文件' }, { value: true, label: 'MP3' }]} />
                   </Row>
                 )
-                : <Row title="存到本机" hint="没打开，听过的歌不存"><button type="button" className="link" onClick={() => go('servers')}>去打开</button></Row>}
+                : <Row title="存到本机" hint="没打开，听过的歌不存"><button type="button" className="link" onClick={() => goToSetting('servers')}>去打开</button></Row>}
             </div>
           ))}
         </section>

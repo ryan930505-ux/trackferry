@@ -1,0 +1,6 @@
+[
+  {"ffmpeg":false,"quality":"128","codec":"mp3","format":"flac"},
+  {"ffmpeg":true,"quality":"original","codec":"","format":"flac"},
+  {"ffmpeg":true,"quality":"128","codec":"mp3","format":"mp3"},
+  {"ffmpeg":true,"quality":"192","codec":"aac","format":"aac"}
+]

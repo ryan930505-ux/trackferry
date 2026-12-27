@@ -60,6 +60,8 @@ import java.util.concurrent.TimeUnit
  */
 class TrackFerryApp : Application(), ImageLoaderFactory {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /** 界面发出的写入在这里跑：关抽屉、切页、切歌都不取消，结果照样送到。 */
+    internal val writeScope = CoroutineScope(appScope.coroutineContext + Dispatchers.Main.immediate)
 
     lateinit var preferences: AppPreferences
         private set
@@ -268,6 +270,8 @@ class TrackFerryApp : Application(), ImageLoaderFactory {
             scope = appScope,
             isOnWifiProvider = { isOnWifi() },
             audioCacheManagerProvider = { if (::audioCacheManager.isInitialized) audioCacheManager else null },
+            canSettingsProvider = { _currentMe.value.canSettings },
+            listeningProvider = { _currentMe.value.isLocalPlayer },
         )
         nativeUpdates = com.trackferry.nativeapp.network.NativeUpdates(this, CoroutineScope(appScope.coroutineContext + Dispatchers.Main.immediate))
         networkRepository.liveClient.onUpdate = nativeUpdates::receiveStatus
@@ -310,7 +314,11 @@ class TrackFerryApp : Application(), ImageLoaderFactory {
                     com.trackferry.nativeapp.core.DiagLog.i("输出", "接入设备类型 " + added.orEmpty().filter { it.isSink }.joinToString { it.type.toString() })
                 }
                 override fun onAudioDevicesRemoved(removed: Array<out android.media.AudioDeviceInfo>?) {
-                    com.trackferry.nativeapp.core.DiagLog.i("输出", "移除设备类型 " + removed.orEmpty().filter { it.isSink }.joinToString { it.type.toString() })
+                    val sinks = removed.orEmpty().filter { it.isSink }
+                    com.trackferry.nativeapp.core.DiagLog.i("输出", "移除设备类型 " + sinks.joinToString { it.type.toString() })
+                    if (::playbackController.isInitialized && sinks.any(::isHeadsetOrBluetoothOutput)) {
+                        playbackController.onAudioOutputRemoved()
+                    }
                 }
             }, android.os.Handler(android.os.Looper.getMainLooper()))
         }
@@ -326,6 +334,7 @@ class TrackFerryApp : Application(), ImageLoaderFactory {
             initialQueue = initialTracks,
             initialLyricOffsetMs = preferences.loadLyricOffsetMs(),
             initialShowTranslation = preferences.loadShowTranslation(),
+            initialPlayMode = com.trackferry.nativeapp.model.PlayMode.Loop, // 同网页：没选过时是顺序循环
         )
         networkRepository.onFavoriteConfirmed = playbackStore::setFavorite
         networkRepository.onWriteError = playbackStore::setErrorMessage
@@ -397,10 +406,23 @@ class TrackFerryApp : Application(), ImageLoaderFactory {
     /** 哪些歌有 MV：登录确认、线路恢复和曲库变化时各问一次，回到前台由界面来叫；看 MV 期间监听歌和远端变化。 */
     private fun watchMvList() {
         appScope.launch(Dispatchers.Main.immediate) {
+            var lastUser = 0L
+            var pending = false
+            var wasOnline = false
             combine(_currentMe, _routeStatus, networkRepository.library) { me, route, library ->
-                Triple(me.userId, route.kind != RouteKind.Offline, library.catalogRevision)
-            }.distinctUntilChanged().collectLatest { (user, online, _) ->
-                if (user <= 0 || !online) return@collectLatest
+                listOf(me.userId, me.canSettings, route.kind != RouteKind.Offline, library.catalogRevision)
+            }.distinctUntilChanged().collectLatest { key ->
+                val user = key[0] as Long
+                val online = key[2] as Boolean
+                // 身份未确认期间保留进行中的保存和扫描。切换服务器或登录凭据另由 reset 清理。
+                if (user > 0) {
+                    if (key[1] == false || lastUser != 0L && lastUser != user) mv.stopFolderScan()
+                    else if (pending || online && !wasOnline) mv.retryFolderScan()
+                    lastUser = user
+                }
+                pending = user == 0L
+                wasOnline = online
+                if (pending || !online) return@collectLatest
                 delay(MV_SETTLE_MS) // 同步时曲库会连着变几次，等它停下来
                 mv.refresh()
             }
@@ -590,6 +612,7 @@ class TrackFerryApp : Application(), ImageLoaderFactory {
         if (config.deviceToken.isNotBlank() && prev.deviceToken != config.deviceToken) _signInNotice.value = null
 
         if (accountChanged) networkRepository.clearLocalMirrorAndCaches()
+        if (accountChanged || modeChanged) com.trackferry.nativeapp.ui.clearListCoversCache()
         if (accountChanged) nativeUpdates.resetConnection()
         if (accountChanged || modeChanged) appScope.launch(Dispatchers.Main.immediate) { mv.reset() }
         if (!modeChanged && !accountChanged && !addressChanged) refreshCurrentMe()
@@ -707,6 +730,18 @@ class TrackFerryApp : Application(), ImageLoaderFactory {
         val cfg = _serverConfig.value
         if (!signedIn() || _routeStatus.value.kind != RouteKind.Wan || cfg.lanUrl.isBlank() || !isOnWifi()) return
         appScope.launch { if (routeSelector.reaches(cfg.lanUrl, cfg.serverId)) checkRoute() }
+    }
+
+    private fun isHeadsetOrBluetoothOutput(info: android.media.AudioDeviceInfo): Boolean = when (info.type) {
+        android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET,
+        android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+        android.media.AudioDeviceInfo.TYPE_USB_HEADSET,
+        android.media.AudioDeviceInfo.TYPE_USB_DEVICE,
+        android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+        android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> true
+        else -> android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S &&
+            (info.type == android.media.AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                info.type == android.media.AudioDeviceInfo.TYPE_BLE_SPEAKER)
     }
 
     private companion object {

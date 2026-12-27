@@ -113,9 +113,13 @@ internal fun parseAcquireTasksJson(obj: JSONObject): List<AcquireTaskItem>? {
 }
 
 internal fun acquireSourceDisplay(task: AcquireTaskItem): String =
-    task.origin.ifBlank {
-        if (task.source.isNotBlank()) SourceCatalog.stopLabel(task.source) else ""
-    }
+    if (task.source.isNotBlank()) SourceCatalog.sourceDisplayName(task.source, task.origin) else ""
+
+@Composable
+private fun TaskSourceIcon(task: AcquireTaskItem) {
+    if (task.source.isBlank()) TfVectorIcon(TfIcon.Download, LocalPalette.current.ink2, size = DesignTokens.Layout.gutterDp)
+    else SourceBadgeIcon(task.source, origin = task.origin, size = DesignTokens.Layout.gutterDp)
+}
 
 internal fun formatAcquireTime(ms: Long): String {
     if (ms <= 0L) return ""
@@ -187,6 +191,7 @@ internal fun AcquireTaskRowView(
         horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceMdDp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        TaskSourceIcon(task)
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.space2xsDp),
@@ -209,6 +214,7 @@ internal fun AcquireTaskRowView(
                 )
             }
         }
+        if (task.isActive) PlaybackSpinner()
         AcquireStatusPill(status = task.status)
         TfVectorIcon(
             icon = TfIcon.ChevronRight,
@@ -381,7 +387,7 @@ internal fun AcquireQueueDialog(
 
                     Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceSmDp)) {
                         val sourceName = acquireSourceDisplay(selectedTask)
-                        if (sourceName.isNotBlank()) AcquireFactRow("来源", sourceName)
+                        if (sourceName.isNotBlank()) AcquireFactRow("来源", SourceCatalog.sourceTooltip(selectedTask.source, selectedTask.origin).removePrefix("来源："), selectedTask)
                         val fileMeta = listOf(
                             selectedTask.format.uppercase(),
                             if (selectedTask.bytes > 0L) formatAcquireBytes(selectedTask.bytes) else "",
@@ -586,7 +592,7 @@ private fun AcquireThinDivider() {
 }
 
 @Composable
-private fun AcquireFactRow(label: String, value: String) {
+private fun AcquireFactRow(label: String, value: String, source: AcquireTaskItem? = null) {
     val palette = LocalPalette.current
     Row(
         modifier = Modifier
@@ -600,6 +606,7 @@ private fun AcquireFactRow(label: String, value: String) {
             color = palette.ink3,
             fontSize = DesignTokens.TypeSize.caption,
         )
+        if (source != null) TaskSourceIcon(source)
         Text(
             text = value,
             color = palette.ink,

@@ -180,6 +180,7 @@ internal object AdminApiHelper {
         path: String,
         body: JSONObject? = null,
         experience: Boolean = false,
+        session: com.trackferry.nativeapp.data.NetworkRepository.ListSession? = null,
     ): Result<JSONObject> = withContext(Dispatchers.IO) {
         val cfg = app?.serverConfig?.value
             ?: return@withContext Result.failure(IllegalStateException("sandbox"))
@@ -188,6 +189,8 @@ internal object AdminApiHelper {
         if (base.isBlank()) return@withContext Result.failure(IllegalStateException("no_server"))
         val normalizedPath = if (path.startsWith("/")) path else "/$path"
         runCatching {
+            // 取到本次请求的地址和凭据后再核对，避免排队期间换了账号。
+            session?.checkCurrent()
             val builder = Request.Builder()
                 .url("$base$normalizedPath")
                 .header("X-Requested-With", "trackferry")
@@ -216,6 +219,23 @@ internal object AdminApiHelper {
                     text.startsWith("[") -> JSONObject().put("items", JSONArray(text))
                     else -> JSONObject(text)
                 }
+            }
+        }
+    }
+
+    /** 上传一张图片的原始内容；格式由服务端看内容判断。 */
+    suspend fun putPicture(app: TrackFerryApp?, path: String, picture: ByteArray): Result<Unit> = withContext(Dispatchers.IO) {
+        val cfg = app?.serverConfig?.value
+        val base = activeBaseUrl(app)
+        if (cfg == null || cfg.isSandboxMode || base.isBlank()) return@withContext Result.failure(IllegalStateException("no_server"))
+        runCatching {
+            val request = Request.Builder().url("$base$path")
+                .header("X-Requested-With", "trackferry")
+                .header("Authorization", "Bearer ${cfg.deviceToken}")
+                .put(picture.toRequestBody("application/octet-stream".toMediaType()))
+                .build()
+            client(app).newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) throw parseAdminApiException(resp.code, resp.body?.string().orEmpty().trim())
             }
         }
     }

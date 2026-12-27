@@ -10,6 +10,7 @@ import (
 )
 
 func TestSourceSwitches(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	l, _ := newLib(t, map[string][]byte{"a/甲 - 歌.mp3": id3("歌", "甲")})
 	f := &fakeRemote{songs: nil}
@@ -129,6 +130,7 @@ func TestFolderCheck(t *testing.T) {
 }
 
 func TestFindNamed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	l, _ := newLib(t, map[string][]byte{"a/甲 - 歌.mp3": id3("歌", "陈奕迅"), "b/乙 - 曲.mp3": id3("曲", "陈绮贞"), "c/丙.mp3": id3("丙", "林俊杰")})
 	if err := l.Scan(ctx); err != nil {
@@ -170,6 +172,7 @@ func (f *fakeServer) Rows(_ context.Context, page, _ int) ([]Row, int, error) {
 }
 
 func TestSwitchServers(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	l, _ := newLib(t, nil)
 	f := &fakeRemote{linked: true}
@@ -238,6 +241,7 @@ func TestSwitchServers(t *testing.T) {
 // A song two sources hold shows once, from the source first in the order; the other copy
 // finds it, and is there to play from.
 func TestTwins(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	l, _ := newLib(t, nil)
 	f := &fakeRemote{linked: true, total: 2}
@@ -287,7 +291,10 @@ type pagedServer struct {
 	repeat bool // ignores the offset: every page is the first
 }
 
-func (p *pagedServer) Rows(_ context.Context, page, _ int) ([]Row, int, error) {
+func (p *pagedServer) Rows(_ context.Context, page, size int) ([]Row, int, error) {
+	if size != pageSize {
+		return nil, 0, errors.New("unexpected page size for non-feiniu server")
+	}
 	if p.repeat {
 		page = 1
 	}
@@ -303,6 +310,7 @@ func (p *pagedServer) Rows(_ context.Context, page, _ int) ([]Row, int, error) {
 }
 
 func TestUnknownSizePagesToTheEnd(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	l, _ := newLib(t, nil)
 	nd := &pagedServer{fakeServer: fakeServer{linked: true, titles: []string{"一", "二", "三", "四", "五"}}, per: 2}

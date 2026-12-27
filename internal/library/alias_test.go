@@ -7,6 +7,7 @@ import (
 )
 
 func TestArtistAliasesLookupAndSafety(t *testing.T) {
+	t.Parallel()
 	lib, _ := newLib(t, map[string][]byte{
 		"a.flac": flac("句号", "G.E.M.邓紫棋", 230),
 		"b.flac": flac("泡沫", "邓紫棋", 250),
@@ -114,6 +115,7 @@ func TestArtistAliasesLookupAndSafety(t *testing.T) {
 }
 
 func TestAliasSharedBySeveralSingersIsNotPickedBlindly(t *testing.T) {
+	t.Parallel()
 	lib, _ := newLib(t, map[string][]byte{
 		"a.flac": flac("甲", "DJ小鱼", 200),
 		"b.flac": flac("乙", "MC小鱼", 200),

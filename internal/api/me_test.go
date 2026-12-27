@@ -15,6 +15,7 @@ import (
 // Every browser signed in with the one family password is its own: named apart, renamed
 // alone, signed out alone.
 func TestBrowsersSharingAPasswordStayApart(t *testing.T) {
+	t.Parallel()
 	s, _ := newServer(t)
 	if err := s.Store.SetAdminCredential(t.Context(), store.AdminCredential{Hash: []byte("h"), Salt: []byte("s"), Iterations: 1}, false); err != nil {
 		t.Fatal(err)
@@ -73,6 +74,7 @@ func TestBrowsersSharingAPasswordStayApart(t *testing.T) {
 }
 
 func TestTookOnlyFromAnotherBrowser(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ me, had, want string }{
 		{"客厅 iPad", "", ""}, {"客厅 iPad", "客厅 iPad", ""}, {"客厅 iPad", "主卧 iPhone", "主卧 iPhone"}, {"", "主卧 iPhone", "主卧 iPhone"},
 	} {

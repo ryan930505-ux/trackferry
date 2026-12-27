@@ -30,12 +30,18 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioCapabilities
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.MediaSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 
 /** 哪些歌有 MV。一份编号清单，界面只查编号在不在里面，不逐首去问。 */
@@ -44,6 +50,12 @@ internal object MvIndex {
     val tracks: StateFlow<Set<Long>> = all
     private var tag = ""
     private var server = ""
+
+    /** 每五分钟读一遍。车机没网时不读，一连上就读，再重新数五分钟。关掉车机模式后不看断网标记，它可能是晚到的旧结果。 */
+    suspend fun follow(nas: NasConnection) =
+        combine(CarMode.on, CarNet.offline) { car, offline -> car && offline }.distinctUntilChanged().collectLatest { offline ->
+            while (!offline) { refresh(nas); delay(5 * 60_000L) }
+        }
 
     /** 读不到时保持原样。 */
     suspend fun refresh(nas: NasConnection) {
@@ -129,11 +141,34 @@ internal class TvMvDeck(private val player: () -> Player?) : MvDeck {
         freed = false
     }
     override fun resume() { player()?.let { if (it.playbackState == Player.STATE_ENDED) it.seekToDefaultPosition(); go(it) } }
+    override fun seek(ms: Long) {
+        val p = player()?.takeIf { it.isCurrentMediaItemSeekable } ?: return
+        // MV 常比歌长，别一下挪到歌的末尾外面
+        p.seekTo(if (p.duration > 0) ms.coerceIn(0, (p.duration - 5_000).coerceAtLeast(0)) else ms)
+    }
     override fun next() { player()?.let { TvOrder.next(it); go(it) } }
     private fun go(p: Player) {
         freed = false
         if (p.playbackState == Player.STATE_IDLE) p.prepare()
         p.play()
+    }
+}
+
+/** 看 MV 时盯着放歌的播放器。 */
+internal class MvSongWatch(private val show: MvShow) : Player.Listener {
+    override fun onEvents(player: Player, events: Player.Events) {
+        if (events.contains(Player.EVENT_VOLUME_CHANGED)) (show.video as? ExoVideo)?.volume(player.volume)
+        if (events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED) && !player.playWhenReady) show.songStopped()
+        if (show.songOn) show.songStarted()
+    }
+}
+
+/** 车上信号常断一下又好：手上的缓冲还在放，后台多试几次再认输。服务器明说没有的照旧马上停。 */
+@OptIn(UnstableApi::class)
+internal class CarMvRetry : DefaultLoadErrorHandlingPolicy(8) {
+    override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+        val status = (info.exception as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+        return if (status != null && !temporaryStatus(status)) C.TIME_UNSET else super.getRetryDelayMsFor(info)
     }
 }
 
@@ -144,7 +179,8 @@ internal class ExoVideo(context: Context, private val show: MvShow, item: MvItem
     private val memory = (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).memoryClass
     private var gone = false
     private val player = ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true))
-        .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(OkHttpDataSource.Factory(NasPlayback.videos)))
+        .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(OkHttpDataSource.Factory(NasPlayback.videos))
+            .apply { if (CarMode.on.value) setLoadErrorHandlingPolicy(CarMvRetry()) })
         // 默认会囤一百多兆，内存小的盒子受不了
         .setLoadControl(DefaultLoadControl.Builder().setTargetBufferBytes((memory / 4).coerceIn(12, 48) shl 20).build())
         .setAudioAttributes(movieSound, true)
@@ -221,7 +257,7 @@ internal class ExoVideo(context: Context, private val show: MvShow, item: MvItem
         override fun isCommandAvailable(command: Int) = more.contains(command) || super.isCommandAvailable(command)
         override fun seekToNext() = say { next() }
         override fun seekToPrevious() = player.seekTo(0)
-        override fun stop() = say { close() }
+        override fun stop() = pause() // 关掉 MV 的话歌会接着响
         // 离开前台后还收得到这些键，由 MvShow 决定理不理
         override fun play() = say { hold(true) }
         override fun pause() = say { hold(false) }

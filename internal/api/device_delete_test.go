@@ -86,6 +86,7 @@ const expired = "expired"
 
 // 小米漏报一次不算离开：删除前再问一次，还在就不删；问不到也不删。没删成时什么都不变。
 func TestDeleteAsksXiaomiAgain(t *testing.T) {
+	t.Parallel()
 	s, tok := newServer(t)
 	ctx := t.Context()
 	acct := linkAccount(t, s, bothSpeakers)
@@ -158,6 +159,7 @@ func TestDeleteAsksXiaomiAgain(t *testing.T) {
 
 // 没有登录或登录已失效时没法核对：早已不在账号里的可以删，仍标为在账号里的不行。
 func TestDeleteWithoutALogin(t *testing.T) {
+	t.Parallel()
 	for name, lose := range map[string]func(*Server, *account) error{
 		"没有登录":  func(s *Server, _ *account) error { return s.Xiaomi.Unlink() },
 		"登录已失效": func(_ *Server, a *account) error { a.list.Store(expired); return nil },
@@ -196,6 +198,7 @@ func TestDeleteWithoutALogin(t *testing.T) {
 
 // 最后一台解绑后，小米返回空列表：音箱照旧留着，但可以手动删。
 func TestDeleteTheLastSpeakerOfAnAccount(t *testing.T) {
+	t.Parallel()
 	s, tok := newServer(t)
 	acct := linkAccount(t, s, `[{"deviceID":"d1"}]`)
 	h := s.Handler()
@@ -224,6 +227,7 @@ func TestDeleteTheLastSpeakerOfAnAccount(t *testing.T) {
 
 // 正在放歌的音箱删掉后，不再按旧编号读状态和推歌。
 func TestDeleteEndsTheSongOnIt(t *testing.T) {
+	t.Parallel()
 	s, sp, h, tok := announceServer(t)
 	acct := linkAccount(t, s, onlyD2)
 	s.Xiaomi.Sync(t.Context())
@@ -253,6 +257,7 @@ func TestDeleteEndsTheSongOnIt(t *testing.T) {
 }
 
 func TestDeleteSpeakerThatLeftTheAccount(t *testing.T) {
+	t.Parallel()
 	s, tok := newServer(t)
 	ctx := t.Context()
 	linkAccount(t, s, onlyD2)
@@ -266,7 +271,6 @@ func TestDeleteSpeakerThatLeftTheAccount(t *testing.T) {
 	}
 	s.Alarms = alarm.NewService(s.Store, alarm.NewCalendar(t.TempDir()), s.Log)
 	h := s.Handler()
-	t.Parallel()
 	if _, err := s.Store.SetDeviceMode(ctx, "d1", store.ModeTakeover); err != nil {
 		t.Fatal(err)
 	}

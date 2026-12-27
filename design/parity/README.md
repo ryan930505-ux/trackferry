@@ -33,7 +33,7 @@ node design/parity/literals.mjs [--write]      # 写死数值核对；变少后 
 
 ## 安卓端怎么比
 
-`android-native/app/src/test/java/com/trackferry/nativeapp/SpecParityTest.kt` 在电脑的 JVM 上用 Robolectric 渲染 Compose，不用真机，视口和网页一样是 412×915。它读 `spec.json`，逐个元素比位置、尺寸、圆角、字号和字重，允许的误差与 `parity.mjs` 的 `TOL` 一致。覆盖首页、更多、搜索和曲库，纯听模式的同几页读 `local-player/spec.json`。
+`android-native/app/src/test/java/com/trackferry/nativeapp/SpecParityTest.kt` 在电脑的 JVM 上用 Robolectric 渲染 Compose，不用真机，视口和网页一样是 412×915。它读 `spec.json`，逐个元素比位置、尺寸、圆角、字号和字重，允许的误差与 `parity.mjs` 的 `TOL` 一致。覆盖首页、更多、搜索和曲库。
 
 - `spec.json` 里每个元素的 id（如 `dock.capsule`、`home.play`）就是原生端组件的 `testTag`，用 `android-native/app/src/main/java/com/trackferry/nativeapp/design/Spec.kt` 里的 `Modifier.spec(id, …)` 标上，圆角和字体也由它带出来。
 - 失败信息是“`dock.capsule.radius`：网页 31，原生 26”这种，照着改即可。
@@ -47,4 +47,4 @@ cd android-native && ./gradlew testDebugUnitTest
 
 ## 纯听模式
 
-`local-player/` 是纯听模式的同一套基准。`node design/parity/local-player/check.mjs` 核对截图、布局和交互，加 `shots` 或 `interactions` 只跑其中一半；两半都在 `scripts/verify.sh` 里。
+`local-player/` 是纯听模式的同一套基准。`node design/parity/local-player/check.mjs` 核对截图和交互，加 `shots` 或 `interactions` 只跑其中一半；两半都在 `scripts/verify.sh` 里。

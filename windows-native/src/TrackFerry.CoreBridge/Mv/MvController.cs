@@ -113,6 +113,7 @@ public sealed class MvController(IMvHost host)
     public event Action? Changed;
 
     public MvShow? Show => _show;
+    public IMvPlayer? Player => _player;
     public bool Visible => _visible;
     public bool Playing => _player?.Playing ?? (_show?.Phase == MvPhase.Hushing && _wants);
     public bool Waiting => _player?.Waiting ?? _show?.Phase is MvPhase.Opening or MvPhase.Hushing;
@@ -169,6 +170,7 @@ public sealed class MvController(IMvHost host)
             if (item.Id != kept?.Id) _at = 0;
             if (!await HushAsync(run, track)) return;
             var player = await host.PlayerAsync(track, item, _at, new Ears(this, run));
+            if (run == _run) Watch(); // 等播放器时可能已经切歌，赶在下一次定时检查前让开
             if (run != _run)
             {
                 player.Dispose();
@@ -265,6 +267,46 @@ public sealed class MvController(IMvHost host)
         Want(true);
         Patch(s => s with { Item = item });
         _ = StartAsync(0);
+    }
+
+    /// <summary>管理员改了这首歌的 MV：用新的列表接着放；不要了或空了就关掉。</summary>
+    public async Task ApplyItemsAsync(IReadOnlyList<MvItem> items, Func<bool>? currentSave = null)
+    {
+        if (_show is not { } before) return;
+        if (items.Count == 0)
+        {
+            Close(Exit.Back);
+            return;
+        }
+        var trackId = before.Track.Id;
+        var run = _run;
+        var can = await host.AbilityAsync();
+        if (run != _run || _show is null || _show.Track.Id != trackId || currentSave?.Invoke() == false) return;
+        var current = _show.Item;
+        var same = current is not null ? items.FirstOrDefault(x => x.Id == current.Id) : null;
+        var next = same is not null && MvRules.Verdict(same, can).Fit != MvFit.No ? same : MvRules.Choose(items, can);
+        if (next is not null && next.Id == current?.Id && _show.Phase == MvPhase.On)
+        {
+            Patch(s => s with { Items = items });
+            return;
+        }
+        if (next is null)
+        {
+            Patch(s => s with { Items = items, Item = null });
+            Block(MvRules.WhyNot(MvRules.Verdict(items[0], can)));
+            return;
+        }
+        Want(true);
+        Patch(s => s with { Items = items, Item = next });
+        _ = StartAsync(0);
+    }
+
+    /// <summary>停止键取消尚未完成的打开。已经在看时仍当暂停，不让原来的歌接着响。</summary>
+    public void Stop()
+    {
+        if (_show?.Phase is MvPhase.Opening or MvPhase.Hushing) Abandon();
+        else if (OwnsKeys) Pause();
+        else SongKey(play: false);
     }
 
     public void Toggle()

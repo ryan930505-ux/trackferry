@@ -169,7 +169,7 @@ func (s *Server) outputSnapshot(w http.ResponseWriter, r *http.Request, app bool
 		return
 	}
 	rows := s.tvMetadata(p.Queue)
-	writeJSON(w, 200, map[string]any{"playback": p, "items": rows})
+	writeListJSON(w, r, len(rows), map[string]any{"playback": p, "items": rows})
 }
 
 func (s *Server) tvMetadata(refs []tv.Ref) []tvTrack {
@@ -348,7 +348,7 @@ func (s *Server) tvResolve(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "bad_queue", "队列无效")
 		return
 	}
-	writeJSON(w, 200, map[string]any{"tracks": s.tvMetadata(req.Items)})
+	writeListJSON(w, r, len(req.Items), map[string]any{"tracks": s.tvMetadata(req.Items)})
 }
 
 func (s *Server) tvPending(w http.ResponseWriter, r *http.Request) {

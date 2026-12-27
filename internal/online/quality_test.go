@@ -27,6 +27,7 @@ func (q *qualitySource) Resolve(ctx context.Context, _ Candidate) (string, error
 }
 
 func TestHighQualityFallsBackToStandard(t *testing.T) {
+	t.Parallel()
 	frame := make([]byte, 417)
 	copy(frame, []byte{0xff, 0xfb, 0x90, 0})
 	mp3 := bytes.Repeat(frame, 7000)
@@ -59,6 +60,7 @@ func (o *ownServer) Brand() string { return "navidrome" }
 
 // A server people added is asked right after the library, before the built-in platforms.
 func TestOwnServersComeFirst(t *testing.T) {
+	t.Parallel()
 	s := New(slog.New(slog.DiscardHandler), http.DefaultClient, &qualitySource{})
 	s.Put(&ownServer{})
 	hs := s.Health()

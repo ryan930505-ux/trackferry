@@ -448,3 +448,67 @@ func TestLocalHLSFingerprintDetectsSegmentChangeAndRejectsLive(t *testing.T) {
 		t.Fatalf("expected master playlist pointing to live child rejected immediately, got err=%v", err)
 	}
 }
+
+func TestMP3NewCleansStalePartsAndKeepsMP3(t *testing.T) {
+	dir := t.TempDir()
+	stale1 := filepath.Join(dir, "abc.mp3.part")
+	stale2 := filepath.Join(dir, "abc.mp3.7.part")
+	keep := filepath.Join(dir, "abc.mp3")
+	for _, p := range []string{stale1, stale2, keep} {
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = NewMP3("", dir, 1<<20)
+	for _, p := range []string{stale1, stale2} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("stale part %s was not cleaned on startup", p)
+		}
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("existing mp3 should remain: %v", err)
+	}
+}
+
+func TestOriginalOnlyUsesLocalConverter(t *testing.T) {
+	s := New("http://127.0.0.1", t.TempDir())
+	s.RemotePrefixes = []string{"fn:"}
+	s.OriginalOnly = func(rel string) bool { return rel == "fn:single" || rel == "fn:alac" }
+	s.Remote = func(rel string) (Opener, string) {
+		ext := ".flac"
+		if rel == "fn:alac" {
+			ext = ".alac"
+		}
+		return func(context.Context, string) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("whole"))}, nil
+		}, ext
+	}
+	s.Transcode = func(context.Context, string, int, io.Writer) error {
+		t.Error("requested remote cut")
+		return errors.New("cut")
+	}
+	s.MP3 = NewMP3("", t.TempDir(), 1<<20)
+	if _, err := s.mp3At(t.Context(), "fn:single", 320, false, false); !errors.Is(err, ErrNoConverter) {
+		t.Fatal(err)
+	}
+	s.MP3 = NewMP3(fakeFFmpeg(t), t.TempDir(), 1<<20)
+	for _, tc := range []struct {
+		rate int
+		aac  bool
+		want string
+	}{{320, false, "MP3:whole"}, {128, false, "MP3@128k:whole"}, {192, true, "AAC@192k:whole"}} {
+		p, err := s.mp3At(t.Context(), "fn:single", tc.rate, tc.rate != 320, tc.aac)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b, err := os.ReadFile(p); err != nil || string(b) != tc.want {
+			t.Fatal(string(b), err)
+		}
+	}
+	if _, err := s.mp3Of(t.Context(), "fn:alac"); err != nil {
+		t.Fatal(err)
+	}
+	if it, ext, err := s.song("fn:alac", "", time.Minute); err != nil || ext != ".m4a" || it.ctype != "audio/mp4" {
+		t.Fatal(ext, err)
+	}
+}

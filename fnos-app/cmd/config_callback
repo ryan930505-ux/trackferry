@@ -11,13 +11,19 @@ case "${wizard_music_mode:-keep}" in
     clear) : > "${TRIM_PKGVAR}/music_dir" 2>/dev/null ;;
 esac
 MUSIC_NOW="$(head -n 1 "${TRIM_PKGVAR}/music_dir" 2>/dev/null)"
+# MV 文件夹：同样默认「保持」，免得改其他设置把它清掉。
+case "${wizard_mv_mode:-keep}" in
+    set) [ -z "${wizard_mv_dir:-}" ] || printf '%s\n' "${wizard_mv_dir}" > "${TRIM_PKGVAR}/mv_dir" 2>/dev/null ;;
+    clear) : > "${TRIM_PKGVAR}/mv_dir" 2>/dev/null ;;
+esac
+MV_NOW="$(head -n 1 "${TRIM_PKGVAR}/mv_dir" 2>/dev/null)"
 # IPv6 开关（见 cmd/main 的 listen_host）：选了打开才写 ipv6，选了关闭就删掉；
 # 默认「保持现在的设置」不动它——飞牛的设置向导读不到当前值，否则改别的设置会把 IPv6 悄悄关掉。
 case "${wizard_ipv6:-keep}" in
     true) echo on > "${TRIM_PKGVAR}/ipv6" 2>/dev/null ;;
     false) rm -f "${TRIM_PKGVAR}/ipv6" 2>/dev/null ;;
 esac
-echo "$(date '+%Y-%m-%d %H:%M:%S') 设置已保存：缓存目录=${wizard_cache_dir:-（应用数据目录）}，音乐文件夹=${MUSIC_NOW:-（不在这里指定）}，IPv6 访问=$([ -f "${TRIM_PKGVAR}/ipv6" ] && echo 开 || echo 关)" >> "${LOG}" 2>/dev/null
+echo "$(date '+%Y-%m-%d %H:%M:%S') 设置已保存：缓存目录=${wizard_cache_dir:-（应用数据目录）}，音乐文件夹=${MUSIC_NOW:-（不在这里指定）}，MV 文件夹=${MV_NOW:-（不在这里指定）}，IPv6 访问=$([ -f "${TRIM_PKGVAR}/ipv6" ] && echo 开 || echo 关)" >> "${LOG}" 2>/dev/null
 
 # 只有原本在运行才重启；用户停着应用改设置，就让它继续停着。
 if bash "${CMD}" status >/dev/null 2>&1; then

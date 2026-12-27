@@ -12,6 +12,16 @@ import org.junit.Test
 class LiveEventClientTest {
 
     @Test
+    fun missingSeekFlagMeansLockedAndFlowIdIsNotCommandId() {
+        val flow = org.json.JSONObject("""{"id":8,"command_id":42,"player":{"phase":"playing"}}""")
+        val locked = LiveEventClient.parseFlow(flow)
+        assertEquals(42L, locked.commandId)
+        assertEquals(false, locked.seek)
+        flow.getJSONObject("player").put("seek", true)
+        assertEquals(true, LiveEventClient.parseFlow(flow).seek)
+    }
+
+    @Test
     fun parsesHelloFlowAndPulseEvents() {
         val client = LiveEventClient(
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),

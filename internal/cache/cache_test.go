@@ -32,6 +32,7 @@ func from(b []byte, length int64) Opener {
 func dead(context.Context, string) (*http.Response, error) { return nil, errors.New("remote") }
 
 func TestKeepServeAndEvict(t *testing.T) {
+	t.Parallel()
 	ctx, dir, log := context.Background(), t.TempDir(), slog.New(slog.DiscardHandler)
 	c, err := Open(dir, "", true, log)
 	if err != nil {
@@ -130,6 +131,7 @@ func TestKeepServeAndEvict(t *testing.T) {
 }
 
 func TestNames(t *testing.T) {
+	t.Parallel()
 	for _, x := range [][3]string{
 		{"晴天", "周杰伦", "晴天-周杰伦"},
 		{"晴天", "", "晴天"},
@@ -153,6 +155,7 @@ func TestNames(t *testing.T) {
 }
 
 func TestFilesAreNamedAfterTheSong(t *testing.T) {
+	t.Parallel()
 	ctx, dir, log := context.Background(), t.TempDir(), slog.New(slog.DiscardHandler)
 	b := audio(200 << 10)
 	os.WriteFile(dir+"/晴天-周杰伦.mp3", []byte("mine"), 0o600)
@@ -202,6 +205,7 @@ func TestFilesAreNamedAfterTheSong(t *testing.T) {
 }
 
 func TestClearStopsWhatIsDownloading(t *testing.T) {
+	t.Parallel()
 	c, err := Open(t.TempDir(), "", true, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
@@ -219,6 +223,7 @@ func TestClearStopsWhatIsDownloading(t *testing.T) {
 }
 
 func TestMountKeepsItsIndexApart(t *testing.T) {
+	t.Parallel()
 	ctx, dir, mount, log := context.Background(), t.TempDir(), t.TempDir(), slog.New(slog.DiscardHandler)
 	b := audio(200 << 10)
 	keep := func(m, id string) *Cache {
@@ -271,6 +276,7 @@ func TestMountKeepsItsIndexApart(t *testing.T) {
 }
 
 func TestUnusableMount(t *testing.T) {
+	t.Parallel()
 	f := t.TempDir() + "/file"
 	os.WriteFile(f, nil, 0o600)
 	dir := t.TempDir()
@@ -284,6 +290,7 @@ func TestUnusableMount(t *testing.T) {
 }
 
 func TestMemberSongsAreKeptLikeAnyOther(t *testing.T) {
+	t.Parallel()
 	c, err := Open(t.TempDir(), "", true, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
@@ -298,6 +305,7 @@ func TestMemberSongsAreKeptLikeAnyOther(t *testing.T) {
 
 // A platform that streams without saying the length is kept once the body ends cleanly.
 func TestKeepUnsaidLength(t *testing.T) {
+	t.Parallel()
 	ctx, log := context.Background(), slog.New(slog.DiscardHandler)
 	c, err := Open(t.TempDir(), "", true, log)
 	if err != nil {
@@ -318,6 +326,7 @@ func TestKeepUnsaidLength(t *testing.T) {
 // A server's original file is kept as it is; a player that cannot take it has the server's MP3
 // first, and the kept file only when the server fails. Asked for MP3 later, it is kept again.
 func TestKeepTheOriginal(t *testing.T) {
+	t.Parallel()
 	ctx, dir := context.Background(), t.TempDir()
 	c, err := Open(dir, "", true, slog.New(slog.DiscardHandler))
 	if err != nil {
@@ -406,6 +415,7 @@ func TestKeepTheOriginal(t *testing.T) {
 // Asked for MP3 (to save data) while the original is kept: the server's MP3, and the kept file
 // when the server is away, but only for a player that takes it as it is.
 func TestAskedFormFallsBackOnTheKeptFile(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	c, err := Open(t.TempDir(), "", true, slog.New(slog.DiscardHandler))
 	if err != nil {

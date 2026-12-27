@@ -59,6 +59,7 @@ func sounding(s *Server, dev string, run, track int64) {
 // The same operations on a list of five songs give what they always gave: the answers were
 // recorded before long lists were let through (1.30.0).
 func TestShortListStaysAsItWas(t *testing.T) {
+	t.Parallel()
 	s, h, tok := listServer(t, 12)
 	var log []map[string]any
 	do := func(method, path, body string) {

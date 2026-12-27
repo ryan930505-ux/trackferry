@@ -95,7 +95,9 @@ func clientAlbumID(t store.TrackRow) string {
 
 func clientTrackFrom(t store.TrackRow) clientTrack {
 	version := ""
-	if t.MTimeMS > 0 {
+	if t.Cue != nil {
+		version = t.Cue.Version
+	} else if t.MTimeMS > 0 {
 		version = fmt.Sprintf("%d:%d", t.Size, t.MTimeMS)
 	}
 	return clientTrack{
@@ -286,7 +288,7 @@ func (s *Server) clientLibrarySync(w http.ResponseWriter, r *http.Request) {
 			albums, artists, catalogTag = clientCatalog(view)
 			playlists = s.clientPlaylistSummaries(ctx)
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
+		writeListJSON(w, r, len(albums)+len(artists)+len(playlists), map[string]any{
 			"version":              latestVersion,
 			"latest_version":       latestVersion,
 			"full_sync":            true,
@@ -344,13 +346,16 @@ func (s *Server) clientLibrarySync(w http.ResponseWriter, r *http.Request) {
 	deletedTrackIDs := []int64{}
 	seen := make(map[int64]bool, len(trackAction))
 	for id, act := range trackAction {
-		if act == store.ChangeDelete {
+		t, ok := view.Track(id)
+		// 分轨可能在后续页恢复原编号。客户端攒齐所有页才删除，
+		// 所以当前仍独立存在的编号要发更新，合并到别首歌的仍发删除。
+		if act == store.ChangeDelete && (!ok || t.ID != id) {
 			deletedTrackIDs = append(deletedTrackIDs, id)
 			continue
 		}
 		// Only emit the canonical copy. Disabled sources are absent from
 		// this published view and source changes already force a full reset.
-		if t, ok := view.Track(id); ok && !seen[t.ID] {
+		if ok && !seen[t.ID] {
 			seen[t.ID] = true
 			tracks = append(tracks, snapshotTrack(view, t))
 		}
@@ -376,7 +381,7 @@ func (s *Server) clientLibrarySync(w http.ResponseWriter, r *http.Request) {
 	}
 	slices.Sort(deletedPlaylistIDs)
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	writeListJSON(w, r, len(albums)+len(artists)+len(playlists), map[string]any{
 		"version":              pageVersion,
 		"latest_version":       latestVersion,
 		"full_sync":            false,
@@ -409,6 +414,9 @@ func parseClientQuality(raw string) (kbps int, quality string, ok bool) {
 }
 
 func trackETag(t store.TrackRow, quality, codec string) string {
+	if t.Cue != nil {
+		return `"` + t.Cue.Version + `"`
+	}
 	raw := fmt.Sprintf("track:%d:%d:%d:%s:%s", t.ID, t.Size, t.MTimeMS, quality, codec)
 	sum := sha256.Sum256([]byte(raw))
 	return `"` + hex.EncodeToString(sum[:8]) + `"`
@@ -434,6 +442,9 @@ func safeDownloadFilename(t store.TrackRow, kbps int, aac bool) string {
 	}
 	base = strings.NewReplacer("/", "_", "\\", "_", "\"", "'", "\r", "", "\n", "").Replace(base)
 	ext := strings.ToLower(filepath.Ext(t.Path))
+	if t.Cue != nil && (t.Cue.Local == nil || kbps == 0) {
+		return base + "." + t.Format
+	}
 	if kbps > 0 {
 		if aac {
 			ext = ".m4a"
@@ -452,6 +463,9 @@ func safeDownloadFilename(t store.TrackRow, kbps int, aac bool) string {
 			}
 		} else if ext == "" && t.Format != "" {
 			ext = "." + strings.ToLower(t.Format)
+		}
+		if ext == ".alac" { // the codec's name; the file is an M4A
+			ext = ".m4a"
 		}
 	}
 	return base + ext
@@ -546,16 +560,24 @@ func (s *Server) clientStream(download bool) http.HandlerFunc {
 			return
 		}
 
+		local := t.Cue != nil && t.Cue.Local != nil
+		recovered := s.Library.OriginalOnly(t.Path)
+		if (local || recovered) && !s.Stream.FFmpeg() {
+			kbps, quality, codec = 0, "original", ""
+		}
+		aac := codec == "aac"
 		etag := trackETag(t, quality, codec)
+		if local && kbps > 0 {
+			etag = fmt.Sprintf("%q", fmt.Sprintf("%s-%d-%t", t.Cue.Version, kbps, aac && s.Stream.AAC()))
+		}
 		w.Header().Set("ETag", etag)
 		w.Header().Set("Accept-Ranges", "bytes")
 		w.Header().Set("Cache-Control", "private, max-age=3600")
-		if ifNoneMatchHit(r.Header.Get("If-None-Match"), etag) {
+		if !local && ifNoneMatchHit(r.Header.Get("If-None-Match"), etag) {
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
 
-		aac := codec == "aac"
 		if download {
 			fname := safeDownloadFilename(t, kbps, aac && s.Stream.AAC())
 			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, fname, url.PathEscape(fname)))
@@ -573,6 +595,10 @@ func (s *Server) clientStream(download bool) http.HandlerFunc {
 			if s.Log != nil {
 				s.Log.Warn("客户端　转码失败，回退原文件", "歌", label, "码率", kbps, "原因", err)
 			}
+		}
+		if (local || recovered) && download && kbps > 0 {
+			fname := safeDownloadFilename(t, 0, false)
+			w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q; filename*=UTF-8''%s", fname, url.PathEscape(fname)))
 		}
 		if err := s.Stream.SongHere(w, r, t.Path, label, r.URL.Query().Get("index") == "1"); err != nil {
 			if errors.Is(err, stream.ErrHLSNeedsFFmpeg) {

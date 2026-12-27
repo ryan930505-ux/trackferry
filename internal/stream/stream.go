@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"trackferry/internal/audio"
+	"trackferry/internal/media"
 )
 
 // ttl is how long a stream URL stays valid after it was handed out.
@@ -241,6 +242,7 @@ func (h *Handle) First() (Fetch, int) {
 }
 
 type item struct {
+	media     *media.Representation
 	h         *Handle
 	path      string // file on disk, or
 	open      Opener // remote audio, or
@@ -283,6 +285,8 @@ type Server struct {
 	// Extra lists the music folders besides musicDir: the first part of their paths -> folder.
 	Extra func() map[string]string
 	Log   *slog.Logger // optional: one line per speaker request (never the token)
+	// Media resolves independently seekable songs. Nil keeps the ordinary path.
+	Media func(rel string) *media.Representation
 	// Remote opens songs that are not files: those whose name starts with one of RemotePrefixes
 	// (a music server's). It returns the URL extension (".flac") too; a nil Opener means it
 	// has no such song.
@@ -291,6 +295,8 @@ type Server struct {
 	// MP3 converts lossless songs for speakers that ask for it, and keeps what it converted.
 	// Without ffmpeg (MP3.FFmpeg ""), only the music servers' songs convert, by Transcode.
 	MP3 *MP3
+	// OriginalOnly excludes files whose upstream transcode would play a wrong cut.
+	OriginalOnly func(rel string) bool
 	// Transcode has a music server convert one of its songs (a Remote name) to MP3 at kbps,
 	// written to w.
 	Transcode func(ctx context.Context, rel string, kbps int, w io.Writer) error
@@ -598,6 +604,16 @@ func (s *Server) remote(rel string) bool {
 
 // Song registers a library file whose play length is known (0 = unknown).
 func (s *Server) Song(rel, label string, d time.Duration) (*Handle, error) {
+	return s.SongContext(context.Background(), rel, label, d)
+}
+
+// SongContext also bounds waiting for a cold single-track cache.
+func (s *Server) SongContext(ctx context.Context, rel, label string, d time.Duration) (*Handle, error) {
+	if m := s.representation(rel); m != nil {
+		ctx, cancel := context.WithTimeout(ctx, mediaOpenTimeout)
+		defer cancel()
+		return s.registerMedia(ctx, m, label)
+	}
 	it, ext, err := s.song(rel, label, d)
 	if err != nil {
 		return nil, err
@@ -608,6 +624,9 @@ func (s *Server) Song(rel, label string, d time.Duration) (*Handle, error) {
 func (s *Server) song(rel, label string, d time.Duration) (*item, string, error) {
 	if s.remote(rel) {
 		open, ext := s.Remote(rel)
+		if ext == ".alac" {
+			ext = ".m4a"
+		}
 		if open == nil {
 			return nil, "", errors.New("song is no longer in the library")
 		}
@@ -658,6 +677,21 @@ func (s *Server) heard(w http.ResponseWriter, r *http.Request, it *item, key str
 
 // Openable reports whether a song can be opened right now.
 func (s *Server) Openable(rel string) bool {
+	if m := s.representation(rel); m != nil {
+		if m.Size <= 0 || m.Duration <= 0 {
+			return false
+		}
+		if m.Local {
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			defer cancel()
+			f, err := m.Open(ctx)
+			if err != nil {
+				return false
+			}
+			f.Close()
+		}
+		return true
+	}
 	if s.remote(rel) {
 		open, _ := s.Remote(rel)
 		if open == nil {
@@ -881,6 +915,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, it *item) {
 	c := &counter{ResponseWriter: w, h: h}
 	defer c.add(0, true)
 	w = c
+	if it.media != nil {
+		s.serveMedia(w, r, it)
+		return
+	}
 	if it.head != nil {
 		s.middle(w, r, it)
 		return

@@ -1,12 +1,16 @@
 package audio
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"time"
+
+	"trackferry/internal/media"
 )
 
 // LyricsWithRemoteTags 只在缺少同步歌词时探测原文件。读取失败或只有纯文本时保留已有歌词。
@@ -132,4 +136,47 @@ func (r *tagRanges) ReadAt(p []byte, off int64) (int, error) {
 		r.start = pos
 	}
 	return n, nil
+}
+
+// ErrRemoteRead: the file could not be read this time, which says nothing about
+// its contents.
+var ErrRemoteRead = errors.New("暂时读不到音频文件头")
+
+// RemoteMeta reads only bounded tag windows. A failed range must not turn
+// a truncated response into evidence that an album is a single song.
+func RemoteMeta(ctx context.Context, format string, size int64, open func(context.Context, string) (*http.Response, error)) (Meta, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	r := &tagRanges{ctx: ctx, open: open, left: 2 << 20}
+	m, err := r.meta(format, size)
+	switch {
+	case r.failed || ctx.Err() != nil:
+		return Meta{}, ErrRemoteRead
+	case err != nil:
+		return Meta{}, err
+	case m.Duration <= 0:
+		return Meta{}, errFormat
+	}
+	m.Title, m.Artist, m.Album, m.AlbumArtist = clean(m.Title), clean(m.Artist), clean(m.Album), clean(m.AlbumArtist)
+	return m, nil
+}
+
+func (r *tagRanges) meta(format string, size int64) (Meta, error) {
+	switch format {
+	case "wav":
+		// The generic tag reader tolerates truncated data. Only trust complete
+		// PCM/float headers, including the DTS-CD check, within the first window.
+		var first [1]byte
+		if _, err := r.ReadAt(first[:], 0); err != nil {
+			return Meta{}, err
+		}
+		w, err := media.ReadWAV(bytes.NewReader(r.buf), size)
+		if err != nil {
+			return Meta{}, err
+		}
+		return Meta{Duration: time.Duration(float64(w.Samples) / float64(w.Rate) * float64(time.Second)), SampleRate: w.Rate, Bits: w.Bits}, nil
+	case "alac", "mp4":
+		format = "m4a"
+	}
+	return ReadMeta(io.NewSectionReader(r, 0, size), "."+format, size)
 }

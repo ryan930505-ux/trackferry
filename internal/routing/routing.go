@@ -1058,7 +1058,7 @@ func show(ms []library.Match) []Candidate {
 	out := []Candidate{}
 	for _, m := range ms[:min(6, len(ms))] {
 		c := Candidate{Title: m.Title, Artist: m.Artist, Detail: m.Path, DurationMS: m.DurationMS, Cover: m.Cover}
-		if m.GUID != "" {
+		if m.Remote() {
 			c.Detail = m.Album
 		}
 		out = append(out, c)
